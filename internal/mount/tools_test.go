@@ -427,19 +427,70 @@ func TestExpandToolTargetsPreservesProtectedMetadata(t *testing.T) {
 	}
 }
 
-func TestExpandToolTargetsKeepsUnsupportedKindsAtRegistryPath(t *testing.T) {
+func TestExpandToolTargetsSkipsKindsNoToolReads(t *testing.T) {
 	entries := []SourceEntry{
+		{SourceName: "reg", RelativePath: "AGENTS.md", FullPath: "/r/AGENTS.md"},
 		{SourceName: "reg", RelativePath: "rules/go.md", FullPath: "/r/rules/go.md"},
+		{SourceName: "reg", RelativePath: "rules/ts.md", FullPath: "/r/rules/ts.md"},
 		{SourceName: "reg", RelativePath: "agents/reviewer.md", FullPath: "/r/agents/reviewer.md"},
 	}
-	// Codex has no rules or agents directory, so with Codex alone the files
-	// stay where the registry put them.
-	paths := relPaths(ExpandToolTargets(entries, specs("codex")))
-	for _, want := range []string{"rules/go.md", "agents/reviewer.md"} {
-		if _, ok := paths[want]; !ok {
-			t.Errorf("expected %q to stay at its registry path, got %v", want, sortedPaths(paths))
+	// Codex has no rules or agents directory, so with Codex alone those files
+	// are skipped with one note per kind instead of being copied to paths
+	// nothing reads.
+	expanded := ExpandToolTargets(entries, specs("codex"))
+	paths := relPaths(expanded)
+	for _, unwanted := range []string{"rules/go.md", "rules/ts.md", "agents/reviewer.md"} {
+		if _, ok := paths[unwanted]; ok {
+			t.Errorf("%q should not be mounted when no tool reads it, got %v", unwanted, sortedPaths(paths))
 		}
 	}
+	if _, ok := paths["AGENTS.md"]; !ok {
+		t.Errorf("AGENTS.md should still be mounted, got %v", sortedPaths(paths))
+	}
+	notes := strings.Join(collectNotes(expanded), "\n")
+	for _, want := range []string{
+		"rules not mounted (2 files): none of the tools in use (codex) reads them",
+		"agents not mounted (1 file): none of the tools in use (codex) reads them",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes missing %q in:\n%s", want, notes)
+		}
+	}
+
+	// With Claude Code in use, the same files are projected as before.
+	paths = relPaths(ExpandToolTargets(entries, specs("claude", "codex")))
+	for _, want := range []string{".claude/rules/go.md", ".claude/agents/reviewer.md"} {
+		if _, ok := paths[want]; !ok {
+			t.Errorf("expected %q with claude in use, got %v", want, sortedPaths(paths))
+		}
+	}
+}
+
+func TestExpandToolTargetsFallbackSkipsToolSpecificKinds(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "reg", RelativePath: "rules/go.md", FullPath: "/r/rules/go.md"},
+		{SourceName: "reg", RelativePath: "hooks/scripts/guard.sh", FullPath: "/r/hooks/scripts/guard.sh"},
+	}
+	expanded := ExpandToolTargets(entries, []ToolSpec{StandardFallback})
+	paths := relPaths(expanded)
+	delete(paths, "") // note-only entries
+	if len(paths) != 0 {
+		t.Fatalf("no file should be mounted without a tool that reads it, got %v", sortedPaths(paths))
+	}
+	notes := strings.Join(collectNotes(expanded), "\n")
+	for _, want := range []string{"rules not mounted (1 file): no tool is configured", "hook scripts not mounted (1 file): no tool is configured"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes missing %q in:\n%s", want, notes)
+		}
+	}
+}
+
+func collectNotes(entries []SourceEntry) []string {
+	var notes []string
+	for _, entry := range entries {
+		notes = append(notes, entry.Notes...)
+	}
+	return notes
 }
 
 func TestExpandToolTargetsMergesHooksConfigPerTool(t *testing.T) {

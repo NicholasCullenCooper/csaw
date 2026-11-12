@@ -67,6 +67,12 @@ func newInitCommand() *cobra.Command {
 			}
 
 			output.Successf("initialized registry %q at %s", initResult.Name, initResult.Path)
+			if initResult.Committed {
+				output.Successf("committed the scaffold")
+			} else if initResult.CommitErr != nil {
+				output.Warnf("could not commit the scaffold: %v", initResult.CommitErr)
+				fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Commit it yourself:", "git -C "+initResult.Path+" add -A && git -C "+initResult.Path+" commit -m \"Initialize csaw source\""))
+			}
 
 			if len(adoptedFiles) > 0 {
 				var lines []string

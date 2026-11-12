@@ -164,6 +164,7 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 
 - **Retired:** `csaw://` scheme, GUI, context vocabulary refactor, continuity and handoff, community preset marketplace. Packaging channels stay deferred.
 - **Docs consolidated (2026-11-11).** README, `docs/guide.md`, and `docs/reference.md` replace the walkthrough, curriculum, cheatsheet, product overview, roadmap, readiness matrix, and next-up queue.
+- **First-run fixes (2026-11-12).** `csaw init` commits the scaffold when it creates the repository. The lock is hidden from git and removed on full unmount until the project commits it, and it no longer records local source paths. Kinds no tool in use reads (rules and agents with Codex alone) are skipped with a note instead of being copied to the project root.
 - **Dogfood gate.** Before tagging v0.12.0: install the built binary on PATH, register the real personal registry, mount it into at least three repos on this machine in copy mode, use Claude Code and Codex against them for a week, and record friction in this plan under Validation.
 - **JSON freshness.** `tool-projection.json` carries `checked_at` per tool; the release checklist in `AGENTS.md` adds "re-verify claude and codex if older than 120 days".
 - **Tech debt tracker.** Add: `internal/runtime` and `internal/workspace` coverage below 35 percent; raise with Phase 1 tests.

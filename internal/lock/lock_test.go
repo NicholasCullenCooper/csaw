@@ -1,12 +1,15 @@
 package lock
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -106,5 +109,177 @@ func TestDiffReportsEveryDifference(t *testing.T) {
 	}
 	if got := Diff(locked, locked); len(got) != 0 {
 		t.Fatalf("identical files should not differ: %v", got)
+	}
+}
+
+func TestDiffIgnoresURLWhenOneSideHasNone(t *testing.T) {
+	// Local sources record no URL; a lock written before that rule, or by a
+	// teammate who registered the source differently, must still match.
+	locked := File{Sources: []SourceLock{{Name: "team", Kind: "local", URL: "/somewhere/team"}}}
+	current := File{Sources: []SourceLock{{Name: "team", Kind: "local"}}}
+	if diffs := Diff(locked, current); len(diffs) != 0 {
+		t.Fatalf("Diff() = %v, want none", diffs)
+	}
+
+	remoteA := File{Sources: []SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/a.git"}}}
+	remoteB := File{Sources: []SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/b.git"}}}
+	if diffs := Diff(remoteA, remoteB); len(diffs) != 1 || !strings.Contains(diffs[0], "url") {
+		t.Fatalf("Diff() = %v, want a url difference", diffs)
+	}
+}
+
+// newGitProject makes a git repository with a fixed identity and an empty
+// global config, so the tests behave the same everywhere.
+func newGitProject(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	empty := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", empty)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	project := t.TempDir()
+	mustGit(t, project, "init", "-q")
+	return project
+}
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git.ExecGit{}.Run(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return out
+}
+
+func excludeHasLock(t *testing.T, project string) bool {
+	t.Helper()
+	lines, err := workspace.ReadExclude(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) == RelPath {
+			return true
+		}
+	}
+	return false
+}
+
+func sampleLock() File {
+	return File{
+		Sources: []SourceLock{{Name: "team", Kind: "local"}},
+		Entries: []EntryLock{{Path: "AGENTS.md", Source: "team", Mode: "copy", ContentSHA256: "h1"}},
+	}
+}
+
+func TestSaveHidesAnUntrackedLock(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	if !excludeHasLock(t, project) {
+		t.Fatal("an untracked lock should be listed in .git/info/exclude")
+	}
+	if status := mustGit(t, project, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("git status should not show the lock:\n%s", status)
+	}
+}
+
+func TestSaveLeavesATrackedLockVisible(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	mustGit(t, project, "add", "-f", RelPath)
+	mustGit(t, project, "commit", "-q", "-m", "lock")
+
+	changed := sampleLock()
+	changed.Entries[0].ContentSHA256 = "h2"
+	if err := Save(ctx, git.ExecGit{}, project, changed); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	if excludeHasLock(t, project) {
+		t.Fatal("a tracked lock should not stay in .git/info/exclude")
+	}
+	if status := mustGit(t, project, "status", "--porcelain"); !strings.Contains(status, RelPath) {
+		t.Fatalf("a change to a tracked lock should show in git status, got %q", status)
+	}
+}
+
+func TestRemoveUntrackedDeletesLockExcludeAndEmptyDir(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	removed, err := RemoveUntracked(ctx, git.ExecGit{}, project)
+	if err != nil || !removed {
+		t.Fatalf("RemoveUntracked() = %v, %v; want removed", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(project, DirName)); !os.IsNotExist(err) {
+		t.Fatalf(".csaw should be gone, stat err = %v", err)
+	}
+	if excludeHasLock(t, project) {
+		t.Fatal("the exclude entry should be removed with the lock")
+	}
+
+	// Nothing to remove the second time.
+	if removed, err := RemoveUntracked(ctx, git.ExecGit{}, project); err != nil || removed {
+		t.Fatalf("second RemoveUntracked() = %v, %v; want nothing removed", removed, err)
+	}
+}
+
+func TestRemoveUntrackedKeepsOtherCsawFiles(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	policy := filepath.Join(project, DirName, "policy.yml")
+	if err := os.WriteFile(policy, []byte("require_lock: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveUntracked(ctx, git.ExecGit{}, project); err != nil {
+		t.Fatalf("RemoveUntracked() error = %v", err)
+	}
+	if _, err := os.Stat(policy); err != nil {
+		t.Fatalf("policy.yml should survive, stat err = %v", err)
+	}
+	if _, err := os.Stat(Path(project)); !os.IsNotExist(err) {
+		t.Fatalf("lock should be gone, stat err = %v", err)
+	}
+}
+
+func TestRemoveUntrackedKeepsACommittedLock(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	mustGit(t, project, "add", "-f", RelPath)
+	mustGit(t, project, "commit", "-q", "-m", "lock")
+
+	removed, err := RemoveUntracked(ctx, git.ExecGit{}, project)
+	if err != nil || removed {
+		t.Fatalf("RemoveUntracked() = %v, %v; want the committed lock kept", removed, err)
+	}
+	if _, err := os.Stat(Path(project)); err != nil {
+		t.Fatalf("committed lock should remain, stat err = %v", err)
 	}
 }

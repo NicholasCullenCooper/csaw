@@ -460,6 +460,10 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 
 	invalidSkills := invalidSkillNames(entries)
 
+	// Files of a kind that no tool in use reads are skipped rather than
+	// copied to their source paths, where nothing would read them.
+	unread := make(map[Kind]int)
+
 	var expanded []SourceEntry
 	present := make(map[string]SourceEntry)
 	for _, entry := range entries {
@@ -472,7 +476,7 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 				continue
 			}
 			if len(targets[KindSkill]) == 0 {
-				expanded = append(expanded, entry)
+				unread[KindSkill]++
 				continue
 			}
 			for _, dir := range targets[KindSkill] {
@@ -485,15 +489,23 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 		case entry.RelativePath == hooksConfigPath:
 			expanded = append(expanded, planHookMerges(entry, tools)...)
 		case isAgentEntry(entry):
+			if len(targets[KindAgent]) == 0 {
+				unread[KindAgent]++
+				continue
+			}
 			expanded = appendProjected(expanded, entry, targets[KindAgent])
 		case isRuleEntry(entry):
+			if len(targets[KindRule]) == 0 {
+				unread[KindRule]++
+				continue
+			}
 			expanded = appendProjected(expanded, entry, targets[KindRule])
 		case isHookEntry(entry):
 			// Scripts keep their path under hooks/ (hooks/scripts/x.sh →
 			// .claude/hooks/scripts/x.sh) so rewritten commands find them.
 			rest := strings.TrimPrefix(entry.RelativePath, "hooks/")
 			if len(targets[KindHook]) == 0 {
-				expanded = append(expanded, entry)
+				unread[KindHook]++
 				continue
 			}
 			for _, dir := range targets[KindHook] {
@@ -531,7 +543,39 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 		}
 	}
 
+	for _, kind := range []Kind{KindAgent, KindHook, KindRule, KindSkill} {
+		if count := unread[kind]; count > 0 {
+			expanded = append(expanded, SourceEntry{Notes: []string{unreadKindNote(kind, count, tools)}})
+		}
+	}
+
 	return expanded
+}
+
+// unreadKindLabels names each projected kind in user-facing notes.
+var unreadKindLabels = map[Kind]string{
+	KindAgent: "agents",
+	KindHook:  "hook scripts",
+	KindRule:  "rules",
+	KindSkill: "skills",
+}
+
+// unreadKindNote explains why files of a kind were not mounted.
+func unreadKindNote(kind Kind, count int, tools []ToolSpec) string {
+	files := "files"
+	if count == 1 {
+		files = "file"
+	}
+	if len(tools) == 1 && tools[0].Name == StandardFallback.Name {
+		return fmt.Sprintf("%s not mounted (%d %s): no tool is configured; run csaw config set tools claude,codex",
+			unreadKindLabels[kind], count, files)
+	}
+	names := make([]string, 0, len(tools))
+	for _, tool := range sortedTools(tools) {
+		names = append(names, tool.Name)
+	}
+	return fmt.Sprintf("%s not mounted (%d %s): none of the tools in use (%s) reads them",
+		unreadKindLabels[kind], count, files, strings.Join(names, ", "))
 }
 
 // invalidSkillNames validates every skill in entries against the Agent

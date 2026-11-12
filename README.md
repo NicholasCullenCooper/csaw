@@ -32,11 +32,10 @@ On Windows: `scoop bucket add csaw https://github.com/NicholasCullenCooper/scoop
 
 ## Quickstart
 
-**1. Create a source** and commit it. When `csaw init` asks whether to register the source, say yes; otherwise run `csaw source add ai-config ~/ai-config`.
+**1. Create a source.** `csaw init` scaffolds a git repo with starter files and makes the first commit. When it asks whether to register the source, say yes; otherwise run `csaw source add ai-config ~/ai-config`.
 
 ```bash
 csaw init ~/ai-config
-cd ~/ai-config && git add -A && git commit -m "Initial AI config"
 ```
 
 **2. Tell csaw which tools you use.** This is saved once per machine.
@@ -63,7 +62,7 @@ my-app/
 └── .csaw/lock.yml                          ← record of what was mounted
 ```
 
-Open Claude Code or Codex in `my-app` and they pick these up. `git status` doesn't list any of the mounted files. It does show `.csaw/`, which holds the [lockfile](docs/guide.md#lockfile): commit it to pin this project's context, or hide it with `csaw hide .csaw/lock.yml`.
+Open Claude Code or Codex in `my-app` and they pick these up. `git status` lists none of these files. To pin this project's context for your team, commit the [lockfile](docs/guide.md#lockfile).
 
 **4. Take it back out.**
 
@@ -71,7 +70,7 @@ Open Claude Code or Codex in `my-app` and they pick these up. `git status` doesn
 csaw unmount
 ```
 
-Every file csaw placed is removed, except files you edited after mounting, which are moved to `.csaw-stash/modified/` instead of being deleted. The lockfile stays.
+Every file csaw placed is removed, including the lockfile unless you committed it. Files you edited after mounting are moved to `.csaw-stash/modified/` instead of being deleted.
 
 ## How it works
 

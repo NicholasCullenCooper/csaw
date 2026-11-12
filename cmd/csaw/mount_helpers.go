@@ -312,15 +312,16 @@ func buildLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	return lock.FromState(state, infos)
 }
 
-// writeLock records the current mount in .csaw/lock.yml. A failure to write
-// the lock is reported but does not undo a mount that already succeeded.
+// writeLock records the current mount in .csaw/lock.yml, hidden from git
+// unless the project already tracks it. A failure to write the lock is
+// reported but does not undo a mount that already succeeded.
 func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string, state workspace.MountState) {
 	if len(state.Entries) == 0 {
 		return
 	}
 	file, err := buildLock(manager, paths, projectRoot, state)
 	if err == nil {
-		err = lock.Write(projectRoot, file)
+		err = lock.Save(context.Background(), manager.Git, projectRoot, file)
 	}
 	if err != nil {
 		output.Warnf("could not write %s: %v", filepath.ToSlash(filepath.Join(lock.DirName, lock.FileName)), err)

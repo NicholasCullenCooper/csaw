@@ -35,7 +35,7 @@ csaw init ~/team-config --preset team-go    # curated starter; list them with --
 cd ~/code/my-app && csaw init ~/ai-config --adopt   # import the AI files this project already has
 ```
 
-`csaw init` creates the directory, runs `git init`, and never overwrites existing files. Commit the result before you use it. Until you do, `csaw status` reports every file in it as an uncommitted edit.
+`csaw init` creates the directory, runs `git init`, and commits the starter files. It never overwrites existing files. Inside a directory that is already a git repository, it leaves committing to you.
 
 `--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/`, agents from `.claude/agents/`, and MCP files such as `.mcp.json`.
 
@@ -106,7 +106,7 @@ Tell csaw which tools to write for, once per machine:
 csaw config set tools claude,codex
 ```
 
-With no tools configured, csaw also detects `.claude/` and `.codex/` folders in the project. When it finds neither, an interactive run asks. A non-interactive run puts skills in the shared `.agents/skills/` folder and skips everything tool-specific (no `CLAUDE.md`, no hook merging), so set your tools first. Override per mount with `--tools claude`.
+csaw also writes for any tool whose folder, `.claude/` or `.codex/`, already exists in the project, even one you didn't list. When no tool is configured or detected, an interactive run asks. A non-interactive run puts skills in the shared `.agents/skills/` folder and skips everything tool-specific (no `CLAUDE.md`, rules, agents, or hooks), so set your tools first. Override per mount with `--tools claude`.
 
 ```bash
 csaw use team/backend                    # replace the current mount with this profile
@@ -128,7 +128,7 @@ Where files land:
 | `hooks/scripts/*` | `.claude/hooks/scripts/` | `.codex/hooks/scripts/` |
 | `mcp/claude-code.json` | `.mcp.json` | none; see [MCP servers](#mcp-servers) |
 
-Codex has no folder for rules or agents. If Claude Code isn't among your tools, csaw still copies `rules/` and `agents/` files to the same paths in the project, where nothing reads them. Leave them out with `--kind instructions,skills,hooks,mcp` or a profile that doesn't include them.
+Codex has no folder for rules or agents. If Claude Code isn't among your tools, csaw skips `rules/` and `agents/` files and prints how many it skipped. Put anything Codex must follow in `AGENTS.md`.
 
 **If a file already exists** where csaw wants to write, an interactive run asks what to do. A non-interactive run stops unless you pass `--force` or `--skip-conflicts`. `--force` moves the original into `.csaw-stash/` and restores it on unmount. `--skip-conflicts` leaves the existing file alone.
 
@@ -227,13 +227,19 @@ Pinning applies to remote sources and uses a separate git worktree per project, 
 
 `csaw use`, `csaw mount`, and `csaw update` write `.csaw/lock.yml` whenever they change the mount: the commit each source was at and the hash of every file csaw placed.
 
-Commit it when a project should pin its AI context:
+Until you commit it, the lock is private like the mounted files: git doesn't see it, and `csaw unmount` deletes it. To pin a project's AI context, commit it. The `-f` is needed because csaw hid the file:
+
+```bash
+git add -f .csaw/lock.yml && git commit -m "Pin AI context"
+```
+
+Once git tracks the lock, csaw stops hiding it, keeps it current, and leaves it in place on unmount, so changes to it show up in review. With a committed lock:
 
 - `csaw use team/backend --frozen` refuses to mount anything that differs from the lock, and names each difference;
 - `csaw audit` reports `lock.match` or `lock.mismatch`;
 - `require_lock: true` in `.csaw/policy.yml` makes a missing lock an error.
 
-Local sources are recorded by their absolute path on your machine, so commit a lock only when its sources are remote. If you don't want the lock in `git status`, run `csaw hide .csaw/lock.yml`. Unmounting doesn't delete it.
+The lock records each source's name, remote URL, and commit, but not a local source's path. A committed lock works on any machine that registers sources under the same names.
 
 ## Audit a project
 
@@ -349,5 +355,6 @@ The cost: Claude Code doesn't load a rule file that links outside the project, a
 | `ambiguous mount selection` | Two sources provide the same file at the same priority; change one with `csaw source remove` and `csaw source add ... --priority` |
 | Claude Code ignores the instructions | Check that `claude` is in `csaw config get tools` and that `CLAUDE.md` was mounted (`csaw inspect`) |
 | A skill wasn't mounted | Its folder name breaks the naming rule or doesn't match its frontmatter `name`; the mount output says which |
-| `csaw status` lists uncommitted edits right after `csaw init` | Commit the new source |
+| `csaw init` warns that it couldn't commit | git has no name and email set; set them with `git config --global user.name` and `user.email`, then commit the source |
+| Rules or agents weren't mounted | No tool in use reads them; Codex has no folder for either. Add `claude` with `csaw config set tools claude,codex` |
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |

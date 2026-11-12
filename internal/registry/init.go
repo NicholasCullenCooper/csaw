@@ -14,7 +14,19 @@ import (
 type InitResult struct {
 	Path string
 	Name string
+	// Committed reports whether init made the first commit. Init commits
+	// only when it created the git repository itself; in an existing
+	// repository the user's history is left alone.
+	Committed bool
+	// CommitErr is set when init created the repository but the first
+	// commit failed (for example, git has no user identity). The scaffold
+	// is still written; the user can commit it by hand.
+	CommitErr error
 }
+
+// initialCommitMessage is the message for the commit init makes in a
+// repository it created.
+const initialCommitMessage = "Initialize csaw source"
 
 var starterProfile = `default:
   description: Default instructions, rules, agents, and skills
@@ -92,10 +104,26 @@ When writing commit messages:
 //
 // Existing files in the target directory are never overwritten — Init only
 // creates files that don't already exist. Safe to run on a populated dir.
+//
+// When Init creates the git repository, it also commits the scaffold so the
+// new source starts clean.
 func Init(ctx context.Context, g git.Git, dir string, name string, preset string) (InitResult, error) {
-	absDir, err := filepath.Abs(dir)
+	result, created, err := scaffold(ctx, g, dir, name, preset)
 	if err != nil {
 		return InitResult{}, err
+	}
+	if created {
+		commitScaffold(ctx, g, &result)
+	}
+	return result, nil
+}
+
+// scaffold writes the starter files and runs `git init` if needed. It
+// reports whether it created the repository.
+func scaffold(ctx context.Context, g git.Git, dir string, name string, preset string) (InitResult, bool, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return InitResult{}, false, err
 	}
 
 	if name == "" {
@@ -103,14 +131,14 @@ func Init(ctx context.Context, g git.Git, dir string, name string, preset string
 	}
 
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		return InitResult{}, err
+		return InitResult{}, false, err
 	}
 
 	files := defaultStarterFiles()
 	if preset != "" {
 		p, ok := GetPreset(preset)
 		if !ok {
-			return InitResult{}, fmt.Errorf("unknown preset %q (run `csaw init --list-presets` to see options)", preset)
+			return InitResult{}, false, fmt.Errorf("unknown preset %q (run `csaw init --list-presets` to see options)", preset)
 		}
 		files = p.Files
 	}
@@ -118,11 +146,11 @@ func Init(ctx context.Context, g git.Git, dir string, name string, preset string
 	for path, content := range files {
 		fullPath := filepath.Join(absDir, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
-			return InitResult{}, err
+			return InitResult{}, false, err
 		}
 		if _, err := os.Stat(fullPath); os.IsNotExist(err) {
 			if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
-				return InitResult{}, err
+				return InitResult{}, false, err
 			}
 		}
 	}
@@ -132,18 +160,35 @@ func Init(ctx context.Context, g git.Git, dir string, name string, preset string
 	// behaving as users expect on a freshly-created source.
 	for _, sub := range []string{"rules", "agents", "skills"} {
 		if err := os.MkdirAll(filepath.Join(absDir, sub), 0o755); err != nil {
-			return InitResult{}, err
+			return InitResult{}, false, err
 		}
 	}
 
+	created := false
 	gitDir := filepath.Join(absDir, ".git")
 	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
 		if _, err := g.Run(ctx, absDir, "init"); err != nil {
-			return InitResult{}, err
+			return InitResult{}, false, err
 		}
+		created = true
 	}
 
-	return InitResult{Path: absDir, Name: name}, nil
+	return InitResult{Path: absDir, Name: name}, created, nil
+}
+
+// commitScaffold stages everything in a repository init just created and
+// makes the first commit. A failure is recorded on the result rather than
+// returned, because the scaffold itself succeeded.
+func commitScaffold(ctx context.Context, g git.Git, result *InitResult) {
+	if _, err := g.Run(ctx, result.Path, "add", "-A"); err != nil {
+		result.CommitErr = err
+		return
+	}
+	if _, err := g.Run(ctx, result.Path, "commit", "-q", "-m", initialCommitMessage); err != nil {
+		result.CommitErr = err
+		return
+	}
+	result.Committed = true
 }
 
 // defaultStarterFiles is the file set used when `csaw init` is run with no
@@ -185,12 +230,15 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		}
 	}
 
-	initResult, err := Init(ctx, g, dir, name, "")
+	initResult, created, err := scaffold(ctx, g, dir, name, "")
 	if err != nil {
 		return AdoptResult{}, err
 	}
 
 	if len(adoptable) == 0 {
+		if created {
+			commitScaffold(ctx, g, &initResult)
+		}
 		return AdoptResult{InitResult: initResult}, nil
 	}
 
@@ -229,6 +277,9 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		}
 	}
 
+	if created {
+		commitScaffold(ctx, g, &initResult)
+	}
 	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted}, nil
 }
 

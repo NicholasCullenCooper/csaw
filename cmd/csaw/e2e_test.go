@@ -29,6 +29,13 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		t.Skip("git not available")
 	}
 
+	// A fixed git identity lets commands that commit (csaw init) behave
+	// the same locally and in CI, where no identity is configured.
+	t.Setenv("GIT_AUTHOR_NAME", "csaw test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "csaw test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
 	root := t.TempDir()
 	csawHome := filepath.Join(root, ".csaw")
 	projectDir := filepath.Join(root, "project")
@@ -177,6 +184,9 @@ func TestE2EInitSourceAddMountUnmount(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(registryDir, "skills", "commit-message", "SKILL.md")); err != nil {
 		t.Fatal("starter skill not created")
+	}
+	if status := gitOutput(t, registryDir, "status", "--porcelain"); status != "" {
+		t.Fatalf("init should commit the scaffold, git status:\n%s", status)
 	}
 
 	// 2. Source add
@@ -694,6 +704,17 @@ func TestE2EVersionCommand(t *testing.T) {
 	}
 }
 
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s failed: %v", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -976,6 +997,53 @@ func TestE2ELockIsWrittenVerifiedAndFrozen(t *testing.T) {
 	stdout, err := env.runAllowError("audit", "--json")
 	if err == nil || !strings.Contains(stdout, `"id": "lock.missing"`) {
 		t.Fatalf("audit should fail with lock.missing when the policy requires a lock: err %v\n%s", err, stdout)
+	}
+}
+
+func TestE2ELockIsHiddenUntilCommitted(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": "instructions",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("mount", "--profile", "reg/default", "--tools", "codex")
+
+	// An uncommitted lock is hidden like the mounted files and records no
+	// local path.
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("mount should leave git status clean, got:\n%s", status)
+	}
+	lockText := env.readFile(".csaw/lock.yml")
+	if strings.Contains(lockText, filepath.ToSlash(reg)) || strings.Contains(lockText, reg) {
+		t.Fatalf("lock should not record the local source path:\n%s", lockText)
+	}
+
+	// A full unmount removes it and the .csaw directory.
+	env.run("unmount")
+	if _, err := os.Stat(filepath.Join(env.projectDir, ".csaw")); !os.IsNotExist(err) {
+		t.Fatalf(".csaw should be removed by unmount, stat err = %v", err)
+	}
+	if exclude, _ := os.ReadFile(filepath.Join(env.projectDir, ".git", "info", "exclude")); strings.Contains(string(exclude), ".csaw/lock.yml") {
+		t.Fatalf("unmount should drop the lock's exclude entry:\n%s", exclude)
+	}
+
+	// Once committed, the lock stays visible, stays current, and survives
+	// unmount.
+	env.run("mount", "--profile", "reg/default", "--tools", "codex")
+	runGit(t, env.projectDir, "add", "-f", ".csaw/lock.yml")
+	runGit(t, env.projectDir, "commit", "-q", "-m", "lock AI context")
+	if err := os.WriteFile(filepath.Join(reg, "AGENTS.md"), []byte("instructions v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.run("update")
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain"); !strings.Contains(status, ".csaw/lock.yml") {
+		t.Fatalf("an updated committed lock should show in git status, got %q", status)
+	}
+	env.run("unmount")
+	if _, err := os.Stat(filepath.Join(env.projectDir, ".csaw", "lock.yml")); err != nil {
+		t.Fatalf("unmount must keep a committed lock, stat err = %v", err)
 	}
 }
 

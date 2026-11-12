@@ -8,7 +8,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 
 | Command | Does |
 |---|---|
-| `csaw init [dir]` | Create a source: `csaw.yml`, `.csawignore`, `AGENTS.md`, two starter skills, `git init`. Never overwrites files. Flags: `--preset <name>`, `--list-presets`, `--adopt` (import AI files from the current project), `--name`. |
+| `csaw init [dir]` | Create a source: `csaw.yml`, `.csawignore`, `AGENTS.md`, two starter skills, `git init`, and a first commit when it created the repository. Never overwrites files. Flags: `--preset <name>`, `--list-presets`, `--adopt` (import AI files from the current project), `--name`. |
 | `csaw source add <name> <path-or-url>` | Register a source. Accepts a local path, a git URL, or `gh:`/`gl:`/`bb:org/repo[#ref]`. Remote sources are cloned immediately. Flag: `--priority <n>`. |
 | `csaw source list` | List registered sources. |
 | `csaw source remove <name>` | Unregister a source. |
@@ -29,7 +29,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw mount profile <name>` | Same as `csaw use <name>`. |
 | `csaw mount paths <pattern>...` | Mount paths or globs without a profile, e.g. `'team/rules/**'`. |
 | `csaw mount --restore` | Mount the previous selection again. |
-| `csaw unmount [pattern...]` | Remove mounted files (all, or those matching project paths). |
+| `csaw unmount [pattern...]` | Remove mounted files (all, or those matching project paths). A full unmount also deletes an uncommitted lock. |
 | `csaw show <path>...` / `csaw hide <path>...` | Remove a path from, or add it to, `.git/info/exclude`. |
 
 Flags shared by `use` and `mount`:
@@ -138,9 +138,9 @@ A profile needs `include` or `extends`.
 | Path | Contents | Commit it? |
 |---|---|---|
 | `.csaw/policy.yml` | Audit policy | Yes |
-| `.csaw/lock.yml` | Source commits and file hashes of the current mount | Optional; see [Lockfile](guide.md#lockfile) |
+| `.csaw/lock.yml` | Source commits and file hashes of the current mount | To pin the project's context; hidden and removed on unmount until you do. See [Lockfile](guide.md#lockfile) |
 | `.csaw-stash/` | `mount-state.json`, displaced originals, and `modified/` (edited files kept on unmount) | No; excluded from git |
-| `.git/info/exclude` | One entry per mounted path, under `# csaw-managed` | Not tracked by git |
+| `.git/info/exclude` | One entry per mounted path, plus `.csaw-stash` and an uncommitted lock, under `# csaw-managed` | Not tracked by git |
 | `.claude/settings.local.json`, `.codex/hooks.json` | Your hooks plus csaw's merged hooks | Per your own practice |
 | `.codex/config.toml` | Your settings plus a marked csaw MCP section, after `csaw mcp sync` | Per your own practice |
 
@@ -157,7 +157,7 @@ A profile needs `include` or `extends`.
 | `hooks/<other>` | hooks | `.claude/hooks/<other>` | `.codex/hooks/<other>` |
 | `mcp/claude-code.json` | mcp | `.mcp.json` | not read; use `csaw mcp sync codex` |
 
-When both tools are configured, each file goes to every place either tool reads. When no configured tool reads a kind, its files are copied to their source paths, such as `rules/go.md`, where nothing reads them. When no tool is configured or detected, skills go to `.agents/skills/` and nothing tool-specific is written.
+When both tools are configured, each file goes to every place either tool reads. When no tool in use reads a kind, its files are skipped and the mount says how many. When no tool is configured or detected, skills go to `.agents/skills/` and nothing tool-specific is written.
 
 Written regardless of tools, for other agents a source may serve:
 

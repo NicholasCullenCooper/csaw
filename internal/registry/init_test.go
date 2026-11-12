@@ -2,10 +2,14 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/NicholasCullenCooper/csaw/internal/git"
 )
 
 type recordingGit struct {
@@ -57,8 +61,123 @@ func TestInit(t *testing.T) {
 		t.Fatal("csaw.yml should contain a default profile")
 	}
 
-	if len(g.calls) != 1 || g.calls[0][1] != "init" {
-		t.Fatalf("git calls = %v, want [init]", g.calls)
+	want := [][]string{{"init"}, {"add", "-A"}, {"commit", "-q", "-m", initialCommitMessage}}
+	if len(g.calls) != len(want) {
+		t.Fatalf("git calls = %v, want %v", g.calls, want)
+	}
+	for i, args := range want {
+		if strings.Join(g.calls[i][1:], " ") != strings.Join(args, " ") {
+			t.Fatalf("git call %d = %v, want %v", i, g.calls[i][1:], args)
+		}
+	}
+	if !result.Committed || result.CommitErr != nil {
+		t.Fatalf("Committed = %v, CommitErr = %v; want committed", result.Committed, result.CommitErr)
+	}
+}
+
+// isolateGit points git at an empty global config and a fixed identity so
+// tests that run real git behave the same on every machine and in CI.
+func isolateGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	empty := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", empty)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+}
+
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git.ExecGit{}.Run(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return out
+}
+
+func TestInitCommitsScaffoldInNewRepo(t *testing.T) {
+	isolateGit(t)
+	dir := filepath.Join(t.TempDir(), "my-config")
+
+	result, err := Init(context.Background(), git.ExecGit{}, dir, "", "")
+	if err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	if !result.Committed {
+		t.Fatalf("Committed = false, CommitErr = %v", result.CommitErr)
+	}
+	if status := gitOutput(t, dir, "status", "--porcelain"); status != "" {
+		t.Fatalf("working tree not clean after init:\n%s", status)
+	}
+	tracked := gitOutput(t, dir, "ls-files")
+	for _, file := range []string{"csaw.yml", ".csawignore", "AGENTS.md", "skills/code-review/SKILL.md"} {
+		if !strings.Contains(tracked, file) {
+			t.Fatalf("%s not committed; tracked files:\n%s", file, tracked)
+		}
+	}
+	if subject := gitOutput(t, dir, "log", "-1", "--format=%s"); subject != initialCommitMessage {
+		t.Fatalf("commit subject = %q, want %q", subject, initialCommitMessage)
+	}
+}
+
+func TestInitWithAdoptCommitsAdoptedFiles(t *testing.T) {
+	isolateGit(t)
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("project agents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "adopted")
+
+	result, err := InitWithAdopt(context.Background(), git.ExecGit{}, dir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	if !result.Committed {
+		t.Fatalf("Committed = false, CommitErr = %v", result.CommitErr)
+	}
+	if status := gitOutput(t, dir, "status", "--porcelain"); status != "" {
+		t.Fatalf("working tree not clean after adopt:\n%s", status)
+	}
+	if got := gitOutput(t, dir, "show", "HEAD:AGENTS.md"); got != "project agents" {
+		t.Fatalf("committed AGENTS.md = %q, want adopted content", got)
+	}
+}
+
+// failingCommitGit succeeds for every git command except commit.
+type failingCommitGit struct{ recordingGit }
+
+func (g *failingCommitGit) Run(ctx context.Context, cwd string, args ...string) (string, error) {
+	_, _ = g.recordingGit.Run(ctx, cwd, args...)
+	if len(args) > 0 && args[0] == "commit" {
+		return "", errors.New("Author identity unknown")
+	}
+	return "", nil
+}
+
+func TestInitReportsCommitFailureWithoutFailing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my-config")
+	g := &failingCommitGit{}
+
+	result, err := Init(context.Background(), g, dir, "", "")
+	if err != nil {
+		t.Fatalf("Init() error = %v, want scaffold to succeed", err)
+	}
+	if result.Committed {
+		t.Fatal("Committed = true, want false")
+	}
+	if result.CommitErr == nil || !strings.Contains(result.CommitErr.Error(), "identity") {
+		t.Fatalf("CommitErr = %v, want the git error", result.CommitErr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "csaw.yml")); err != nil {
+		t.Fatalf("scaffold missing after failed commit: %v", err)
 	}
 }
 

@@ -35,9 +35,9 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 1. **Resolve sources.** `sources.Manager` reads `config.yml`; pinned remote sources resolve to per-project git worktrees.
 2. **Resolve the profile.** `profiles.CatalogResolver` loads every source's `csaw.yml`, qualifies names and patterns by source, and follows `extends`.
 3. **Select files.** `mount.EnumerateSourceEntries` lists each source (never `vendor/`), then `.csawignore`, the `experimental/` convention, include and exclude patterns, and `--kind` narrow it.
-4. **Project.** `mount.ExpandToolTargets` maps each file to the paths the configured tools read. `PlanTargets` picks the smallest set of directories that serves every tool. It also adds the generated `CLAUDE.md`, plans hook merges, and drops skills with invalid names.
+4. **Project.** `mount.ExpandToolTargets` maps each file to the paths the configured tools read. `PlanTargets` picks the smallest set of directories that serves every tool. It also adds the generated `CLAUDE.md`, plans hook merges, drops skills with invalid names, and skips kinds no tool in use reads.
 5. **Place.** `mount.ApplyWithOptions` resolves conflicts between sources (protected first, then priority), stashes or skips existing files, writes copies, generated files, links, or hook merges, adds `.git/info/exclude` entries, and records everything in `.csaw-stash/mount-state.json`.
-6. **Record.** The command writes `.csaw/lock.yml` from the mount state.
+6. **Record.** The command writes `.csaw/lock.yml` from the mount state. Until the project commits the lock, it is hidden from git and a full unmount deletes it.
 
 `check`, `update`, `unmount`, `status`, and `audit` all start from the mount state and `drift.InspectMountState`.
 
