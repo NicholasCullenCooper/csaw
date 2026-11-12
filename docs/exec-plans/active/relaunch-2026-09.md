@@ -116,7 +116,7 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 
 - Move commands out of `root.go` into per-command files. Behavior-preserving; do it before 1.1 so the engine diff is reviewable.
 
-**1.6 Docs for Phase 1.** README "Reversible by design" rewritten around ownership hashes; a "Mount modes" section; `docs/reference/audit-json.md` gains the lock findings; `docs/curriculum.md` lab on `check`/`update`/`diff`; `ARCHITECTURE.md` package map adds `lock`.
+**1.6 Docs for Phase 1.** README rewritten around copies and ownership hashes; `docs/reference/audit-json.md` gains the lock findings; `ARCHITECTURE.md` package map adds `lock`.
 
 ### Phase 2: hooks as a merged kind (v0.13.0) — implemented
 
@@ -162,8 +162,8 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 
 ### Cross-cutting
 
-- **Retired in `next-up.md` and `roadmap.md`:** `csaw://` scheme, GUI, context vocabulary refactor, continuity and handoff, community preset marketplace. Packaging channels stay deferred.
-- **Reposition the README.** Lead with the contractor and multi-org persona and the properties teamai does not offer: explicit, no daemon, no auto-injected hooks, no telemetry, multi-source with priority and protection, audit in CI. Add teamai to the comparison table.
+- **Retired:** `csaw://` scheme, GUI, context vocabulary refactor, continuity and handoff, community preset marketplace. Packaging channels stay deferred.
+- **Docs consolidated (2026-11-11).** README, `docs/guide.md`, and `docs/reference.md` replace the walkthrough, curriculum, cheatsheet, product overview, roadmap, readiness matrix, and next-up queue.
 - **Dogfood gate.** Before tagging v0.12.0: install the built binary on PATH, register the real personal registry, mount it into at least three repos on this machine in copy mode, use Claude Code and Codex against them for a week, and record friction in this plan under Validation.
 - **JSON freshness.** `tool-projection.json` carries `checked_at` per tool; the release checklist in `AGENTS.md` adds "re-verify claude and codex if older than 120 days".
 - **Tech debt tracker.** Add: `internal/runtime` and `internal/workspace` coverage below 35 percent; raise with Phase 1 tests.
@@ -189,7 +189,7 @@ go build ./...
 go run ./cmd/tools-gen   # tool-projection.md regenerated, no diff
 ```
 
-Manual passes (extend `v1.0-readiness.md` Pass 6):
+Manual passes:
 
 - Phase 0: mount `tools: claude,codex` into a scratch repo; open Claude Code and confirm `/context` lists `CLAUDE.md` and each rule (expect the external-import limitation on rules until Phase 1); open Codex and confirm `AGENTS.md` loads and the skill appears under `$`; confirm no `.codex/` directory exists.
 - Phase 1: repeat in copy mode on macOS and Windows; confirm rules load in Claude Code with no prompt; edit a mounted file, run `check`, `update`, `unmount`, and confirm the edit is stashed, not lost; commit `.csaw/lock.yml`, change a source, confirm `audit` reports `lock.mismatch`.

@@ -1,81 +1,62 @@
 # Architecture
 
-## Intent
+csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small packages under `internal/`. User-facing behavior is documented in [docs/guide.md](docs/guide.md) and [docs/reference.md](docs/reference.md).
 
-`csaw` is structured as a small Go CLI with behavior-oriented internal packages. The goal is to make the public command surface stable while the mount engine evolves under clear package boundaries.
+## Packages
 
-## Package Map
+| Package | Responsibility |
+|---|---|
+| `cmd/csaw` | Cobra commands, one file per command group; flags and output only |
+| `internal/runtime` | `~/.csaw` paths (`CSAW_HOME`), path normalization, repo discovery |
+| `internal/git` | `git` execution behind an interface, for tests |
+| `internal/sources` | `config.yml`, source registration, clone, pull, push, pin worktrees |
+| `internal/profiles` | `csaw.yml` parsing, profile inheritance across sources, protected paths |
+| `internal/mount` | Source enumeration, selection, tool projection (`ToolSpec`, `PlanTargets`), priority and protection resolution, placing files, unmount, repair |
+| `internal/workspace` | Mount state, stash, `.git/info/exclude`, file copy and hashing |
+| `internal/drift` | Classifying each mounted file (stale, edited, missing, ...) |
+| `internal/lock` | `.csaw/lock.yml`: build, read, write, compare |
+| `internal/hooks` | Merging `hooks/hooks.json` into Claude Code and Codex hook files by owned matcher groups |
+| `internal/mcpmerge` | Marked-section merge of MCP servers into Codex's `config.toml` |
+| `internal/audit` | `.csaw/policy.yml` and audit findings |
+| `internal/skills` | Agent Skills name validation |
+| `internal/vendor` | Vendoring external repos, lockfile, promote |
+| `internal/scan` | Content checks on vendored files; external scanner hook |
+| `internal/export` | Claude Code plugin and marketplace, Agent Plugins 1.0 export |
+| `internal/pinning` | Per-project source pins |
+| `internal/fork` | Copying a file between sources |
+| `internal/registry` | `csaw init`, presets, `--adopt` |
+| `internal/linkmode` | Symlink and hardlink handling for symlink mode |
+| `internal/inspect`, `internal/output`, `internal/tui` | Rendering and interactive prompts |
+| `internal/docs` | Repository checks run in CI (links in AGENTS.md, exec plan headings, no leaked paths or secrets) |
+| `cmd/tools-gen` | Generates `docs/reference/tool-projection.md` from `tool-projection.json` and the Go registry |
 
-- `cmd/csaw`: Cobra wiring for the public CLI surface
-- `internal/runtime`: filesystem locations, platform-aware normalization, and repo discovery
-- `internal/git`: small interface around `git` shell execution for testability
-- `internal/sources`: global config, source registry bookkeeping, and push operations
-- `internal/profiles`: `csaw.yml` loading, validation, and inheritance
-- `internal/mount`: include or exclude selection, glob matching, and priority-based conflict resolution
-- `internal/workspace`: `.git/info/exclude`, `.csaw-stash`, and mounted link inspection
-- `internal/drift`: health classification for mounted links
-- `internal/linkmode`: cross-platform linking for symlink mode (symlinks with hardlink fallback on Windows)
-- `internal/lock`: `.csaw/lock.yml` (per-project record of mounted sources' commits and file hashes)
-- `internal/hooks`: merges a registry `hooks/hooks.json` into Claude Code settings and Codex `hooks.json` as csaw-owned matcher groups
-- `internal/export`: writes a source or profile as a Claude Code plugin/marketplace or an Agent Plugins 1.0 directory
-- `internal/scan`: deterministic content checks over vendored files and the external scanner seam
-- `internal/skills`: Agent Skills name and frontmatter validation shared by mount, audit, and export
-- `internal/registry`: registry scaffolding (`csaw init`)
-- `internal/pinning`: per-project source pinning to branches/tags
-- `internal/fork`: file forking between sources
-- `internal/audit`: project policy parsing and active-context audit checks
-- `internal/inspect`: summary rendering and markdown preview helpers
-- `internal/output`: terminal styling helpers shared across commands
-- `internal/docs`: repository validation helpers used by CI and local checks
+## How `csaw use` works
 
-## Interfaces
+1. **Resolve sources.** `sources.Manager` reads `config.yml`; pinned remote sources resolve to per-project git worktrees.
+2. **Resolve the profile.** `profiles.CatalogResolver` loads every source's `csaw.yml`, qualifies names and patterns by source, and follows `extends`.
+3. **Select files.** `mount.EnumerateSourceEntries` lists each source (never `vendor/`), then `.csawignore`, the `experimental/` convention, include and exclude patterns, and `--kind` narrow it.
+4. **Project.** `mount.ExpandToolTargets` maps each file to the paths the configured tools read. `PlanTargets` picks the smallest set of directories that serves every tool. It also adds the generated `CLAUDE.md`, plans hook merges, and drops skills with invalid names.
+5. **Place.** `mount.ApplyWithOptions` resolves conflicts between sources (protected first, then priority), stashes or skips existing files, writes copies, generated files, links, or hook merges, adds `.git/info/exclude` entries, and records everything in `.csaw-stash/mount-state.json`.
+6. **Record.** The command writes `.csaw/lock.yml` from the mount state.
 
-The bootstrap locks in these seams early so Phase 1 and Phase 2 work can expand without large rewrites:
+`check`, `update`, `unmount`, `status`, and `audit` all start from the mount state and `drift.InspectMountState`.
 
-- `git.Git`: shell-backed git execution
-- `profiles.Resolver`: profile resolution with inheritance
-- `mount.Planner`: mount selection planning from includes and excludes
-- `workspace.StateStore`: stash manifest persistence
-- `runtime.PathNormalizer`: path comparison and normalization behavior
+## Invariants
 
-## Current Implementation State
+- csaw removes only what it placed, and never overwrites or deletes a file the user edited; edited copies move to `.csaw-stash/modified/` on unmount.
+- Files displaced by a mount are stashed and restored on unmount.
+- Nothing under a source's `vendor/` directory is ever mounted.
+- Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact.
+- Copy mode needs no symlink privilege on any platform.
 
-Implemented now:
+## Seams kept for testing
 
-- CLI command surface and command wiring
-- source config persistence with priority field
-- source catalogs, generalized push (any source), and registry scaffolding (`csaw init`, `--adopt`)
-- profile parsing, inheritance, source-level policy (protected paths), and cross-source resolution
-- mount selection, `.csawignore`, priority-based conflict resolution, protected-path enforcement, auto-unmount, and restore snapshots
-- kind classification (instructions, rules, agents, skills, mcp) with `--kind` filtering and per-kind grouping in `inspect`
-- workspace stash, exclude helpers (`csaw show`/`hide`), current mount state, and restore state
-- mounted-link discovery, drift inspection, and repair
-- copy mode by default: files are placed as hash-tracked copies, drift is classified as stale, edited locally, or both, `csaw update` refreshes what it can, and unmount preserves edits
-- symlink mode as an opt-in with cross-platform linking (symlinks with hardlink fallback on Windows)
-- `.csaw/lock.yml` written on every mount and update, verified by `csaw audit`, enforced by `csaw use --frozen`
-- hooks as a merged kind: `hooks/hooks.json` groups merged into `.claude/settings.local.json` and `.codex/hooks.json`, scripts copied with commands rewritten, only csaw's groups removed on unmount
-- `csaw export plugin|marketplace` for Claude Code and Agent Plugins channels; vendor content checks and scanner seam; skill validation at mount, audit, and export
-- per-project source pinning (`csaw pin`/`unpin`) via git worktrees
-- file forking between sources (`csaw fork`)
-- skill lifecycle promotion (`csaw promote` from `skills/experimental/` to `skills/`)
-- inspect and status summaries (sources with priority, pins, protected counts, mounted files grouped by kind)
-- local context audit (`csaw audit`) with `.csaw/policy.yml`, required sources, blocked sources, required kinds, strict mode, and JSON output
-- tool projection for Claude Code and Codex (the supported tools): each declares the directories it reads, and csaw writes each kind into the smallest set of directories that serves every configured tool
-- a generated instruction bridge (`CLAUDE.md` importing `AGENTS.md`) tracked in mount state with a content hash; user edits are preserved on unmount
-- whole-skill-directory projection (`SKILL.md` with its `references/`, `scripts/`, `assets/`)
-- MCP config projection (`mcp/claude-code.json` → `.mcp.json`, etc.)
-- repository validation tests
+`git.Git`, `profiles.Resolver`, `mount.Planner`, `workspace.StateStore`, and `runtime.PathNormalizer` are interfaces so tests can run against real files without the network.
 
-Deferred:
+## Design rules
 
-- richer layered provenance in inspect output (per-value source attribution beyond per-file)
-- structured context switching (MCP composition with merge semantics, env vars, model preferences)
-- trust model for third-party sources (signing, content-hash verification of protected files)
-- content-security scanners for prompt-injection and exfiltration heuristics
-
-## Design Rules
-
-- Follow the product docs and architecture before optimizing internals.
 - Prefer real filesystem behavior in tests over in-memory abstractions.
-- Keep repo docs and agent workflow materials versioned alongside code.
-- Treat external registries as explicit sources; nothing should be silently injected.
+- Treat external registries as explicit sources; nothing is injected silently.
+- Keep docs and agent materials versioned with the code they describe.
+
+Known gaps are in [docs/tech-debt-tracker.md](docs/tech-debt-tracker.md).

@@ -1,9 +1,11 @@
 # Merged-Config MCP Projection: Design Notes
 
+> **Status (2026-11):** Codex is the only target and the only one planned. csaw supports Claude Code and Codex, and Claude Code reads a whole-file `.mcp.json` that the mount engine places directly. The OpenCode, Copilot CLI, and VS Code sections below are kept as design notes, not plans.
+
 Architecture and design rationale for projecting MCP server configurations into target files csaw does not fully own (Codex `config.toml`, OpenCode `opencode.json`, GitHub Copilot CLI `mcp-config.json`, VS Code workspace `settings.json`). Captured 2026-05-26; updated when v0.9.0 shipped Codex support.
 
 **Status (v0.9.0):**
-- **Codex shipped** — `csaw mcp sync codex` works end-to-end with bounded-section approach, schema-based secret validation, conflict reporting, SHA-based drift detection on rollback. See `internal/mcpmerge/` and [`docs/walkthrough.md`](../walkthrough.md#sharing-mcp-with-codex-csaw-mcp-sync).
+- **Codex shipped** — `csaw mcp sync codex` works end-to-end with bounded-section approach, schema-based secret validation, conflict reporting, SHA-based drift detection on rollback. See `internal/mcpmerge/` and [the guide](../guide.md#mcp-servers).
 - **OpenCode / Copilot CLI / VS Code workspace** — pre-staged in this design but not yet wired. The bounded-section architecture applies to all of them; each needs a `MergeTarget` entry, format-specific marker bytes (`//` for JSONC, sentinel keys for plain JSON), and conflict-detection parsing. ~1 day per target when a real user reports friction.
 
 ## What problem this would solve
@@ -235,7 +237,7 @@ Pre-stating the things we're NOT planning to do, so they don't creep in:
 
 ## Path forward
 
-1. **Stay symlink-only today.** Update [`projection-roadmap.md`](projection-roadmap.md) with a "merged-config tools" section pointing readers here.
+1. **Stay symlink-only today.** Document the merged-config tools in the projection planning notes (since removed) and point readers here.
 2. **Wait for a user report.** A real csaw user saying "I want my team's MCP entries in Codex without manually copying" is the trigger.
 3. **When triggered, build Scope Cut 1+2+3+4 above as a prototype** (one tool, separate command, project-scope, dry-run first). 2–3 week investment.
 4. **Re-evaluate after prototype.** If round-trip + state tracking + secret detection all hold up cleanly, widen to other tools. If any of them turn into tar pits, ship the docs and stop honestly.

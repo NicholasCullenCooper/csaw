@@ -26,6 +26,17 @@ type Resolver interface {
 	All() (map[string]Profile, error)
 }
 
+// reservedKeys are top-level csaw.yml keys that are not profiles: "csaw"
+// holds source policy, and "vendors" holds csaw vendor declarations.
+var reservedKeys = []string{"csaw", "vendors"}
+
+// dropReservedKeys removes the non-profile keys from a parsed csaw.yml.
+func dropReservedKeys(raw map[string]any) {
+	for _, key := range reservedKeys {
+		delete(raw, key)
+	}
+}
+
 // SourcePolicy holds source-level policy from the reserved "csaw" key in csaw.yml.
 type SourcePolicy struct {
 	Protected []string
@@ -61,8 +72,8 @@ func NewFileResolver(file string) (*FileResolver, error) {
 	var policy SourcePolicy
 	if csawBlock, ok := raw["csaw"]; ok {
 		policy = extractSourcePolicy(csawBlock)
-		delete(raw, "csaw")
 	}
+	dropReservedKeys(raw)
 
 	definitions := make(map[string]definition, len(raw))
 	for name, value := range raw {

@@ -56,7 +56,7 @@ blocked_sources: []
 #  - personal-experimental
 
 # Artifact kinds that must not be mounted. Valid values:
-# instructions, rules, agents, skills, mcp.
+# instructions, rules, agents, skills, hooks, mcp, ignore.
 blocked_kinds: []
 #  - mcp
 #  - agents
@@ -67,7 +67,7 @@ blocked_paths: []
 #  - .claude/agents/**
 
 # Artifact kinds that must be mounted. Valid values:
-# instructions, rules, agents, skills, mcp.
+# instructions, rules, agents, skills, hooks, mcp, ignore.
 required_kinds: []
 #  - instructions
 #  - rules

@@ -37,7 +37,8 @@ Workflow:
   1. Declare a vendor in your registry's csaw.yml (csaw vendor add ...)
   2. Fetch it into <registry>/vendor/<name>/ with hashes locked
      (csaw vendor sync)
-  3. Inspect drift between vendored copy + upstream + promoted files
+  3. Review content findings and drift between the vendored copy,
+     upstream, and promoted files
      (csaw vendor audit)
   4. Copy reviewed files into your real csaw kind directories
      (csaw vendor promote <vendor>/<path> --into <dest>)
@@ -262,7 +263,7 @@ func newVendorAuditCommand() *cobra.Command {
 	var skipNetwork bool
 	cmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Detect vendor-local, upstream, and promotion drift",
+		Short: "Report content findings and vendor-local, upstream, and promotion drift",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			registryRoot, err := vendorRegistryRoot()
 			if err != nil {

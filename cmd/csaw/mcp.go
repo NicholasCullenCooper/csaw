@@ -24,17 +24,12 @@ import (
 func newMCPCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "mcp",
-		Short: "Project MCP server entries into shared-config tool files (merged-config projection)",
-		Long: `Manage csaw's merged-config MCP projection: write team MCP entries
-into a tool's shared config file (which also holds user settings, auth, etc.)
-without disturbing user-owned content.
-
-csaw writes a clearly-marked bounded section at the end of the target file;
-unmount removes only that section, leaving the rest byte-for-byte intact.
-Tools whose MCP lives in a dedicated file (Claude Code's .mcp.json,
-Cursor's .cursor/mcp.json, VS Code's .vscode/mcp.json) are handled by
-the existing symlink projection in csaw use/mount — this command is for
-the harder case where MCP shares a file with user settings.`,
+		Short: "Merge MCP servers into Codex's config file",
+		Long: `Codex keeps MCP servers in .codex/config.toml, next to your own settings,
+so csaw can't place that file the way it places Claude Code's .mcp.json.
+Instead, csaw mcp sync writes a clearly marked section at the end of the file
+and leaves everything else byte-for-byte intact; --remove deletes only that
+section. This runs separately from csaw use and csaw unmount.`,
 	}
 	root.AddCommand(newMCPSyncCommand())
 	return root
@@ -55,8 +50,8 @@ func newMCPSyncCommand() *cobra.Command {
 shared config file. Bounded section approach: csaw's entries live in a clearly
 marked block; user content elsewhere in the file is untouched.
 
-Supported targets (csaw mcp sync --help-targets):
-  codex  - OpenAI Codex CLI (.codex/config.toml, TOML format)
+Supported targets:
+  codex  - Codex (.codex/config.toml, TOML format)
 
 Examples:
   csaw mcp sync codex --from team                     # dry-run: show what would change

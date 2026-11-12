@@ -117,7 +117,7 @@ func addMountFlags(cmd *cobra.Command, options *mountRunOptions, includeProfile 
 	cmd.Flags().StringSliceVar(&options.toolsFlag, "tools", nil, "target tools (claude, codex)")
 	cmd.Flags().StringVar(&options.modeFlag, "mode", "", "mount mode: copy (default) or symlink; overrides config mount_mode")
 	cmd.Flags().BoolVar(&options.frozen, "frozen", false, "refuse to mount anything that differs from .csaw/lock.yml")
-	cmd.Flags().StringSliceVar(&options.kindsFlag, "kind", nil, "filter by kind: agents, skills, rules, mcp, instructions (repeatable)")
+	cmd.Flags().StringSliceVar(&options.kindsFlag, "kind", nil, "filter by kind: instructions, rules, agents, skills, hooks, mcp, ignore (repeatable)")
 }
 
 func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions) error {

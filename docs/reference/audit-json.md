@@ -1,6 +1,6 @@
 # Audit JSON
 
-`csaw audit --json` emits a stable machine-readable report for local checks and CI.
+`csaw audit --json` emits a stable machine-readable report of the context mounted on this machine, for scripts and tooling.
 
 ```bash
 csaw audit --strict --json
@@ -67,7 +67,7 @@ Optional fields are omitted when empty.
 | `policy.missing` | `warn` | No `.csaw/policy.yml` or `.csaw/policy.yaml` was found. |
 | `mount.none` | `warn` | No active csaw context was found. |
 | `mount.healthy` | `ok` | All inspected mounted files are healthy. |
-| `mount.unhealthy` | `error` | A mounted file is missing, replaced, drifted, points to a missing source, or has protected content drift. |
+| `mount.unhealthy` | `error` | A mounted file is not in the state csaw recorded: missing, replaced, stale, edited, or its source is gone. `detail` names the issue; see [Mount health details](#mount-health-details). |
 | `lock.missing` | `warn` (`error` when the policy sets `require_lock: true`) | Something is mounted but `.csaw/lock.yml` does not exist. |
 | `lock.match` | `ok` | The mounted files and source commits match `.csaw/lock.yml`. |
 | `lock.mismatch` | `error` | The mounted context differs from `.csaw/lock.yml`; `detail` lists each difference. |
@@ -139,15 +139,18 @@ blocked_paths:
   - .claude/agents/**
 ```
 
-`required_kinds` supports:
+`required_kinds` and `blocked_kinds` accept `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, and `ignore`:
 
 ```yaml
 required_kinds:
   - instructions
-  - rules
-  - agents
   - skills
-  - mcp
+```
+
+`require_lock` makes a missing `.csaw/lock.yml` an error instead of a warning whenever something is mounted:
+
+```yaml
+require_lock: true
 ```
 
 ## Mount Health Details
@@ -168,11 +171,11 @@ required_kinds:
 | `stale-and-modified` | Both the source and the project copy changed. |
 | `unreadable` | The project file could not be hashed. |
 | `hooks-missing` | A hook group csaw merged into a tool's hooks file was removed; `csaw update` merges it again. |
-
-`missing-link`, `replaced-link`, and `drifted-link` apply to symlink-mode mounts; the file issues apply to copies and generated files.
 | `protected-hash-unreadable` | csaw could not read a protected mounted file to verify its hash. |
 
-Remount the context to accept an intentional protected source update and record a new protected hash.
+`missing-link`, `replaced-link`, and `drifted-link` apply to symlink-mode mounts; the file issues apply to copies and generated files.
+
+To accept an intentional change to a protected source file, remount the context; csaw records the new hash.
 
 ## Example Reports
 

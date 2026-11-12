@@ -18,11 +18,7 @@ make vet
 make docs-check
 ```
 
-If you touch command behavior, also run:
-
-```bash
-go run ./cmd/csaw --help
-```
+If you touch command behavior, also run `go run ./cmd/csaw <command> --help`, and update `README.md`, `docs/guide.md`, and `docs/reference.md` so their commands and examples match the binary.
 
 ## Backlog And Tracking
 
@@ -33,7 +29,7 @@ Do not create a long-lived root `TODO.md`.
 
 ## Repo Standards
 
-- Preserve the command surface defined in the architecture and product docs.
+- Preserve the command surface documented in `docs/reference.md`.
 - Prefer small behavior-oriented packages.
 - Treat `dotghost` as behavioral reference, not source code to translate.
 - Keep `AGENTS.md` concise and push detail into linked docs.

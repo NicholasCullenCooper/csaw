@@ -103,8 +103,8 @@ func loadDefinitionsInto(target map[string]definition, policies map[string]Sourc
 		if policies != nil {
 			policies[namespace] = extractSourcePolicy(csawBlock)
 		}
-		delete(raw, "csaw")
 	}
+	dropReservedKeys(raw)
 
 	for name, value := range raw {
 		definition, err := normalizeDefinition(name, value)

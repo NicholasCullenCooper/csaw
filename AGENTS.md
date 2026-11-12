@@ -2,19 +2,19 @@
 
 ## Purpose
 
-`csaw` is a Go CLI that mounts AI workspace files from one or more registries into a project as hash-tracked copies (symlinks opt-in), with local git excludes, a per-project lockfile, and reversible stash or restore behavior.
+`csaw` is a Go CLI that mounts AI context (instructions, rules, skills, agents, hooks, MCP) from one or more git-backed sources into a project for Claude Code and Codex, as hash-tracked copies hidden from git, with a per-project lockfile and reversible unmount.
 
 This file is the agent map, not the whole manual. Read the linked docs before making non-trivial changes.
 
 ## Current Milestone
 
-The CLI is post-v0.2 with core mount engine, multi-source composition (priority + protected files + fork + promote + pin), kind classification (instructions/rules/agents/skills/mcp) with `--kind` filtering, local context audit (`csaw audit`), and distribution (PyPI, Homebrew, Scoop). Positioning is multi-source AI workspace governance for staff engineers, contractors, and teams with mandated AI policy. Active work focuses on first-class agent treatment, audit/policy hardening, and continued cross-platform/UX polish.
+Supported tools are Claude Code and Codex only. The four-phase relaunch (projection rework, copy mode and lockfile, merged hooks, plugin export and vendor checks) is on `main` but unreleased; the latest tag is v0.10.0. Remaining before a release: manual checks in Claude Code and Codex, and a dogfood period. See [`docs/exec-plans/active/relaunch-2026-09.md`](docs/exec-plans/active/relaunch-2026-09.md).
 
 ## Read First
 
 1. [`README.md`](README.md)
 2. [`ARCHITECTURE.md`](ARCHITECTURE.md)
-3. [`docs/product/overview.md`](docs/product/overview.md)
+3. [`docs/guide.md`](docs/guide.md) and [`docs/reference.md`](docs/reference.md)
 4. [`docs/reference/project-management.md`](docs/reference/project-management.md)
 5. [`docs/reference/public-repo-policy.md`](docs/reference/public-repo-policy.md)
 
@@ -26,7 +26,7 @@ Read these next when relevant:
 
 ## Source Of Truth
 
-- Public product context: [`docs/product/overview.md`](docs/product/overview.md)
+- User documentation: [`README.md`](README.md), [`docs/guide.md`](docs/guide.md), [`docs/reference.md`](docs/reference.md)
 - Active multi-step implementation work: [`docs/exec-plans/active/`](docs/exec-plans/active/)
 - Completed plans and historical context: [`docs/exec-plans/completed/`](docs/exec-plans/completed/)
 - Architectural direction and package layout: [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -58,7 +58,7 @@ Do not create a repo-root `TODO.md` backlog.
 - `internal/inspect/`: summary and markdown preview rendering
 - `internal/output/`: terminal styling helpers
 - `internal/docs/`: repository validation helpers and tests
-- `docs/`: product, planning, decisions, and reference docs
+- `docs/`: user guide and reference, plus plans, design records, decisions, and release notes for maintainers
 - `skills/`: repo-local skills using the `SKILL.md` convention
 
 ## Working Rules
@@ -69,7 +69,7 @@ Do not create a repo-root `TODO.md` backlog.
 - Keep cross-tool compatibility. `AGENTS.md` is the primary instruction surface.
 - Use issue templates, exec plans, and the tech debt tracker instead of ad hoc notes.
 - If you change workflows, architecture, or validation commands, update the docs in the same change.
-- If you change user-facing commands, config, audit findings, kinds, projections, or workflows, update [`docs/curriculum.md`](docs/curriculum.md).
+- If you change user-facing commands, config, audit findings, kinds, projections, or workflows, update [`docs/guide.md`](docs/guide.md) and [`docs/reference.md`](docs/reference.md), and the README if the quickstart or everyday commands change.
 - Do not commit secrets, credentials, private keys, or local workstation paths.
 - Use generic examples in docs and issues. Prefer placeholders like `git@example.com:org/repo.git` over personal or machine-specific paths.
 

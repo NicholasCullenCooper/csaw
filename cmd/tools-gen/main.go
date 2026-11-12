@@ -131,7 +131,7 @@ func render(w io.Writer, doc *projectionDoc) {
 	fmt.Fprintf(w, "# Tool Projection Reference\n\n")
 	fmt.Fprintf(w, "**Schema version:** %d  ·  **Updated:** %s\n\n", doc.SchemaVersion, doc.UpdatedAt)
 	fmt.Fprintf(w, "%s\n\n", doc.ScopeNotes)
-	fmt.Fprintf(w, "Planning content (recommended additions, deferred tools) lives in [`../planning/projection-roadmap.md`](../planning/projection-roadmap.md).\n\n")
+	fmt.Fprintf(w, "For how to use these paths, see the [guide](../guide.md) and [reference](../reference.md).\n\n")
 
 	renderInCodeSummary(w, doc)
 	renderCsawProjection(w)

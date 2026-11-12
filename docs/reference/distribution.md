@@ -6,8 +6,6 @@ Meet developers where they already are. Every developer should be able to instal
 
 ## Channels
 
-### Phase 1 — Launch
-
 Handled by GoReleaser from a single `.goreleaser.yml`, triggered by a git tag.
 
 | Channel | Command | Audience |
@@ -23,24 +21,9 @@ Handled by GoReleaser from a single `.goreleaser.yml`, triggered by a git tag.
 
 **PyPI** — uses [go-to-wheel](https://github.com/simonw/go-to-wheel) to package compiled Go binaries as Python wheels. Each wheel embeds the binary for a specific platform (e.g., `macosx_11_0_arm64`, `manylinux_2_17_x86_64`). pip/uv automatically selects the correct wheel. A thin Python wrapper calls `os.execvp()` to run the embedded binary. Build script: `scripts/build-pypi-wheels.py`. Published via trusted publishing (OIDC) in the `pypi` job of the release workflow.
 
-### Phase 2 — Growth
+### Not offered
 
-| Channel | Command | Audience |
-|---|---|---|
-| npm | `npx csaw` / `npm install -g csaw` | Node/frontend ecosystem |
-
-**npm** — follow the [esbuild pattern](https://github.com/evanw/esbuild/issues/789): publish scoped platform packages (`@NicholasCullenCooper/csaw-darwin-arm64`, `@NicholasCullenCooper/csaw-linux-x64`, etc.) as optional dependencies of a main `csaw` package. npm installs only the matching platform package. A thin JS wrapper finds and execs the binary. No postinstall scripts.
-
-### Phase 3 — Completeness
-
-| Channel | Command | Audience |
-|---|---|---|
-| Winget | `winget install NicholasCullenCooper.csaw` | Windows corporate |
-| Nix | `nix run github:NicholasCullenCooper/csaw` | NixOS users |
-| Docker | `docker run ghcr.io/NicholasCullenCooper/csaw` | CI pipelines |
-| AUR | `yay -S csaw` | Arch Linux |
-
-GoReleaser supports Winget manifest generation, Nix package generation, Docker images, and AUR out of the box.
+Native Linux packages (deb, rpm, apk), winget, and AUR are each a few lines of GoReleaser config; add one when someone can't install with the channels above. Docker images don't fit: csaw works on the user's own files and git checkouts.
 
 ## Release workflow
 
@@ -91,38 +74,3 @@ builds:
 ```
 
 This populates the `version` variable in `cmd/csaw/root.go` that `csaw version` prints.
-
-## What the user sees
-
-```bash
-# macOS / Linux
-brew install --cask NicholasCullenCooper/tap/csaw
-
-# Windows
-scoop bucket add NicholasCullenCooper https://github.com/NicholasCullenCooper/scoop-bucket
-scoop install csaw
-
-# Any platform (recommended)
-uv tool install csaw
-csaw use team/backend
-
-# Node ecosystem (Phase 2)
-npx csaw use team/backend
-
-# Verify
-csaw version
-```
-
-The binary is identical across all channels. Only the packaging differs.
-
-## Infrastructure checklist
-
-| What | Effort | Needed by |
-|---|---|---|
-| `.goreleaser.yml` in this repo | Low | First release |
-| `NicholasCullenCooper/homebrew-tap` GitHub repo | Trivial | First release |
-| `NicholasCullenCooper/scoop-bucket` GitHub repo | Trivial | First release |
-| GitHub Actions release workflow | Medium | First release |
-| ~~PyPI publishing workflow (go-to-wheel)~~ | ~~Medium~~ | ~~Done (v0.1.2)~~ |
-| npm packages (esbuild pattern) | Medium | Phase 2 |
-| Winget / Nix / Docker / AUR | Low each | Phase 3 |
