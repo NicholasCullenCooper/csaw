@@ -325,3 +325,44 @@ func TestUnattendedConflictsSeesAnOriginalComingBackUnderAnotherSpelling(t *test
 		t.Fatalf("unattendedConflicts() = %v, want none", conflicts)
 	}
 }
+
+// Unmount leaves a link alone when it finds one where the settings file it
+// merged hooks into used to be: csaw wrote a real file there, so the link
+// came later and holds nothing of csaw's. The check that runs before
+// anything is removed has to agree, or such a project could never be
+// unmounted.
+func TestE2EUnmountGoesAheadWhenTheHooksFileWasReplacedByALink(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":         "default:\n  include:\n    - AGENTS.md\n    - hooks/**\n",
+		"AGENTS.md":        "team instructions\n",
+		"hooks/hooks.json": sampleHooks,
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("config", "set", "tools", "claude")
+	env.run("use", "reg/default")
+
+	settings := filepath.Join(env.projectDir, ".claude", "settings.local.json")
+	elsewhere := filepath.Join(t.TempDir(), "settings.json")
+	writeFile(t, elsewhere, `{"permissions": {"allow": []}}`)
+	if err := os.Remove(settings); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if err := os.Symlink(elsewhere, settings); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	env.run("unmount")
+
+	if env.fileExists("AGENTS.md") {
+		t.Fatal("the mount should be gone")
+	}
+	info, err := os.Lstat(settings)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the user's link should be left as it is (err %v)", err)
+	}
+	if got, _ := os.ReadFile(elsewhere); string(got) != `{"permissions": {"allow": []}}` {
+		t.Fatalf("the file the link points at was changed: %q", got)
+	}
+}

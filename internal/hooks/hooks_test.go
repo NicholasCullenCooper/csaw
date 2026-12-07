@@ -136,7 +136,7 @@ func TestMergeRemoveInspectPreserveUserContent(t *testing.T) {
 		t.Fatalf("expected 1 missing group, got %d", missing)
 	}
 
-	deleted, err := Remove(path, owned)
+	deleted, err := Remove(path, owned, true)
 	if err != nil || deleted {
 		t.Fatalf("Remove() deleted=%v err=%v; user content should keep the file", deleted, err)
 	}
@@ -166,14 +166,14 @@ func TestMergeCreatesAndRemoveDeletesWhenCsawOwnsEverything(t *testing.T) {
 		t.Fatalf("unexpected file content:\n%s", content)
 	}
 
-	deleted, err := Remove(path, owned)
+	deleted, err := Remove(path, owned, true)
 	if err != nil || !deleted {
 		t.Fatalf("Remove() deleted=%v err=%v", deleted, err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("file csaw created and emptied should be deleted")
 	}
-	if _, err := Remove(path, owned); err != nil {
+	if _, err := Remove(path, owned, true); err != nil {
 		t.Fatalf("Remove() on a missing file should be a no-op, got %v", err)
 	}
 }
@@ -277,9 +277,75 @@ func TestMergeDoesNotCopyAFileFromElsewhereIntoTheHooksFile(t *testing.T) {
 	stillTheLink("Merge")
 
 	// On unmount there is nothing of csaw's in a link, and nothing to do.
-	deleted, err := Remove(path, owned)
+	deleted, err := Remove(path, owned, true)
 	if err != nil || deleted {
 		t.Fatalf("Remove() = %v, %v; want it to leave the link alone", deleted, err)
 	}
 	stillTheLink("Remove")
+}
+
+func TestRemoveKeepsAFileCsawDidNotMake(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	cfg, _ := Parse([]byte(registryHooks))
+	owned, _ := Plan(cfg, Targets["codex"])
+	if err := os.WriteFile(path, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Merge(path, owned); err != nil {
+		t.Fatalf("Merge() error = %v", err)
+	}
+	deleted, err := Remove(path, owned, false)
+	if err != nil || deleted {
+		t.Fatalf("Remove() deleted=%v err=%v; the file was there before csaw", deleted, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(content)) != "{}" {
+		t.Fatalf("file = %q, err %v; want it left as an empty object", content, err)
+	}
+}
+
+func TestRemoveDoesNotRewriteAFileThatHoldsNoOwnedGroup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	cfg, _ := Parse([]byte(registryHooks))
+	owned, _ := Plan(cfg, Targets["codex"])
+	mine := "{\n\t\"zeta\": 1,\n\t\"alpha\": 2\n}\n"
+	if err := os.WriteFile(path, []byte(mine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := Remove(path, owned, false); err != nil || deleted {
+		t.Fatalf("Remove() deleted=%v err=%v", deleted, err)
+	}
+	if content, _ := os.ReadFile(path); string(content) != mine {
+		t.Fatalf("the file was rewritten: %q", content)
+	}
+}
+
+func TestPresentAndWithout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	owned, err := Decode(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"a.sh"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"b.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"c.sh"}]}]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	there, err := Present(path, owned)
+	if err != nil || Count(there) != 0 {
+		t.Fatalf("Present() on a missing file = %v, %v", there, err)
+	}
+
+	// The file holds one of the three, written with other spacing and key order.
+	if err := os.WriteFile(path, []byte(`{"hooks": {"PreToolUse": [{"hooks": [{"command": "b.sh", "type": "command"}], "matcher": "Bash"}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	there, err = Present(path, owned)
+	if err != nil || Count(there) != 1 || there.Hooks["PreToolUse"][0].Hooks[0]["command"] != "b.sh" {
+		t.Fatalf("Present() = %v, %v; want the b.sh group", there, err)
+	}
+
+	rest := Without(owned, there)
+	if Count(rest) != 2 || len(rest.Hooks["PreToolUse"]) != 1 || rest.Hooks["PreToolUse"][0].Hooks[0]["command"] != "a.sh" || len(rest.Hooks["Stop"]) != 1 {
+		t.Fatalf("Without() = %v; want a.sh and c.sh", rest)
+	}
+	if Count(Without(owned, Config{})) != 3 {
+		t.Fatal("Without() an empty config should return everything")
+	}
 }

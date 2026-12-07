@@ -445,7 +445,7 @@ Include `hooks/**` in the profile. On mount, csaw:
 - copies the scripts to `.claude/hooks/scripts/` and `.codex/hooks/scripts/`;
 - rewrites commands that start with `scripts/` to point at the copied scripts for each tool.
 
-Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added. Codex asks you to trust each new or changed hook once, and loads project hooks only in trusted projects.
+Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added: a hook your file already had stays, even when the source brings the same one, and the file itself is deleted only if csaw created it. Mounting more with `--keep` replaces an earlier mount's hooks with the later one's, as it does for a file at the same path. Codex asks you to trust each new or changed hook once, and loads project hooks only in trusted projects.
 
 ## MCP servers
 

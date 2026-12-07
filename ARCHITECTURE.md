@@ -69,7 +69,7 @@ Three things can disagree: the lock, the mount, and the source checkout.
 - Nothing in the stash is overwritten. A second kept edit of one file takes a numbered name. A copy the manifest does not record is moved to a numbered name before an original is stashed in its place; it is never restored or deleted, and `csaw unmount` reports it.
 - A file at a mounted path is csaw's own only when csaw has a record of placing it: an entry in the mount state, or an original already in the stash manifest. Anything else is the project's and is stashed before it is replaced, even when it holds the same bytes as the source. An original stays stashed while its path is mounted, so re-mounting never stashes a mounted copy in its place; a restore removes the stashed copy, and only what the manifest records is restored.
 - Nothing under a source's `vendor/` directory is ever mounted.
-- Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact.
+- Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact. For hooks, what csaw owns is what it added: a group the file already held is recorded as the project's (`MountedStateEntry.AlreadyThere`) and left on unmount, and the record is written before the merge.
 - Copy mode needs no symlink privilege on any platform.
 - Only `use`, `mount`, `update`, and a partial `unmount` rewrite the lock. `sync` never does.
 - `sync` never moves a shared source checkout backwards, never moves it off the ref it tracks, and never discards local changes in one. The only move it makes is the one `git pull` would, stopped at the locked commit.

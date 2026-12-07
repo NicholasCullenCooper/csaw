@@ -264,10 +264,12 @@ func Merge(path string, owned Config) (created bool, err error) {
 	return !exists, writeDoc(path, doc)
 }
 
-// Remove deletes the owned groups from the file at path and drops empty
-// events and the empty hooks object. When nothing else remains, the file
-// itself is deleted. deleted reports whether the file was removed.
-func Remove(path string, owned Config) (deleted bool, err error) {
+// Remove takes the owned groups out of the file at path and drops empty
+// events and the empty hooks object. created says csaw made the file: only
+// then is a file left with nothing in it deleted, and deleted reports that
+// it was. A file the project already had stays, however little is left in
+// it. A file that holds none of the groups is not rewritten.
+func Remove(path string, owned Config, created bool) (deleted bool, err error) {
 	doc, exists, err := readDoc(path)
 	if errors.Is(err, runtime.ErrNotPlainFile) {
 		// csaw wrote a real file here. A link is something put in its
@@ -281,23 +283,67 @@ func Remove(path string, owned Config) (deleted bool, err error) {
 		return false, nil
 	}
 	hooksObj := hooksObject(doc)
+	changed := false
 	for event, groups := range owned.Hooks {
-		kept := removeOwned(groupsOf(hooksObj, event), groups)
+		existing := groupsOf(hooksObj, event)
+		kept := removeOwned(existing, groups)
+		if len(kept) == len(existing) {
+			continue
+		}
+		changed = true
 		if len(kept) == 0 {
 			delete(hooksObj, event)
 		} else {
 			hooksObj[event] = kept
 		}
 	}
-	if len(hooksObj) == 0 {
-		delete(doc, "hooks")
-	} else {
-		doc["hooks"] = hooksObj
+	if changed {
+		if len(hooksObj) == 0 {
+			delete(doc, "hooks")
+		} else {
+			doc["hooks"] = hooksObj
+		}
 	}
-	if len(doc) == 0 {
+	if created && len(doc) == 0 {
 		return true, os.Remove(path)
 	}
+	if !changed {
+		return false, nil
+	}
 	return false, writeDoc(path, doc)
+}
+
+// Present returns the groups of owned that the file at path already holds.
+// Before a merge, those are the project's own.
+func Present(path string, owned Config) (Config, error) {
+	found := Config{Hooks: map[string][]Group{}}
+	doc, exists, err := readDoc(path)
+	if err != nil || !exists {
+		return found, err
+	}
+	hooksObj := hooksObject(doc)
+	for event, groups := range owned.Hooks {
+		existing := groupsOf(hooksObj, event)
+		for _, group := range groups {
+			if containsGroup(existing, group) {
+				found.Hooks[event] = append(found.Hooks[event], group)
+			}
+		}
+	}
+	return found, nil
+}
+
+// Without returns the groups of owned that are not in other.
+func Without(owned Config, other Config) Config {
+	rest := Config{Hooks: map[string][]Group{}}
+	for event, groups := range owned.Hooks {
+		for _, group := range groups {
+			if !ownedContains(other.Hooks[event], toAny(group)) {
+				rest.Hooks[event] = append(rest.Hooks[event], group)
+			}
+		}
+	}
+	return rest
 }
 
 // Inspect reports how many owned groups are present in and missing from the

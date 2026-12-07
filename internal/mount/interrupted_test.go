@@ -501,3 +501,56 @@ func TestCheckFindsATargetThatLeavesTheProject(t *testing.T) {
 		t.Fatalf("Check() wrote something: %v, %v", entries, err)
 	}
 }
+
+// A mount that replaces a file it had already mounted with a newer one
+// records the new hash at the end. Stopped before that, the refreshed file
+// no longer matches its record. Running the mount again sets that right:
+// the file is what csaw would write, so nothing is kept as an edit.
+func TestARefreshStoppedPartWayIsSetRightByRunningItAgain(t *testing.T) {
+	project, paths, _, sourceFile := copyFixture(t)
+	first := ruleEntry(t, sourceFile, "a.md", "v1\n")
+	last := ruleEntry(t, sourceFile, "z.md", "v1\n")
+	entries := []SourceEntry{first, last}
+	if _, err := Apply(project, paths, entries, staticResolver{action: ConflictOverwrite}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+
+	// The source moves on and gains a file. The project has one of its
+	// own at that path, so the second mount has something to ask about.
+	for _, entry := range entries {
+		if err := os.WriteFile(entry.FullPath, []byte("v2\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+	added := ruleEntry(t, sourceFile, "zz.md", "v2\n")
+	entries = append(entries, added)
+	mine := writeProjectFile(t, project, ".claude/rules/zz.md", "my own\n")
+	applyUntilStopped(t, func() {
+		_, _ = Apply(project, paths, entries, stopAt{path: added.RelativePath})
+	})
+	placed := filepath.Join(project, ".claude", "rules", "a.md")
+	if got := readOrFail(t, placed); got != "v2\n" {
+		t.Fatalf("the test needs a.md refreshed before the stop, got %q", got)
+	}
+
+	result, err := Apply(project, paths, entries, staticResolver{action: ConflictOverwrite})
+	if err != nil {
+		t.Fatalf("Apply() again error = %v", err)
+	}
+	for _, kept := range result.KeptModified {
+		if filepath.Base(kept) == "a.md" {
+			t.Fatalf("csaw's own refreshed file was kept as an edit: %v", result.KeptModified)
+		}
+	}
+	removed, err := Unmount(project, Selection{})
+	if err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	if len(removed.KeptModified) != 0 {
+		t.Fatalf("nothing was edited after the second run, but unmount kept %v", removed.KeptModified)
+	}
+	mustNotExist(t, placed)
+	if got := readOrFail(t, mine); got != "my own\n" {
+		t.Fatalf("the project's own file = %q", got)
+	}
+}

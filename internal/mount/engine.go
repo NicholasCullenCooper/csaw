@@ -1,6 +1,7 @@
 package mount
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -266,10 +267,26 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 			if entry.Content == "" {
 				continue // nothing this tool can run; notes explain why
 			}
-			stateEntry, merged, err := mergeHooksEntry(projectRoot, targetPath, entry)
+			// The record goes to disk before the hooks go into the
+			// file, as it does for a file: stopped in between, csaw
+			// still knows which hooks are its own to take out.
+			prior, recorded := mountedEntryAt(currentState, entry.RelativePath)
+			stateEntry, changed, err := hooksRecord(targetPath, entry, prior, recorded)
 			if err != nil {
 				return result, err
 			}
+			if changed {
+				currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+				ahead[entry.RelativePath] = true
+				if err := workspace.WriteMountState(projectRoot, currentState); err != nil {
+					return result, err
+				}
+			}
+			merged, err := mergeHooksEntry(projectRoot, targetPath, entry, stateEntry)
+			if err != nil {
+				return result, err
+			}
+			delete(ahead, entry.RelativePath)
 			currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
 			touched[entry.SourceName] = true
 			if merged {
@@ -444,15 +461,22 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 	return result, nil
 }
 
-// mergeHooksEntry merges an owned hooks fragment into the tool's hooks file.
-// The target existing is normal, not a conflict: user groups stay, csaw's
-// are appended. Git exclusion is added only for a file csaw created.
-func mergeHooksEntry(projectRoot string, targetPath string, entry SourceEntry) (workspace.MountedStateEntry, bool, error) {
+// hooksRecord returns the mount-state record for a merge entry. changed
+// says it differs from the record csaw already has for the path, and has
+// to be written before the hooks go into the file.
+//
+// The record says which of the entry's groups the file held before csaw
+// came to it: those are the project's own, and unmount leaves them. When an
+// earlier mount's hooks are recorded for the path and this entry's are
+// different, the earlier ones are taken out here, the way an earlier
+// mount's file is replaced; otherwise they would stay in the file with no
+// record left to remove them by.
+func hooksRecord(targetPath string, entry SourceEntry, prior workspace.MountedStateEntry, recorded bool) (workspace.MountedStateEntry, bool, error) {
 	owned, err := hooks.Decode(entry.Content)
 	if err != nil {
 		return workspace.MountedStateEntry{}, false, err
 	}
-	stateEntry := workspace.MountedStateEntry{
+	record := workspace.MountedStateEntry{
 		RelativePath:  entry.RelativePath,
 		SourceName:    entry.SourceName,
 		SourcePath:    entry.FullPath,
@@ -462,22 +486,83 @@ func mergeHooksEntry(projectRoot string, targetPath string, entry SourceEntry) (
 		Content:       entry.Content,
 		ContentSHA256: workspace.ContentSHA256([]byte(entry.Content)),
 	}
-	if _, missing, err := hooks.Inspect(targetPath, owned); err == nil && missing == 0 {
-		return stateEntry, false, nil
+	earlier := recorded && prior.IsMerge()
+	_, statErr := os.Lstat(targetPath)
+	gone := os.IsNotExist(statErr)
+	if earlier && prior.Content == entry.Content {
+		record.CreatedFile = prior.CreatedFile
+		record.AlreadyThere = prior.AlreadyThere
+		if gone && (!prior.CreatedFile || prior.AlreadyThere != "") {
+			// The file has been deleted since, and what the project had
+			// in it went too. The one csaw writes now is all csaw's.
+			record.CreatedFile = true
+			record.AlreadyThere = ""
+			return record, true, nil
+		}
+		return record, false, nil
 	}
-	created, err := hooks.Merge(targetPath, owned)
+	if earlier {
+		mine, err := ownHooks(prior)
+		if err != nil {
+			return workspace.MountedStateEntry{}, false, err
+		}
+		if _, err := hooks.Remove(targetPath, mine, prior.CreatedFile); err != nil {
+			return workspace.MountedStateEntry{}, false, err
+		}
+		record.CreatedFile = prior.CreatedFile
+	}
+	there, err := hooks.Present(targetPath, owned)
 	if err != nil {
 		return workspace.MountedStateEntry{}, false, err
 	}
-	if created {
-		stateEntry.CreatedFile = true
-		if !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
-			if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
-				return workspace.MountedStateEntry{}, false, err
-			}
+	if hooks.Count(there) > 0 {
+		record.AlreadyThere = hooks.Encode(there)
+	}
+	if _, err := os.Lstat(targetPath); os.IsNotExist(err) {
+		record.CreatedFile = true
+	}
+	return record, true, nil
+}
+
+// ownHooks returns the groups csaw added for a merge entry: what it merged,
+// less what the file already held. They are what unmount takes out.
+func ownHooks(entry workspace.MountedStateEntry) (hooks.Config, error) {
+	owned, err := hooks.Decode(entry.Content)
+	if err != nil {
+		return hooks.Config{}, err
+	}
+	if entry.AlreadyThere == "" {
+		return owned, nil
+	}
+	there, err := hooks.Decode(entry.AlreadyThere)
+	if err != nil {
+		return hooks.Config{}, err
+	}
+	return hooks.Without(owned, there), nil
+}
+
+// mergeHooksEntry merges an owned hooks fragment into the tool's hooks file.
+// The target existing is normal, not a conflict: user groups stay, csaw's
+// are appended. Git exclusion is added only for a file csaw created.
+// merged is false when the file already held every group.
+func mergeHooksEntry(projectRoot string, targetPath string, entry SourceEntry, record workspace.MountedStateEntry) (bool, error) {
+	owned, err := hooks.Decode(entry.Content)
+	if err != nil {
+		return false, err
+	}
+	merged := false
+	if _, missing, err := hooks.Inspect(targetPath, owned); err != nil || missing != 0 {
+		if _, err := hooks.Merge(targetPath, owned); err != nil {
+			return false, err
+		}
+		merged = true
+	}
+	if record.CreatedFile && !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
+		if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
+			return false, err
 		}
 	}
-	return stateEntry, true, nil
+	return merged, nil
 }
 
 // placeEntry writes a generated file, copies the source, or creates a link,
@@ -638,11 +723,13 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 		if !entry.IsMerge() {
 			continue
 		}
-		owned, err := hooks.Decode(entry.Content)
+		owned, err := ownHooks(entry)
 		if err != nil {
 			return Result{}, err
 		}
-		if _, _, err := hooks.Inspect(targetPath, owned); err != nil {
+		// A link where csaw's merged file was is something put there
+		// since. It holds nothing of csaw's, and unmount leaves it alone.
+		if _, _, err := hooks.Inspect(targetPath, owned); err != nil && !errors.Is(err, runtime.ErrNotPlainFile) {
 			return Result{}, fmt.Errorf("%w\ncsaw has to take its hooks back out of that file. Nothing was changed; fix the file and run this again", err)
 		}
 	}
@@ -669,11 +756,13 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 			return result, err
 		}
 		if entry.IsMerge() {
-			owned, err := hooks.Decode(entry.Content)
+			// Only what csaw added comes out, and only a file csaw made
+			// is deleted when that leaves it empty.
+			owned, err := ownHooks(entry)
 			if err != nil {
 				return result, err
 			}
-			deleted, err := hooks.Remove(targetPath, owned)
+			deleted, err := hooks.Remove(targetPath, owned, entry.CreatedFile)
 			if err != nil {
 				return result, err
 			}
@@ -949,7 +1038,10 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 				return result, statuses, err
 			}
 			if created {
+				// The file was deleted and csaw wrote it again: nothing
+				// in it is the project's any more.
 				entry.CreatedFile = true
+				entry.AlreadyThere = ""
 				stateChanged = true
 			}
 			refreshed[entry.SourceName] = true

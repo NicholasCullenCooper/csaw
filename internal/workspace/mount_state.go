@@ -42,6 +42,10 @@ type MountedStateEntry struct {
 	// merged into it, so unmount can drop its git exclusion when it deletes
 	// the file again.
 	CreatedFile bool `json:"created_file,omitempty"`
+	// AlreadyThere holds, for a merge entry, the groups in Content that the
+	// file had before csaw merged into it, encoded like Content. They are
+	// the project's own, and unmount leaves them where they are.
+	AlreadyThere string `json:"already_there,omitempty"`
 }
 
 // ModeMergeHooks marks an entry whose Content is an owned hooks fragment
