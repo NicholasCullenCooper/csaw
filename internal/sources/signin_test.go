@@ -157,6 +157,12 @@ func TestPullLeavesOtherGitFailuresAsTheyAre(t *testing.T) {
 // saying once.
 func TestAConfigWarningIsSaidOncePerCommand(t *testing.T) {
 	warning := "a warning only this test makes"
+	// The set lasts as long as the process, so a second run of this test in
+	// one process (go test -count=2) would find its own warnings in it.
+	warnedMu.Lock()
+	delete(warned, warning)
+	delete(warned, warning+", and another")
+	warnedMu.Unlock()
 	if !firstTime(warning) {
 		t.Fatal("the first time was not the first")
 	}
