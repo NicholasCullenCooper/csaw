@@ -46,7 +46,7 @@ Every release is built by this repository's release workflow on GitHub's runners
 
   It passes only for a file a workflow in this repository built. Add `--signer-workflow NicholasCullenCooper/csaw/.github/workflows/release.yml` to accept the release workflow and no other.
 - **An SBOM for each archive.** `<archive>.sbom.json` is an SPDX list of the Go modules compiled into the binary. The signed record covers it too.
-- **Nothing of the build machine.** Binaries are built with `-trimpath`, and every file in an archive carries the commit's time and `root` as its owner. No path, account, or clock of the machine that built a release is recorded in what you download.
+- **Nothing of the build machine.** Binaries are built with `-trimpath`, and every file in an archive carries the commit's time and `root` as its owner. No path, account, or clock of the machine that built a release is recorded in an archive. (An SBOM carries the time it was written.)
 
 `checksums.txt` lists the SHA-256 of every archive and SBOM, for a quick check that a download arrived whole. It proves nothing about where the file came from; the signed record does.
 
