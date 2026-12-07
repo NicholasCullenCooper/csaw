@@ -213,7 +213,7 @@ func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 		PolicyFound: policyFound,
 		Mounted:     len(statuses),
 	}
-	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check mount health, but required and blocked context are not declared")
+	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check that mounted files are healthy, but nothing says which sources and kinds this project allows; csaw audit --init writes a policy to fill in")
 
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
@@ -270,7 +270,7 @@ func RunLock(projectRoot string) (Report, error) {
 		PolicyFound: policyFound,
 		Mounted:     len(locked.Entries),
 	}
-	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check that the lock is well formed, but required and blocked context are not declared")
+	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check that the lock is well formed, but nothing says which sources and kinds this project allows; csaw audit --init writes a policy to fill in")
 
 	if !found {
 		report.add(Finding{
@@ -626,7 +626,7 @@ func (r *Report) checkMountHealth(statuses []drift.Status, lockSettles bool) {
 			ID:       "mount.none",
 			Severity: SeverityWarn,
 			Message:  "no active csaw context found",
-			Detail:   "mount a profile before auditing required or blocked context",
+			Detail:   "mount a profile with csaw use <profile>, or run csaw sync if the project has a lock",
 		})
 		return
 	}

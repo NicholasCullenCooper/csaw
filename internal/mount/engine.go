@@ -26,6 +26,14 @@ type Conflict struct {
 	SourceName   string
 	SourcePath   string
 	TargetPath   string
+	// MountedFrom names the source whose file is in the way, when the file
+	// is one csaw mounted and nobody has changed. Empty when the file is
+	// the project's own or has been edited.
+	MountedFrom string
+	// KeptAsEdit is true when mounting over the file moves it to
+	// .csaw-stash/modified/ and unmount does not bring it back: an edited
+	// copy, or a file put where an original is already set aside.
+	KeptAsEdit bool
 }
 
 type ConflictResolver interface {
@@ -43,6 +51,10 @@ type Result struct {
 	// KeptModified lists files a user edited after csaw placed them; unmount
 	// preserves them under .csaw-stash/modified/ instead of deleting the edits.
 	KeptModified []string
+	// NotRestored lists paths whose original csaw could not put back
+	// because something it did not place is there now. The original
+	// stays in .csaw-stash, recorded.
+	NotRestored []string
 	// Sources names every source whose files this run wrote or confirmed
 	// identical to the source, sorted. Their provenance is current.
 	Sources []string
@@ -81,6 +93,14 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 	currentState.Tools = workspace.AddUnique(currentState.Tools, options.Tools...)
 	sort.Strings(currentState.Tools)
 	currentState.Profiles = workspace.AddUnique(currentState.Profiles, options.Profiles...)
+
+	// csaw's records go into the stash folder from the first file on, so
+	// the folder is hidden from git before anything is written to it.
+	if len(entries) > 0 {
+		if _, err := workspace.AddExclusion(projectRoot, runtime.StashDirName); err != nil {
+			return Result{}, err
+		}
+	}
 
 	result, applyErr := placeEntries(projectRoot, entries, mode, resolver, &currentState)
 
@@ -143,6 +163,18 @@ func ValidateTargets(projectRoot string, entries []SourceEntry) error {
 // whole apply succeeded.
 func persistMountState(projectRoot string, paths runtime.Paths, state workspace.MountState, complete bool) error {
 	if len(state.Entries) == 0 {
+		// Nothing ended up mounted. Records written ahead of the files
+		// go, and so does a stash folder that holds nothing else.
+		if err := workspace.WriteMountState(projectRoot, state); err != nil {
+			return err
+		}
+		if err := workspace.CleanupStash(workspace.FileStateStore{}, projectRoot); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(workspace.StashDir(projectRoot)); os.IsNotExist(err) {
+			_, err := workspace.ReleaseExclusion(projectRoot, runtime.StashDirName)
+			return err
+		}
 		return nil
 	}
 	sort.Slice(state.Entries, func(i, j int) bool {
@@ -162,13 +194,24 @@ func persistMountState(projectRoot string, paths runtime.Paths, state workspace.
 
 // placeEntries writes each entry into the project and records it in state.
 // On error it returns what it placed so far; state already reflects it.
-func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, resolver ConflictResolver, state *workspace.MountState) (Result, error) {
+//
+// A record always reaches the disk before the file it describes. If the run
+// is cut short, csaw still knows which files are its own: a file csaw wrote
+// but had no record of would look like the project's to the next mount, be
+// set aside as an original, and be left behind by unmount.
+func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, resolver ConflictResolver, state *workspace.MountState) (result Result, err error) {
 	lm := linkmode.Detect()
 	store := workspace.FileStateStore{}
 	currentState := *state
 	touched := make(map[string]bool)
-	result := Result{}
+	// ahead holds the paths recorded before their files were written.
+	// Whatever is still in it when this returns was never placed, and its
+	// record is taken back out.
+	ahead := map[string]bool{}
 	defer func() {
+		if len(ahead) > 0 {
+			currentState = workspace.RemoveMountedEntries(currentState, sortedKeys(ahead))
+		}
 		*state = currentState
 		result.Sources = sortedKeys(touched)
 	}()
@@ -177,6 +220,37 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 	manifest, err := store.ReadManifest(projectRoot)
 	if err != nil {
 		return result, err
+	}
+
+	// Every file that goes where nothing is now is recorded in one write.
+	// A path that holds something is recorded in the loop, once it has
+	// been cleared: recording it sooner would call the project's own file
+	// csaw's if the run stopped in between.
+	for _, entry := range entries {
+		if entry.MergeHooks || entry.RelativePath == "" {
+			continue
+		}
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return result, err
+		}
+		if _, err := os.Lstat(targetPath); !os.IsNotExist(err) {
+			continue
+		}
+		if _, recorded := mountedEntryAt(currentState, entry.RelativePath); recorded {
+			continue
+		}
+		stateEntry, err := toMountedStateEntry(entry, mode)
+		if err != nil {
+			return result, err
+		}
+		currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+		ahead[entry.RelativePath] = true
+	}
+	if len(ahead) > 0 {
+		if err := workspace.WriteMountState(projectRoot, currentState); err != nil {
+			return result, err
+		}
 	}
 
 	for _, entry := range entries {
@@ -207,16 +281,19 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 		}
 
 		stashed := false
+		prior, recorded := mountedEntryAt(currentState, entry.RelativePath)
 		if _, err := os.Lstat(targetPath); err == nil {
 			// Whose is the thing at this path? csaw's own only when csaw
 			// has a record of putting it there: an entry in the mount
 			// state, or an original it set aside to make room. Without a
 			// record it is a file the project had before this mount, and
-			// unmount must bring it back whatever it holds.
-			placedEntry, placed := mountedEntryAt(currentState, entry.RelativePath)
+			// unmount must bring it back whatever it holds. A record made
+			// ahead in this run is not one: nothing was there then, so
+			// whatever is there now came from somewhere else.
+			placedEntry, placed := prior, recorded && !ahead[entry.RelativePath]
 			aside := originalAside(manifest, entry.RelativePath)
 			same := alreadyMounted(lm, mode, targetPath, entry)
-			// mine: csaw's file, as csaw left it. edited: csaw's copy with
+			// mine: csaw's file, as csaw left it. edited: csaw's file with
 			// the user's changes in it. sameSource: the file being mounted
 			// is a newer version of the one that is there.
 			mine := placed && untouchedPlacement(lm, targetPath, placedEntry)
@@ -230,6 +307,7 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 					return result, err
 				}
 				currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+				delete(ahead, entry.RelativePath)
 				touched[entry.SourceName] = true
 				if !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
 					if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
@@ -262,12 +340,17 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				// there is nothing to ask.
 				action := ConflictOverwrite
 				if !same && !SameAsEntry(targetPath, entry) {
-					action, err = resolver.Resolve(Conflict{
+					conflict := Conflict{
 						RelativePath: entry.RelativePath,
 						SourceName:   entry.SourceName,
 						SourcePath:   entry.FullPath,
 						TargetPath:   targetPath,
-					})
+						KeptAsEdit:   !mine && (edited || aside),
+					}
+					if mine {
+						conflict.MountedFrom = placedEntry.SourceName
+					}
+					action, err = resolver.Resolve(conflict)
 					if err != nil {
 						return result, err
 					}
@@ -324,15 +407,20 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 			return result, err
 		}
 
-		// Describe the entry before writing it, then record it the moment
-		// it is written, so no later failure can leave it unrecorded.
+		// The path is clear. A path csaw has no record for is recorded
+		// now, before the file goes in.
 		stateEntry, err := toMountedStateEntry(entry, mode)
+		if err == nil && !recorded {
+			currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+			ahead[entry.RelativePath] = true
+			err = workspace.WriteMountState(projectRoot, currentState)
+		}
 		if err == nil {
 			err = placeEntry(lm, mode, entry, targetPath)
 		}
 		if err != nil {
-			// The entry never made it into state, so unmount would not
-			// know to bring the displaced original back. Do it now.
+			// The file is not there, so its record goes (ahead, on
+			// return) and the original it displaced comes back now.
 			if stashed {
 				if _, restoreErr := workspace.RestoreFile(store, projectRoot, entry.RelativePath); restoreErr == nil {
 					result.Stashed--
@@ -340,6 +428,7 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 			}
 			return result, err
 		}
+		delete(ahead, entry.RelativePath)
 		currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
 		touched[entry.SourceName] = true
 		result.Linked++
@@ -475,10 +564,13 @@ func untouchedPlacement(lm linkmode.Mode, targetPath string, placed workspace.Mo
 	return err == nil && actualHash == placed.ContentSHA256
 }
 
-// editedPlacement reports whether targetPath holds a copy csaw placed that
-// has been changed since. Call it after untouchedPlacement said no.
+// editedPlacement reports whether targetPath holds a file csaw placed that
+// has been changed since: a copy with other bytes in it, or a plain file
+// where csaw put a link, which is what an editor leaves when it saves by
+// writing a new file over the old name. Call it after untouchedPlacement
+// said no.
 func editedPlacement(targetPath string, placed workspace.MountedStateEntry) bool {
-	if placed.IsMerge() || !placed.IsCopy() {
+	if placed.IsMerge() {
 		return false
 	}
 	info, err := os.Lstat(targetPath)
@@ -504,7 +596,24 @@ func SameAsEntry(targetPath string, entry SourceEntry) bool {
 	return err == nil && actualHash == sourceHash
 }
 
-func Unmount(projectRoot string, selection Selection) (Result, error) {
+// Check reports, without writing anything, whether entries can be mounted.
+// Commands that replace a mount run it before removing the old one, so a
+// mount that cannot go ahead leaves the old one in place.
+func Check(projectRoot string, entries []SourceEntry) error {
+	resolved, err := resolveConflictsByPriority(withoutNotesOnly(entries))
+	if err != nil {
+		return err
+	}
+	return ValidateTargets(projectRoot, resolved)
+}
+
+// Unmount removes the selected mounted files and puts back the originals
+// they displaced.
+//
+// It can be stopped at any point and run again. The mount state on disk
+// stops listing a path before that path's original comes back, so a second
+// run never takes a restored original for one of csaw's copies.
+func Unmount(projectRoot string, selection Selection) (result Result, err error) {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return Result{}, err
@@ -514,12 +623,45 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// Its own copy: state.Entries is rewritten as paths are dropped below.
+	selected = append([]workspace.MountedStateEntry(nil), selected...)
 
 	lm := linkmode.Detect()
-
 	store := workspace.FileStateStore{}
-	result := Result{}
+
+	// What can be known to fail is settled before anything is removed.
+	for _, entry := range selected {
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return Result{}, err
+		}
+		if !entry.IsMerge() {
+			continue
+		}
+		owned, err := hooks.Decode(entry.Content)
+		if err != nil {
+			return Result{}, err
+		}
+		if _, _, err := hooks.Inspect(targetPath, owned); err != nil {
+			return Result{}, fmt.Errorf("%w\ncsaw has to take its hooks back out of that file. Nothing was changed; fix the file and run this again", err)
+		}
+	}
+
+	manifest, err := store.ReadManifest(projectRoot)
+	if err != nil {
+		return Result{}, err
+	}
+
 	var removedPaths []string
+	// However this ends, the state on disk says how far it got.
+	defer func() {
+		if err == nil {
+			return
+		}
+		state = workspace.RemoveMountedEntries(state, removedPaths)
+		_ = workspace.WriteMountState(projectRoot, state)
+		cleanupEmptyDirs(projectRoot, removedPaths)
+	}()
 
 	for _, entry := range selected {
 		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
@@ -568,17 +710,53 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 					return result, err
 				}
 				result.Removed++
+			case !entry.IsCopy() && info.Mode().IsRegular():
+				// A plain file where csaw placed a link: an editor that
+				// saves by writing a new file over the old name leaves
+				// this. It holds the user's work and is kept like an
+				// edited copy.
+				kept, err := workspace.StashModified(projectRoot, entry.RelativePath)
+				if err != nil {
+					return result, err
+				}
+				result.KeptModified = append(result.KeptModified, kept)
+				result.Removed++
 			}
 		} else if !os.IsNotExist(err) {
 			return result, err
 		}
 
-		restored, err := workspace.RestoreFile(store, projectRoot, entry.RelativePath)
-		if err != nil {
-			return result, err
-		}
-		if restored {
-			result.Restored++
+		if originalAside(manifest, entry.RelativePath) {
+			if _, err := os.Lstat(targetPath); err == nil {
+				// Something csaw did not place is still here: a folder,
+				// or a link put where a copy was. The original stays
+				// aside and the path stays recorded, so unmount can be
+				// run again once the path is clear.
+				result.NotRestored = append(result.NotRestored, entry.RelativePath)
+				continue
+			} else if !os.IsNotExist(err) {
+				return result, err
+			}
+			// The record that csaw holds this path goes first. Were the
+			// original restored before it, a run stopped in between
+			// would leave a record calling the user's file csaw's copy,
+			// and the next unmount would remove it.
+			state = workspace.RemoveMountedEntries(state, []string{entry.RelativePath})
+			if err := workspace.WriteMountState(projectRoot, state); err != nil {
+				return result, err
+			}
+			if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
+				return result, err
+			}
+			restored, err := workspace.RestoreFile(store, projectRoot, entry.RelativePath)
+			if err != nil {
+				return result, err
+			}
+			if restored {
+				result.Restored++
+			}
+			removedPaths = append(removedPaths, entry.RelativePath)
+			continue
 		}
 
 		if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
@@ -591,6 +769,14 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 	if err := workspace.WriteMountState(projectRoot, state); err != nil {
 		return result, err
 	}
+
+	restored, blocked, err := restoreStranded(store, projectRoot, state)
+	result.Restored += restored
+	result.NotRestored = append(result.NotRestored, blocked...)
+	if err != nil {
+		return result, err
+	}
+
 	if err := workspace.CleanupStash(store, projectRoot); err != nil {
 		return result, err
 	}
@@ -603,6 +789,57 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 	cleanupEmptyDirs(projectRoot, removedPaths)
 
 	return result, nil
+}
+
+// restoreStranded puts back originals whose paths are no longer mounted. A
+// mount or an unmount that was cut short can leave one: set aside, with
+// nothing of csaw's in its place. It returns how many came back and the
+// paths where something else is in the way.
+func restoreStranded(store workspace.StateStore, projectRoot string, state workspace.MountState) (int, []string, error) {
+	manifest, err := store.ReadManifest(projectRoot)
+	if err != nil || len(manifest) == 0 {
+		return 0, nil, err
+	}
+	paths := make([]string, 0, len(manifest))
+	for relativePath := range manifest {
+		paths = append(paths, relativePath)
+	}
+	sort.Strings(paths)
+
+	restored := 0
+	var blocked []string
+	for _, relativePath := range paths {
+		if _, mounted := mountedEntryAt(state, relativePath); mounted {
+			continue
+		}
+		targetPath, err := workspace.ProjectPath(projectRoot, relativePath)
+		if err != nil {
+			return restored, blocked, err
+		}
+		if _, err := os.Lstat(targetPath); err == nil {
+			// The original itself, when a mount stopped between copying
+			// it aside and removing it: the copy has nothing to add.
+			// Anything else is the user's, and the original waits.
+			dropped, err := workspace.DropStashedIfSame(store, projectRoot, relativePath)
+			if err != nil {
+				return restored, blocked, err
+			}
+			if !dropped {
+				blocked = append(blocked, relativePath)
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			return restored, blocked, err
+		}
+		ok, err := workspace.RestoreFile(store, projectRoot, relativePath)
+		if err != nil {
+			return restored, blocked, err
+		}
+		if ok {
+			restored++
+		}
+	}
+	return restored, blocked, nil
 }
 
 // cleanupEmptyDirs removes empty directories left behind after file removal.

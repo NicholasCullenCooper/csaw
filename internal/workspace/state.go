@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,6 +21,10 @@ type ManifestEntry struct {
 	// LinkTarget is set when the file csaw moved aside was a symlink: it
 	// is what the link pointed at, and nothing is copied into the stash.
 	LinkTarget string `json:"link_target,omitempty"`
+	// Mode holds the original's permission bits, so a script comes back
+	// executable and a read-only file read-only. Zero in a manifest
+	// written before this was recorded, which restores as 0644.
+	Mode uint32 `json:"mode,omitempty"`
 }
 
 type Manifest map[string]ManifestEntry
@@ -74,6 +80,15 @@ func (store FileStateStore) WriteManifest(projectRoot string, manifest Manifest)
 	if err != nil {
 		return err
 	}
+	// Nothing set aside is no file, not a file that says so: an empty one
+	// would keep the stash folder in the project after its last original
+	// has gone back.
+	if len(manifest) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -97,8 +112,18 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 		return err
 	}
 
+	if err := checkStashName(relativePath); err != nil {
+		return err
+	}
 	stashPath, err := stashedPath(projectRoot, relativePath)
 	if err != nil {
+		return err
+	}
+	// A copy already sitting where this original goes, which the manifest
+	// does not record, is not csaw's to overwrite: it may be the only copy
+	// of an original whose record was lost. It is moved to a name of its
+	// own first.
+	if err := moveUnrecordedCopyAside(store, projectRoot, relativePath, stashPath); err != nil {
 		return err
 	}
 
@@ -151,8 +176,88 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 		SourcePath: sourcePath,
 		StashedAt:  time.Now().UTC().Format(time.RFC3339),
 		Size:       info.Size(),
+		Mode:       uint32(info.Mode().Perm()),
 	}
 	return store.WriteManifest(projectRoot, manifest)
+}
+
+// checkStashName refuses to set aside a project path whose copy would land
+// on one of the stash folder's own names: its two record files, and the
+// folder edited copies are kept in. Writing an original there would
+// overwrite csaw's records or someone's kept edits.
+func checkStashName(relativePath string) error {
+	if ownStashName(relativePath) {
+		return fmt.Errorf("csaw cannot set %s aside: %s uses that name for its own records. Move the file yourself, or mount with --skip-conflicts to leave it where it is", relativePath, runtime.StashDirName)
+	}
+	return nil
+}
+
+// PinStateFileName is the file in the stash folder that holds a project's
+// source pins. It is written by the pinning package and named here so the
+// stash knows every name that is csaw's own.
+const PinStateFileName = "pins.json"
+
+// ownStashName reports whether a path relative to the stash folder is one
+// csaw keeps for itself: a record file at the top, or anything under the
+// folder for kept edits.
+func ownStashName(relativePath string) bool {
+	rel := runtime.NormalizeRegistryPath(relativePath)
+	first := rel
+	if i := strings.Index(rel, "/"); i >= 0 {
+		first = rel[:i]
+	}
+	same := func(a string, b string) bool { return a == b }
+	if goruntime.GOOS != "linux" {
+		// Names differing only by case are one file on the usual macOS
+		// and Windows disks.
+		same = strings.EqualFold
+	}
+	for _, name := range []string{runtime.ManifestName, mountStateFileName, PinStateFileName} {
+		if same(rel, name) {
+			return true
+		}
+	}
+	return same(first, ModifiedDirName)
+}
+
+// moveUnrecordedCopyAside renames whatever sits at stashPath to a free
+// numbered name beside it, unless the manifest records it as the original
+// for relativePath, in which case it is csaw's to replace.
+func moveUnrecordedCopyAside(store StateStore, projectRoot string, relativePath string, stashPath string) error {
+	if _, err := os.Lstat(stashPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	manifest, err := store.ReadManifest(projectRoot)
+	if err != nil {
+		return err
+	}
+	if _, recorded := manifestKey(manifest, relativePath); recorded {
+		return nil
+	}
+	free, err := freeName(stashPath)
+	if err != nil {
+		return err
+	}
+	return os.Rename(stashPath, free)
+}
+
+// freeName returns path if nothing is there, and otherwise the first of
+// path.1, path.2, ... that is free.
+func freeName(path string) (string, error) {
+	candidate := path
+	for n := 1; n < 10000; n++ {
+		if _, err := os.Lstat(candidate); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return candidate, nil
+			}
+			return "", err
+		}
+		candidate = fmt.Sprintf("%s.%d", path, n)
+	}
+	return "", fmt.Errorf("no free name left beside %s", path)
 }
 
 // RestoreFile puts back the original csaw set aside for relativePath, if
@@ -224,8 +329,12 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 	if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
 		return false, err
 	}
+	perm := os.FileMode(entry.Mode).Perm()
+	if perm == 0 {
+		perm = 0o644
+	}
 	// Replaces whatever is at the path; a link there is not written through.
-	if err := runtime.WriteFileAtomic(absolutePath, content, 0o644); err != nil {
+	if err := runtime.WriteFileAtomic(absolutePath, content, perm); err != nil {
 		return false, err
 	}
 
@@ -284,12 +393,22 @@ func stashedPath(projectRoot string, relativePath string) (string, error) {
 // the user's only copy.
 const ModifiedDirName = "modified"
 
-// StashModified moves a user-modified generated file out of the project into
-// .csaw-stash/modified/<relativePath> and returns that path.
+// StashModified moves a file the user changed out of the project into
+// .csaw-stash/modified/<relativePath> and returns where it went. A copy kept
+// there earlier is never overwritten: the new one takes the next free
+// numbered name (AGENTS.md.1, AGENTS.md.2), unless a kept copy already holds
+// the same bytes, in which case that one is the answer.
 func StashModified(projectRoot string, relativePath string) (string, error) {
 	absolutePath, err := ProjectPath(projectRoot, relativePath)
 	if err != nil {
 		return "", err
+	}
+	info, err := os.Lstat(absolutePath)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a plain file, so csaw cannot keep a copy of it", relativePath)
 	}
 	content, err := os.ReadFile(absolutePath)
 	if err != nil {
@@ -302,13 +421,91 @@ func StashModified(projectRoot string, relativePath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(keptPath), 0o755); err != nil {
 		return "", err
 	}
-	if err := runtime.WriteFileAtomic(keptPath, content, 0o644); err != nil {
+	keptPath, alreadyKept, err := keptName(keptPath, content)
+	if err != nil {
 		return "", err
+	}
+	if !alreadyKept {
+		if err := runtime.WriteFileAtomic(keptPath, content, info.Mode().Perm()|0o600); err != nil {
+			return "", err
+		}
 	}
 	if err := os.Remove(absolutePath); err != nil {
 		return "", err
 	}
 	return keptPath, nil
+}
+
+// keptName picks where a kept copy with this content goes: an existing
+// kept copy with the same bytes if there is one, else the first free name.
+func keptName(path string, content []byte) (string, bool, error) {
+	want := ContentSHA256(content)
+	candidate := path
+	for n := 1; n < 10000; n++ {
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return candidate, false, nil
+			}
+			return "", false, err
+		}
+		if info.Mode().IsRegular() {
+			if have, err := FileSHA256(candidate); err == nil && have == want {
+				return candidate, true, nil
+			}
+		}
+		candidate = fmt.Sprintf("%s.%d", path, n)
+	}
+	return "", false, fmt.Errorf("no free name left beside %s", path)
+}
+
+// UnrecordedStashFiles lists, relative to the stash folder, the files in it
+// that are none of csaw's own: not a record file, not a kept edit, and not
+// an original the manifest records. Such a file is never restored and never
+// deleted, so the user has to be told it is there.
+func UnrecordedStashFiles(store StateStore, projectRoot string) ([]string, error) {
+	stashDir := StashDir(projectRoot)
+	if info, err := os.Lstat(stashDir); err != nil || !info.IsDir() {
+		return nil, nil
+	}
+	manifest, err := store.ReadManifest(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	recorded := make(map[string]bool, len(manifest))
+	for key := range manifest {
+		recorded[runtime.NormalizeRegistryPath(key)] = true
+	}
+	var found []string
+	err = filepath.WalkDir(stashDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(stashDir, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.IsDir() {
+			if rel == ModifiedDirName {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if ownStashName(rel) || recorded[rel] {
+			return nil
+		}
+		if strings.Contains(filepath.Base(path), ".csaw-tmp-") {
+			return nil // a write that was cut short; never held the only copy
+		}
+		found = append(found, rel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(found)
+	return found, nil
 }
 
 func CleanupStash(store StateStore, projectRoot string) error {
@@ -523,4 +720,52 @@ func FindMountedLinks(root string, csawRoot string) ([]MountedLink, error) {
 	})
 
 	return links, err
+}
+
+// DropStashedIfSame forgets the original set aside for relativePath when
+// the project already holds that same file: the record and the stashed copy
+// go, and the project file is left as it is. It reports whether it did.
+// Anything else at the path, or an original that was a link, is left alone.
+func DropStashedIfSame(store StateStore, projectRoot string, relativePath string) (bool, error) {
+	manifest, err := store.ReadManifest(projectRoot)
+	if err != nil {
+		return false, err
+	}
+	key, ok := manifestKey(manifest, relativePath)
+	if !ok || manifest[key].LinkTarget != "" {
+		return false, nil
+	}
+	absolutePath, err := ProjectPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
+	stashPath, err := stashedPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
+	for _, path := range []string{absolutePath, stashPath} {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			return false, nil
+		}
+	}
+	have, err := FileSHA256(absolutePath)
+	if err != nil {
+		return false, err
+	}
+	kept, err := FileSHA256(stashPath)
+	if err != nil {
+		return false, err
+	}
+	if have != kept {
+		return false, nil
+	}
+	delete(manifest, key)
+	if err := store.WriteManifest(projectRoot, manifest); err != nil {
+		return false, err
+	}
+	if err := os.Remove(stashPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	removeEmptyStashDirs(projectRoot, filepath.Dir(stashPath))
+	return true, nil
 }

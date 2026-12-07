@@ -48,12 +48,13 @@ func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.Conflict
 	}
 
 	if !isInteractive() {
-		return "", inTheWayError([]string{conflict.RelativePath}, false)
+		return "", conflictError(conflict)
 	}
 
-	reader := bufio.NewReader(os.Stdin)
+	what, overwrite := describeConflict(conflict)
+	reader := stdinLines()
 	for {
-		fmt.Fprintf(r.cmd.OutOrStdout(), "%s is already here and csaw did not put it there.\n  [o]verwrite (yours is kept in %s and comes back on csaw unmount)  [s]kip  [d]iff > ", conflict.RelativePath, runtime.StashDirName)
+		fmt.Fprintf(r.cmd.OutOrStdout(), "%s\n  [o]verwrite (%s)  [s]kip  [d]iff > ", what, overwrite)
 		answer, err := reader.ReadString('\n')
 		if err != nil {
 			return "", err
@@ -78,6 +79,88 @@ func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.Conflict
 			fmt.Fprintln(r.cmd.OutOrStdout(), "answer with overwrite, skip, or diff")
 		}
 	}
+}
+
+var (
+	promptInput    *os.File
+	promptInputBuf *bufio.Reader
+)
+
+// stdinLines returns one buffered reader over standard input for the whole
+// run. A reader made per question reads ahead, and takes with it answers
+// typed or pasted for the questions that follow.
+func stdinLines() *bufio.Reader {
+	if promptInputBuf == nil || promptInput != os.Stdin {
+		promptInput, promptInputBuf = os.Stdin, bufio.NewReader(os.Stdin)
+	}
+	return promptInputBuf
+}
+
+// describeConflict says what is in the way and what mounting over it does
+// with it. The three cases end differently, so they are worded differently:
+// the project's own file comes back on unmount, another source's file is
+// simply replaced, and a changed file is kept but does not come back.
+func describeConflict(conflict mount.Conflict) (what string, overwrite string) {
+	keptEdits := runtime.StashDirName + "/" + workspace.ModifiedDirName
+	switch {
+	case conflict.MountedFrom != "":
+		return fmt.Sprintf("%s is already mounted from %s.", conflict.RelativePath, conflict.MountedFrom),
+			fmt.Sprintf("the one from %s replaces it", conflict.SourceName)
+	case conflict.KeptAsEdit:
+		return fmt.Sprintf("%s holds something other than what csaw mounted there.", conflict.RelativePath),
+			fmt.Sprintf("what is there is kept in %s", keptEdits)
+	default:
+		return fmt.Sprintf("%s is already here and csaw did not put it there.", conflict.RelativePath),
+			fmt.Sprintf("yours is kept in %s and comes back on csaw unmount", runtime.StashDirName)
+	}
+}
+
+// conflictError is what a mount with nobody to ask says about one file in
+// the way.
+func conflictError(conflict mount.Conflict) error {
+	if conflict.MountedFrom == "" && !conflict.KeptAsEdit {
+		return inTheWayError([]string{conflict.RelativePath}, false)
+	}
+	what, overwrite := describeConflict(conflict)
+	return fmt.Errorf("%s Rerun with --force to mount over it (%s), or with --skip-conflicts to leave it as it is and mount the rest", what, overwrite)
+}
+
+// reportNotRestored says which originals an unmount had to leave in the
+// stash because their paths were taken.
+func reportNotRestored(result mount.Result) {
+	for _, warning := range notRestoredWarnings(result) {
+		output.Warnf("%s", warning)
+	}
+}
+
+func notRestoredWarnings(result mount.Result) []string {
+	var warnings []string
+	for _, path := range result.NotRestored {
+		warnings = append(warnings, fmt.Sprintf("could not put %s back: something csaw did not place is at that path now. Your file is kept at %s. Move what is there, then run csaw unmount", path, runtime.StashDirName+"/"+path))
+	}
+	return warnings
+}
+
+// reportUnrecordedStash says so when the stash folder holds files csaw has
+// no record of. csaw neither restores nor deletes such a file, so without
+// this nobody would know it was there.
+func reportUnrecordedStash(projectRoot string) {
+	if warning := unrecordedStashWarning(projectRoot); warning != "" {
+		output.Warnf("%s", warning)
+	}
+}
+
+func unrecordedStashWarning(projectRoot string) string {
+	unrecorded, err := workspace.UnrecordedStashFiles(workspace.FileStateStore{}, projectRoot)
+	if err != nil || len(unrecorded) == 0 {
+		return ""
+	}
+	it, is := "them", "any is"
+	if len(unrecorded) == 1 {
+		it, is = "it", "it is"
+	}
+	return fmt.Sprintf("%s holds %d %s csaw has no record of (%s). csaw did not put %s back and will not delete %s. If %s a file of yours, move it back by hand",
+		runtime.StashDirName, len(unrecorded), pluralize("file", len(unrecorded)), summarizePaths(unrecorded), it, it, is)
 }
 
 func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEntry, currentState workspace.MountState, forceAll bool, skipAll bool) error {
@@ -166,6 +249,11 @@ func unattendedConflicts(projectRoot string, entries []mount.SourceEntry, curren
 		mounted[runtime.NormalizeRegistryPath(entry.RelativePath)] = entry
 	}
 
+	aside, err := setAsidePaths(projectRoot, currentState)
+	if err != nil {
+		return nil, err
+	}
+
 	lm := linkmode.Detect()
 	conflicts := map[string]bool{}
 	for _, entry := range entries {
@@ -173,6 +261,18 @@ func unattendedConflicts(projectRoot string, entries []mount.SourceEntry, curren
 			continue // merges and note-only entries never conflict with files
 		}
 		relPath := runtime.NormalizeRegistryPath(entry.RelativePath)
+		if _, ok := mounted[relPath]; !ok {
+			// The file at this path may be a mounted one under another
+			// spelling. Removing the old mount takes csaw's copy away;
+			// if an original was set aside there it comes back under
+			// the old name and is in the way of the new one.
+			if other, ok := sameFileOtherSpelling(projectRoot, relPath, mounted); ok {
+				if aside[other] {
+					conflicts[relPath] = true
+				}
+				continue
+			}
+		}
 		if mountedEntry, ok := mounted[relPath]; ok {
 			targetPath := filepath.Join(projectRoot, filepath.FromSlash(relPath))
 			if _, err := os.Lstat(targetPath); err == nil {
@@ -212,11 +312,33 @@ func mountedEntryIntact(lm linkmode.Mode, targetPath string, entry workspace.Mou
 	if entry.IsMerge() {
 		return true // user groups may coexist; Apply re-merges what is missing
 	}
-	if !entry.IsCopy() {
-		return linkmode.IsLink(lm, targetPath, entry.SourcePath)
+	if !entry.IsCopy() && linkmode.IsLink(lm, targetPath, entry.SourcePath) {
+		return true
 	}
+	// A plain file is csaw's copy, edited or not, or what an editor left
+	// when it saved over csaw's link. Unmount keeps it if it changed.
 	info, err := os.Lstat(targetPath)
 	return err == nil && info.Mode().IsRegular()
+}
+
+// sameFileOtherSpelling returns the mounted path that names the same file
+// on disk as relPath while being spelled differently, which happens on a
+// disk that ignores case when a source renames rules/R1.md to rules/r1.md.
+func sameFileOtherSpelling(projectRoot string, relPath string, mounted map[string]workspace.MountedStateEntry) (string, bool) {
+	info, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(relPath)))
+	if err != nil {
+		return "", false
+	}
+	for other := range mounted {
+		if other == relPath || !strings.EqualFold(other, relPath) {
+			continue
+		}
+		otherInfo, err := os.Lstat(filepath.Join(projectRoot, filepath.FromSlash(other)))
+		if err == nil && os.SameFile(info, otherInfo) {
+			return other, true
+		}
+	}
+	return "", false
 }
 
 func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection mount.Selection) ([]mount.SourceEntry, error) {

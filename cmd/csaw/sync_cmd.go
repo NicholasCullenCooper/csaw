@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -257,7 +255,13 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 	}
 	var kept []string
 	if len(current.Entries) > 0 {
+		// The old mount goes only once the new one is known to be
+		// placeable.
+		if err := mount.Check(projectRoot, entries); err != nil {
+			return mount.Result{}, nil, err
+		}
 		removed, err := mount.Unmount(projectRoot, mount.Selection{})
+		reportNotRestored(removed)
 		if err != nil {
 			return mount.Result{}, nil, err
 		}
@@ -339,7 +343,7 @@ func confirmLockedSources(cmd *cobra.Command, yes bool) func([]lock.SourceLock) 
 		}
 		fmt.Fprintln(out, "Mounting a source means trusting it: its instructions steer your agent and its hooks run commands.")
 		fmt.Fprint(out, "Register and clone? [y/N] ")
-		answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		answer, err := stdinLines().ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return false, err
 		}

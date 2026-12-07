@@ -252,6 +252,10 @@ type AdoptResult struct {
 	// something outside the project. A registry is meant to be shared, so
 	// it takes the project's own files and nothing a link there points at.
 	SkippedLinks []string
+	// AlreadyThere are project paths left out because the directory
+	// already holds a file at the place theirs would go. Init never
+	// overwrites a file.
+	AlreadyThere []string
 	// ProfileKept is true when the directory already had a csaw.yml. Init
 	// never overwrites a file, so the adopted files were not added to a
 	// profile and the user has to list them in one.
@@ -272,9 +276,13 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	// left out and reported.
 	var toAdopt []mount.AdoptableFile
 	var skippedLinks []string
+	var alreadyThere []string
 	for _, file := range mount.ScanAdoptableFiles(projectRoot) {
 		destPath := filepath.Join(absDir, filepath.FromSlash(file.RegistryPath))
-		if _, err := os.Stat(destPath); err == nil {
+		// Lstat: a link to nothing is still something that is already
+		// there, and writing the file would replace it.
+		if _, err := os.Lstat(destPath); err == nil {
+			alreadyThere = append(alreadyThere, file.ProjectPath)
 			continue
 		} else if !os.IsNotExist(err) {
 			return AdoptResult{}, err
@@ -292,8 +300,11 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	_, statErr := os.Lstat(filepath.Join(absDir, "csaw.yml"))
 	hadProfile := statErr == nil
 
+	// The sample files are for a project with nothing to give. One whose
+	// files are adopted now, or already sit in the directory, gets only
+	// what a source needs.
 	files := defaultStarterFiles()
-	if len(toAdopt) > 0 {
+	if len(toAdopt) > 0 || len(alreadyThere) > 0 {
 		files = adoptStarterFiles()
 	}
 	initResult, created, err := scaffold(ctx, g, dir, name, files)
@@ -318,7 +329,14 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		if err != nil {
 			return AdoptResult{}, err
 		}
-		if err := runtime.WriteFileAtomic(destPath, content, 0o644); err != nil {
+		// With the file's own permission bits: a skill's script has to
+		// stay runnable in the source, and so in every project that
+		// mounts it.
+		perm := os.FileMode(0o644)
+		if info, err := os.Stat(srcPath); err == nil {
+			perm = info.Mode().Perm() | 0o600
+		}
+		if err := runtime.WriteFileAtomic(destPath, content, perm); err != nil {
 			return AdoptResult{}, err
 		}
 
@@ -343,7 +361,7 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	if created {
 		commitScaffold(ctx, g, &initResult)
 	}
-	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks, ProfileKept: profileKept}, nil
+	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks, AlreadyThere: alreadyThere, ProfileKept: profileKept}, nil
 }
 
 func generateAdoptProfile(files []string) string {

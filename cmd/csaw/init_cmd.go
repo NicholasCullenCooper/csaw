@@ -67,6 +67,7 @@ Then register it and mount it in a project:
 
 			var initResult registry.InitResult
 			var adoptedFiles []string
+			var alreadyThere []string
 			profileKept := false
 
 			if adopt {
@@ -81,6 +82,14 @@ Then register it and mount it in a project:
 				initResult = adoptResult.InitResult
 				adoptedFiles = adoptResult.AdoptedFiles
 				profileKept = adoptResult.ProfileKept
+				alreadyThere = adoptResult.AlreadyThere
+				if len(alreadyThere) > 0 {
+					were := "files were"
+					if len(alreadyThere) == 1 {
+						were = "file was"
+					}
+					output.Warnf("%d %s not adopted because %s already has a file in that place: %s. csaw init never overwrites a file", len(alreadyThere), were, dir, summarizePaths(alreadyThere))
+				}
 				if len(adoptResult.SkippedLinks) > 0 {
 					output.Warnf("%d file(s) were not adopted because they are links to something outside this project: %s. Copy them into the new source yourself if they belong there", len(adoptResult.SkippedLinks), summarizePaths(adoptResult.SkippedLinks))
 				}
@@ -117,6 +126,8 @@ Then register it and mount it in a project:
 				// in the project, and the user should hear what happens to
 				// them before the first mount runs into them.
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", output.Faint("These files are still in this project. csaw use mounts the source's copies over them and csaw unmount puts yours back. To hand them over for good, git rm them before you mount."))
+			} else if adopt && len(alreadyThere) > 0 {
+				output.Infof("nothing was adopted: %s already holds every AI file this project has", dir)
 			} else if adopt {
 				output.Infof("this project has no AI files to adopt, so the source got the starter files instead")
 			}

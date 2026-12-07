@@ -489,11 +489,21 @@ func TestStashingDoesNotWriteThroughALinkInTheStash(t *testing.T) {
 		t.Fatalf("StashFile() = %v", err)
 	}
 	mustBeUntouched(t, victim)
-	if _, err := StashModified(project, "CLAUDE.md"); err != nil {
+	// A link already sitting at the kept name is neither written through
+	// nor replaced: the kept copy takes the next free name.
+	keptEdit, err := StashModified(project, "CLAUDE.md")
+	if err != nil {
 		t.Fatalf("StashModified() = %v", err)
 	}
 	mustBeUntouched(t, victim)
-	for _, kept := range []string{filepath.Join(StashDir(project), "AGENTS.md"), filepath.Join(StashDir(project), ModifiedDirName, "CLAUDE.md")} {
+	if want := filepath.Join(StashDir(project), ModifiedDirName, "CLAUDE.md.1"); keptEdit != want {
+		t.Fatalf("StashModified() kept the file at %s, want %s", keptEdit, want)
+	}
+	for _, kept := range []string{filepath.Join(StashDir(project), "AGENTS.md"), keptEdit} {
+		info, err := os.Lstat(kept)
+		if err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s should be a plain file: %v", kept, err)
+		}
 		if got, _ := os.ReadFile(kept); string(got) != "the user's own" {
 			t.Fatalf("%s = %q, want the stashed bytes", kept, got)
 		}

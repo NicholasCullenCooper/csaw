@@ -283,7 +283,13 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 			return err
 		}
 		if len(currentState.Entries) > 0 {
+			// The old mount goes only once the new one is known to be
+			// placeable. A mount that cannot go ahead leaves it alone.
+			if err := mount.Check(projectRoot, entries); err != nil {
+				return err
+			}
 			removed, err := mount.Unmount(projectRoot, mount.Selection{})
+			reportNotRestored(removed)
 			if err != nil {
 				return err
 			}

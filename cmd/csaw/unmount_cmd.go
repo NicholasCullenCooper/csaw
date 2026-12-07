@@ -33,6 +33,8 @@ func newUnmountCommand() *cobra.Command {
 			}
 			if result.Removed == 0 && result.Restored == 0 {
 				output.Infof("no mounted files matched the requested selection")
+				reportNotRestored(result)
+				reportUnrecordedStash(projectRoot)
 				syncLockAfterUnmount(projectRoot, false)
 				return nil
 			}
@@ -41,6 +43,8 @@ func newUnmountCommand() *cobra.Command {
 			for _, kept := range result.KeptModified {
 				output.Warnf("kept your edits at %s", kept)
 			}
+			reportNotRestored(result)
+			reportUnrecordedStash(projectRoot)
 			syncLockAfterUnmount(projectRoot, true)
 			fmt.Printf("\n  %s\n", tui.HintLine("Remount:", "csaw mount --restore"))
 			return nil

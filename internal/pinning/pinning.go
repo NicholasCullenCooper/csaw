@@ -10,7 +10,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
-const pinStateFileName = "pins.json"
+const pinStateFileName = workspace.PinStateFileName
 
 type Pin struct {
 	Source string `json:"source"`

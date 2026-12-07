@@ -62,8 +62,11 @@ Three things can disagree: the lock, the mount, and the source checkout.
 
 ## Invariants
 
-- csaw removes only what it placed, and never overwrites or deletes a file the user edited; edited copies move to `.csaw-stash/modified/` on unmount.
-- Files displaced by a mount are stashed and restored on unmount.
+- csaw removes only what it placed, and never overwrites or deletes a file the user edited; edited copies move to `.csaw-stash/modified/` on unmount, and so does a plain file saved over a link csaw placed in symlink mode.
+- Files displaced by a mount are stashed and restored on unmount, with their permission bits (`ManifestEntry.Mode`).
+- A record reaches the disk before the file it describes, and leaves it before the original that file displaced comes back. `placeEntries` writes the mount state for every path that is empty in one write, and for a path it had to clear just before it places the file there; `Unmount` drops a path from the mount state before it restores that path's original. A mount or unmount stopped at any point can therefore be run again: csaw never takes a restored original for its own copy, and never loses track of a file it wrote. An original left aside with nothing mounted at its path is put back by the next unmount (`restoreStranded`).
+- `Unmount` and the commands that replace a mount check what can be known to fail before they remove anything: `mount.Check` for the new mount, and every hooks file csaw has to edit.
+- Nothing in the stash is overwritten. A second kept edit of one file takes a numbered name. A copy the manifest does not record is moved to a numbered name before an original is stashed in its place; it is never restored or deleted, and `csaw unmount` reports it.
 - A file at a mounted path is csaw's own only when csaw has a record of placing it: an entry in the mount state, or an original already in the stash manifest. Anything else is the project's and is stashed before it is replaced, even when it holds the same bytes as the source. An original stays stashed while its path is mounted, so re-mounting never stashes a mounted copy in its place; a restore removes the stashed copy, and only what the manifest records is restored.
 - Nothing under a source's `vendor/` directory is ever mounted.
 - Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact.

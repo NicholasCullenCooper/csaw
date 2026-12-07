@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -525,5 +526,102 @@ func TestInitWithAdoptLeavesAnExistingProfileFileAlone(t *testing.T) {
 	}
 	if len(result.AdoptedFiles) != 1 {
 		t.Fatalf("AdoptedFiles = %v, want AGENTS.md", result.AdoptedFiles)
+	}
+}
+
+// The directory was checked with Stat, which sees nothing where a link
+// points at a file that does not exist, so the link was replaced by the
+// adopted file. Init never overwrites what is already there.
+func TestInitWithAdoptLeavesALinkToNothingAlone(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("project rules"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	registryDir := t.TempDir()
+	link := filepath.Join(registryDir, "AGENTS.md")
+	if err := os.Symlink(filepath.Join("..", "not-there-yet", "AGENTS.md"), link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, registryDir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link in the directory was replaced (err %v)", err)
+	}
+	if len(result.AdoptedFiles) != 0 {
+		t.Fatalf("AdoptedFiles = %v, want none", result.AdoptedFiles)
+	}
+	if len(result.AlreadyThere) != 1 || result.AlreadyThere[0] != "AGENTS.md" {
+		t.Fatalf("AlreadyThere = %v, want the project's AGENTS.md", result.AlreadyThere)
+	}
+}
+
+// A project whose files are all in the directory already has nothing to
+// adopt, but it is not a project with nothing to give: the sample skills
+// are for those, and were being added to a source that had no use for them.
+func TestInitWithAdoptAddsNoSamplesWhenTheDirectoryAlreadyHoldsTheFiles(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("project rules"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	registryDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(registryDir, "AGENTS.md"), []byte("the source's own"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, registryDir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	if content, _ := os.ReadFile(filepath.Join(registryDir, "AGENTS.md")); string(content) != "the source's own" {
+		t.Fatalf("AGENTS.md in the directory was overwritten: %q", content)
+	}
+	if len(result.AlreadyThere) != 1 {
+		t.Fatalf("AlreadyThere = %v", result.AlreadyThere)
+	}
+	if samples, _ := filepath.Glob(filepath.Join(registryDir, "skills", "*", "SKILL.md")); len(samples) != 0 {
+		t.Fatalf("sample skills were added to a directory that already held the project's files: %v", samples)
+	}
+}
+
+// Adopting copied every file as 0644, so a skill's script was no longer
+// runnable in the source or in any project that mounted it.
+func TestInitWithAdoptKeepsAScriptExecutable(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
+	project := t.TempDir()
+	skill := filepath.Join(project, ".claude", "skills", "deploy")
+	if err := os.MkdirAll(skill, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: deploy\ndescription: d\n---\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	script := filepath.Join(skill, "run.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	registryDir := filepath.Join(t.TempDir(), "source")
+
+	if _, err := InitWithAdopt(context.Background(), &recordingGit{}, registryDir, "", project); err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	info, err := os.Stat(filepath.Join(registryDir, "skills", "deploy", "run.sh"))
+	if err != nil {
+		t.Fatalf("the script was not adopted: %v", err)
+	}
+	if info.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("the adopted script is not executable: %o", info.Mode().Perm())
+	}
+	plain, err := os.Stat(filepath.Join(registryDir, "skills", "deploy", "SKILL.md"))
+	if err != nil || plain.Mode().Perm()&0o111 != 0 {
+		t.Fatalf("a plain file should stay plain: %v, %v", plain, err)
 	}
 }
