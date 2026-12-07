@@ -169,7 +169,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Security
 
-[SECURITY.md](SECURITY.md) says what csaw defends against, what it leaves to you, and how to report a vulnerability.
+What you can rely on, each point covered by tests:
+
+- **It comes back out.** `csaw unmount` removes what csaw placed and restores what was in the way. A copy you edited is kept, not deleted.
+- **The same lock gives the same files.** `csaw sync` checks every file against the hash in the lock, and the lock for a given source is the same bytes on Linux, macOS, and Windows.
+- **It stays where you pointed it.** csaw writes inside the project, source, or output folder it is working in. A link, or a path in a lock or a source someone else wrote, can't lead it out.
+- **Nothing leaves your machine through it.** No telemetry, no update check, no account. The binary has no HTTP client: your own `git` does the fetching with your credentials, and csaw keeps none.
+- **It can be stopped, and run from many places.** A mount or unmount that is stopped part-way is finished by running it again. Commands in one repository take turns, so agents in separate worktrees can run csaw at the same moment.
+- **A project can say no.** `.csaw/policy.yml` names the repositories and kinds of context a project allows. `csaw sync` refuses a lock that breaks it, and CI checks the lock with no access to the sources.
+
+[SECURITY.md](SECURITY.md) has the full list, what csaw leaves to you, and how to report a vulnerability.
 
 ## License
 
