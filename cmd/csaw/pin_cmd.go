@@ -131,7 +131,7 @@ func newUnpinCommand() *cobra.Command {
 	}
 }
 
-func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source sources.Source, worktreePath string) (int, error) {
+func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source sources.Source, worktreePath string) (updated int, err error) {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return 0, err
@@ -142,7 +142,15 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 
 	lm := linkmode.Detect()
 	defaultRoot := source.CheckoutPath(paths)
-	updated := 0
+	// When a file cannot be replaced, the ones already moved to the
+	// default checkout are recorded as moved. Left with the pinned
+	// version's hash on record, a copy written here would look like the
+	// user's edit to the next run.
+	defer func() {
+		if err != nil && updated > 0 {
+			_ = workspace.WriteMountState(projectRoot, state)
+		}
+	}()
 
 	for index := range state.Entries {
 		entry := &state.Entries[index]

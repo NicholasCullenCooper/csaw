@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NicholasCullenCooper/csaw/internal/drift"
+	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
@@ -421,5 +423,73 @@ func TestE2EUpdateThatFailsPartWayStillMovesTheLock(t *testing.T) {
 	}
 	if out := env.run("audit", "--json"); !strings.Contains(out, `"id": "lock.match"`) {
 		t.Fatalf("audit should report lock.match once the update has finished:\n%s", out)
+	}
+}
+
+// Unpinning copies each mounted file again from the default checkout and
+// wrote the mount state once, at the end. When one file could not be
+// replaced, the ones already copied kept the pinned version's hash on
+// record, and after a second unpin csaw called them edited.
+func TestE2EUnpinThatFailsPartWayCanBeRunAgain(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the test stops unpin with a folder it may not write to")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to any folder")
+	}
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, url := env.remoteSource("team", map[string]string{
+		"csaw.yml":             "backend:\n  include:\n    - rules/**\n    - skills/**\n",
+		"rules/go.md":          "rule on main",
+		"skills/demo/SKILL.md": "---\nname: demo\ndescription: on main\n---\n",
+	})
+	runGit(t, work, "checkout", "-q", "-b", "next")
+	for rel, content := range map[string]string{
+		"rules/go.md":          "rule on next",
+		"skills/demo/SKILL.md": "---\nname: demo\ndescription: on next\n---\n",
+	} {
+		if err := os.WriteFile(filepath.Join(work, filepath.FromSlash(rel)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(t, work, "add", "-A")
+	runGit(t, work, "commit", "-q", "-m", "next")
+	runGit(t, work, "push", "-q", "origin", "next")
+
+	env.run("source", "add", "team", url)
+	env.run("pin", "team@next")
+	env.run("use", "team/backend", "--tools", "claude")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule on next" {
+		t.Fatalf("the test needs the pinned version mounted, got %q", got)
+	}
+
+	locked := filepath.Join(env.projectDir, ".claude", "skills", "demo")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if out, err := env.runAllowError("unpin", "team"); err == nil {
+		t.Fatalf("the test needs unpin to fail at the skill:\n%s", out)
+	}
+	if err := os.Chmod(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "rule on main" {
+		t.Fatalf("the test needs the rule copied from main before the failure, got %q", got)
+	}
+
+	env.run("unpin", "team")
+	if got := env.readFile(".claude/skills/demo/SKILL.md"); !strings.Contains(got, "on main") {
+		t.Fatalf("the second unpin did not copy the skill from main: %q", got)
+	}
+	state, err := workspace.ReadMountState(env.projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range drift.InspectMountState(env.projectDir, state, linkmode.Detect()) {
+		if !status.Healthy {
+			t.Fatalf("%s is %q after the second unpin; csaw took its own copy for an edit", status.RelativePath, status.Issue)
+		}
 	}
 }
