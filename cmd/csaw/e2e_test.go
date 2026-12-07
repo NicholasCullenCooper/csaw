@@ -989,12 +989,28 @@ func TestE2ELockIsWrittenVerifiedAndFrozen(t *testing.T) {
 	}
 	env.run("mount", "--profile", "reg/default", "--tools", "claude", "--frozen")
 
-	// Policy can require the lock.
+	// Policy can require the lock. A lock nobody committed proves nothing:
+	// csaw rewrites it on every mount, so it always matches.
 	os.MkdirAll(filepath.Join(env.projectDir, ".csaw"), 0o755)
 	os.WriteFile(filepath.Join(env.projectDir, ".csaw", "policy.yml"), []byte("require_lock: true\n"), 0o644)
-	env.run("audit", "--strict")
-	os.Remove(filepath.Join(env.projectDir, ".csaw", "lock.yml"))
 	stdout, err := env.runAllowError("audit", "--json")
+	if err == nil || !strings.Contains(stdout, `"id": "lock.untracked"`) {
+		t.Fatalf("audit should fail with lock.untracked until the lock is committed: err %v\n%s", err, stdout)
+	}
+	runGit(t, env.projectDir, "add", "-f", ".csaw/lock.yml")
+	if out := env.run("audit", "--json"); !strings.Contains(out, `"id": "lock.match"`) {
+		t.Fatalf("audit should pass once the lock is committed:\n%s", out)
+	}
+	// This source is a directory with no remote, which a shared lock
+	// cannot point teammates at; strict mode says so.
+	stdout, err = env.runAllowError("audit", "--strict", "--json")
+	if err == nil || !strings.Contains(stdout, `"id": "lock.source.no_url"`) {
+		t.Fatalf("strict audit should flag a source with no URL in a committed lock: err %v\n%s", err, stdout)
+	}
+
+	runGit(t, env.projectDir, "rm", "-q", "--cached", ".csaw/lock.yml")
+	os.Remove(filepath.Join(env.projectDir, ".csaw", "lock.yml"))
+	stdout, err = env.runAllowError("audit", "--json")
 	if err == nil || !strings.Contains(stdout, `"id": "lock.missing"`) {
 		t.Fatalf("audit should fail with lock.missing when the policy requires a lock: err %v\n%s", err, stdout)
 	}
@@ -1044,6 +1060,63 @@ func TestE2ELockIsHiddenUntilCommitted(t *testing.T) {
 	env.run("unmount")
 	if _, err := os.Stat(filepath.Join(env.projectDir, ".csaw", "lock.yml")); err != nil {
 		t.Fatalf("unmount must keep a committed lock, stat err = %v", err)
+	}
+}
+
+func TestE2EPartialUnmountRewritesLock(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("mount", "--profile", "reg/default", "--tools", "claude")
+	if !strings.Contains(env.readFile(".csaw/lock.yml"), "path: .claude/rules/go.md") {
+		t.Fatal("lock should list the rule before the partial unmount")
+	}
+
+	env.run("unmount", ".claude/rules")
+
+	lockText := env.readFile(".csaw/lock.yml")
+	if strings.Contains(lockText, ".claude/rules/go.md") {
+		t.Fatalf("lock still lists an unmounted file:\n%s", lockText)
+	}
+	if !strings.Contains(lockText, "path: AGENTS.md") {
+		t.Fatalf("lock should keep the files still mounted:\n%s", lockText)
+	}
+	if out := env.run("audit", "--json"); !strings.Contains(out, `"id": "lock.match"`) {
+		t.Fatalf("audit should report lock.match after a partial unmount:\n%s", out)
+	}
+}
+
+func TestE2EDroppingAToolStopsWritingForIt(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("config", "set", "tools", "claude,codex")
+	env.run("use", "reg/default")
+	if !env.fileExists(".claude/rules/go.md") || !env.fileExists("CLAUDE.md") {
+		t.Fatal("first mount should write for Claude Code")
+	}
+
+	// The .claude folder from the first mount holds only csaw's files, so it
+	// must not keep Claude Code selected once the user drops it.
+	env.run("config", "set", "tools", "codex")
+	env.run("use", "reg/default")
+	for _, gone := range []string{".claude", "CLAUDE.md", "rules"} {
+		if env.fileExists(gone) {
+			t.Errorf("%s should not exist after switching to codex only", gone)
+		}
+	}
+	if !env.fileExists("AGENTS.md") {
+		t.Fatal("AGENTS.md should still be mounted for Codex")
 	}
 }
 

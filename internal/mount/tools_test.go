@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 func TestKindOfRegistryPaths(t *testing.T) {
@@ -174,6 +176,66 @@ func TestResolveToolsAutoDetect(t *testing.T) {
 	got = toolNames(ResolveTools(dir, nil))
 	if want := []string{"claude", "codex"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("ResolveTools() after .codex = %v, want %v", got, want)
+	}
+}
+
+func TestResolveToolsIgnoresFoldersHoldingOnlyCsawFiles(t *testing.T) {
+	dir := t.TempDir()
+	rule := filepath.Join(dir, ".claude", "rules", "go.md")
+	if err := os.MkdirAll(filepath.Dir(rule), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rule, []byte("rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := workspace.MountState{Entries: []workspace.MountedStateEntry{
+		{RelativePath: ".claude/rules/go.md", SourceName: "reg", Mode: "copy"},
+	}}
+	if err := workspace.WriteMountState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// .claude holds only a file csaw mounted, so it says nothing about
+	// whether the user runs Claude Code.
+	if got := toolNames(ResolveTools(dir, []string{"codex"})); !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("ResolveTools() = %v, want only codex", got)
+	}
+
+	// A file csaw didn't place makes the folder the user's again.
+	if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolNames(ResolveTools(dir, []string{"codex"})); !reflect.DeepEqual(got, []string{"claude", "codex"}) {
+		t.Fatalf("ResolveTools() with a user file = %v, want claude and codex", got)
+	}
+}
+
+func TestResolveToolsCountsMergeTargetsCsawDidNotCreate(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	merged := workspace.MountedStateEntry{RelativePath: ".claude/settings.local.json", SourceName: "reg", Mode: workspace.ModeMergeHooks}
+
+	// The user had this file before csaw merged hooks into it.
+	if err := workspace.WriteMountState(dir, workspace.MountState{Entries: []workspace.MountedStateEntry{merged}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolNames(ResolveTools(dir, nil)); !reflect.DeepEqual(got, []string{"claude"}) {
+		t.Fatalf("ResolveTools() = %v, want claude for a user-owned settings file", got)
+	}
+
+	// csaw created the file, so it is csaw's.
+	merged.CreatedFile = true
+	if err := workspace.WriteMountState(dir, workspace.MountState{Entries: []workspace.MountedStateEntry{merged}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveTools(dir, nil); len(got) != 1 || got[0].Name != StandardFallback.Name {
+		t.Fatalf("ResolveTools() = %v, want the fallback", toolNames(got))
 	}
 }
 
@@ -701,5 +763,27 @@ func TestKnownTopLevelDirs(t *testing.T) {
 	got := KnownTopLevelDirs()
 	if want := []string{".agents", ".claude", ".codex"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("KnownTopLevelDirs() = %v, want %v", got, want)
+	}
+}
+
+func TestToolsByName(t *testing.T) {
+	tools, err := ToolsByName([]string{"codex", "claude", "codex"})
+	if err != nil {
+		t.Fatalf("ToolsByName() error = %v", err)
+	}
+	if got := ToolNames(tools); !reflect.DeepEqual(got, []string{"claude", "codex"}) {
+		t.Fatalf("ToolNames() = %v, want claude, codex once each", got)
+	}
+
+	// A mount made with no tool configured records the fallback's name.
+	fallback, err := ToolsByName([]string{StandardFallback.Name})
+	if err != nil || len(fallback) != 1 || fallback[0].Name != StandardFallback.Name {
+		t.Fatalf("ToolsByName(fallback) = %v, %v", fallback, err)
+	}
+
+	// A tool this build doesn't know must not be dropped silently: the
+	// mount it reproduced would differ from the one that was locked.
+	if _, err := ToolsByName([]string{"claude", "cursor"}); err == nil || !strings.Contains(err.Error(), `"cursor"`) {
+		t.Fatalf("ToolsByName(unknown) error = %v, want one naming the tool", err)
 	}
 }

@@ -44,7 +44,7 @@
             "~/.claude/CLAUDE.md"
           ],
           "format": "markdown",
-          "notes": "Does NOT read AGENTS.md; docs recommend a CLAUDE.md that imports it (@AGENTS.md) or a symlink. csaw generates that CLAUDE.md bridge when a registry has none. CLAUDE.local.md is gitignored personal additions. Managed policy CLAUDE.md under /Library/Application Support/ClaudeCode/ or /etc/claude-code/.",
+          "notes": "Reads AGENTS.md only when the project has no CLAUDE.md; with both present only CLAUDE.md is read unless the user sets project instructions to claude-md-and-agents-md (docs and a live session on Claude Code 2.1.195, 2026-12-06; the 2026-09-14 check recorded that AGENTS.md was not read at all). Docs recommend a CLAUDE.md that imports it (@AGENTS.md) or a symlink. csaw generates that CLAUDE.md bridge when a source has none, and the text then enters context once. CLAUDE.local.md is gitignored personal additions. Managed policy CLAUDE.md under /Library/Application Support/ClaudeCode/ or /etc/claude-code/.",
           "confidence": "verified",
           "sources": [
             "https://code.claude.com/docs/en/memory"

@@ -39,12 +39,8 @@ func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.Conflict
 		return mount.ConflictSkip, nil
 	}
 
-	info, err := os.Stdin.Stat()
-	if err != nil {
-		return "", err
-	}
-	if info.Mode()&os.ModeCharDevice == 0 {
-		return "", errors.New("conflict requires interaction; rerun with --force or --skip-conflicts")
+	if !isInteractive() {
+		return "", fmt.Errorf("conflict requires interaction for %s; rerun with --force or --skip-conflicts", conflict.RelativePath)
 	}
 
 	reader := bufio.NewReader(os.Stdin)
@@ -80,11 +76,23 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 	if forceAll || skipAll || isInteractive() {
 		return nil
 	}
+	conflicts, err := unattendedConflicts(projectRoot, entries, currentState)
+	if err != nil || len(conflicts) == 0 {
+		return err
+	}
+	return fmt.Errorf("conflict requires interaction for %s; rerun with --force or --skip-conflicts", strings.Join(conflicts, ", "))
+}
+
+// unattendedConflicts lists the project paths where replacing the current
+// mount with entries would need a decision from the user: a file csaw did
+// not put there, a mounted file that was edited, or a stashed original
+// that would come back in the way.
+func unattendedConflicts(projectRoot string, entries []mount.SourceEntry, currentState workspace.MountState) ([]string, error) {
 
 	store := workspace.FileStateStore{}
 	manifest, err := store.ReadManifest(projectRoot)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	mounted := make(map[string]workspace.MountedStateEntry, len(currentState.Entries))
@@ -107,7 +115,7 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 					continue
 				}
 			} else if !os.IsNotExist(err) {
-				return err
+				return nil, err
 			}
 			if _, restoresOriginal := manifest[relPath]; restoresOriginal {
 				conflicts[relPath] = true
@@ -119,12 +127,8 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 		if _, err := os.Lstat(targetPath); err == nil {
 			conflicts[relPath] = true
 		} else if !os.IsNotExist(err) {
-			return err
+			return nil, err
 		}
-	}
-
-	if len(conflicts) == 0 {
-		return nil
 	}
 
 	paths := make([]string, 0, len(conflicts))
@@ -132,7 +136,7 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	return fmt.Errorf("conflict requires interaction for %s; rerun with --force or --skip-conflicts", strings.Join(paths, ", "))
+	return paths, nil
 }
 
 // mountedEntryIntact reports whether a previously mounted path still holds
@@ -238,21 +242,58 @@ func targetProjectRoot() (string, error) {
 	return os.Getwd()
 }
 
-func entriesFromRestoreState(paths runtime.Paths, projectRoot string) ([]mount.SourceEntry, error) {
-	state, err := workspace.ReadRestoreState(paths, projectRoot)
-	if err != nil {
-		return nil, err
+// recordProvenance stamps the mount state with where each named source
+// stands now, and returns the updated state. Call it right after csaw wrote
+// or refreshed files from those sources, while "now" still describes the
+// bytes in the project. Sources not named keep what was recorded for them;
+// a source with no record yet gets one either way.
+func recordProvenance(manager sources.Manager, paths runtime.Paths, projectRoot string, names []string) (workspace.MountState, error) {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil || len(state.Entries) == 0 {
+		return state, err
 	}
-	return mount.EntriesFromMountedState(state), nil
+	infos, err := lock.SourceInfos(context.Background(), manager.Git, paths, projectRoot)
+	if err != nil {
+		return state, err
+	}
+	refresh := make(map[string]bool, len(names))
+	for _, name := range names {
+		refresh[name] = true
+	}
+	for _, name := range state.UsedSources() {
+		if _, recorded := state.Source(name); recorded && !refresh[name] {
+			continue
+		}
+		state = workspace.SetMountedSource(state, lock.Provenance(name, infos[name]))
+	}
+	state = workspace.PruneSources(state)
+	return state, workspace.WriteMountState(projectRoot, state)
+}
+
+// committedLockTools returns the tools named by the project's lock when git
+// tracks that lock. An uncommitted lock is private to this machine and says
+// nothing about what the project wants.
+func committedLockTools(manager sources.Manager, projectRoot string) ([]mount.ToolSpec, bool) {
+	locked, found, err := lock.Read(projectRoot)
+	if err != nil || !found || len(locked.Tools) == 0 {
+		return nil, false
+	}
+	if tracked, err := lock.Tracked(context.Background(), manager.Git, projectRoot); err != nil || !tracked {
+		return nil, false
+	}
+	tools, err := mount.ToolsByName(locked.Tools)
+	if err != nil {
+		return nil, false
+	}
+	return tools, true
+}
+
+func sameTools(left []mount.ToolSpec, right []mount.ToolSpec) bool {
+	return strings.Join(mount.ToolNames(left), ",") == strings.Join(mount.ToolNames(right), ",")
 }
 
 func pickProfile(manager sources.Manager, paths runtime.Paths) (string, error) {
-	// Check if stdin is a terminal
-	info, err := os.Stdin.Stat()
-	if err != nil {
-		return "", nil
-	}
-	if info.Mode()&os.ModeCharDevice == 0 {
+	if !isInteractive() {
 		return "", errors.New("no profile specified; use --profile or run interactively")
 	}
 
@@ -325,7 +366,42 @@ func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	}
 	if err != nil {
 		output.Warnf("could not write %s: %v", filepath.ToSlash(filepath.Join(lock.DirName, lock.FileName)), err)
+		return
 	}
+	for _, warning := range sharedLockWarnings(manager, projectRoot, file) {
+		output.Warnf("%s", warning)
+	}
+}
+
+// sharedLockWarnings says what would stop a teammate reproducing a lock
+// the project has committed: a source nobody else can fetch, source files
+// that were never committed, or a commit that was never pushed. An
+// uncommitted lock is private, and none of this matters for it.
+func sharedLockWarnings(manager sources.Manager, projectRoot string, file lock.File) []string {
+	ctx := context.Background()
+	if tracked, err := lock.Tracked(ctx, manager.Git, projectRoot); err != nil || !tracked {
+		return nil
+	}
+	var warnings []string
+	for _, locked := range file.Sources {
+		source, err := manager.Get(locked.Name)
+		if err != nil {
+			continue
+		}
+		if locked.URL == "" {
+			warnings = append(warnings, fmt.Sprintf("the committed lock uses source %s, which has no remote URL, so teammates cannot fetch it", locked.Name))
+			continue
+		}
+		checkout := source.CheckoutPath(manager.Paths)
+		if dirty, err := manager.DirtyFiles(ctx, locked.Name); err == nil && len(dirty) > 0 {
+			warnings = append(warnings, fmt.Sprintf("source %s has uncommitted changes, so the committed lock records content its commit does not have; run csaw push %s, then csaw update, before committing the lock", locked.Name, locked.Name))
+			continue
+		}
+		if locked.RefResolved != "" && !manager.CommitPublished(ctx, checkout, locked.RefResolved) {
+			warnings = append(warnings, fmt.Sprintf("commit %.12s of source %s is not on its remote, so teammates cannot sync to the committed lock; push it (csaw push %s)", locked.RefResolved, locked.Name, locked.Name))
+		}
+	}
+	return warnings
 }
 
 // checkFrozen refuses a mount whose planned result differs from the

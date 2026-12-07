@@ -4,6 +4,7 @@ package mount
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,7 +12,9 @@ import (
 	"strings"
 
 	"github.com/NicholasCullenCooper/csaw/internal/hooks"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/skills"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // Kind classifies a registry entry by what kind of AI workspace artifact it is.
@@ -251,6 +254,41 @@ var StandardFallback = ToolSpec{
 	},
 }
 
+// ToolsByName returns the specs for exactly the named tools, sorted by name,
+// with no detection. The fallback's name ("agents") is accepted so a mount
+// made with no tool configured can be reproduced. Unknown names are an
+// error: silently dropping one would reproduce a different mount.
+func ToolsByName(names []string) ([]ToolSpec, error) {
+	seen := make(map[string]bool)
+	var tools []ToolSpec
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		switch spec, ok := ToolRegistry[name]; {
+		case ok:
+			tools = append(tools, spec)
+		case name == StandardFallback.Name:
+			tools = append(tools, StandardFallback)
+		default:
+			return nil, fmt.Errorf("unknown tool %q (this csaw knows: %s)", name, strings.Join(AllToolNames(), ", "))
+		}
+	}
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	return tools, nil
+}
+
+// ToolNames returns the names of tools, sorted.
+func ToolNames(tools []ToolSpec) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // AllToolNames returns all known tool names sorted alphabetically.
 func AllToolNames() []string {
 	names := make([]string, 0, len(ToolRegistry))
@@ -271,14 +309,16 @@ func ToolDisplayName(key string) string {
 }
 
 // ResolveTools determines which tools to project for by combining:
-// 1. Configured tools (from config.yml or --tools)
-// 2. Auto-detected tools whose DetectPaths exist in the project
-// 3. StandardFallback when nothing else applies
+//  1. Configured tools (from config.yml or --tools)
+//  2. Auto-detected tools whose DetectPaths exist in the project and hold
+//     something csaw did not mount there
+//  3. StandardFallback when nothing else applies
 //
 // The result is sorted by name so projection output is deterministic.
 func ResolveTools(projectRoot string, configuredTools []string) []ToolSpec {
 	seen := make(map[string]bool)
 	var tools []ToolSpec
+	owned := csawOwnedPaths(projectRoot)
 
 	for _, name := range configuredTools {
 		spec, ok := ToolRegistry[name]
@@ -295,7 +335,7 @@ func ResolveTools(projectRoot string, configuredTools []string) []ToolSpec {
 		}
 		spec := ToolRegistry[name]
 		for _, detect := range spec.DetectPaths {
-			if _, err := os.Stat(filepath.Join(projectRoot, filepath.FromSlash(detect))); err == nil {
+			if toolFolderInUse(projectRoot, detect, owned) {
 				seen[name] = true
 				tools = append(tools, spec)
 				break
@@ -309,6 +349,58 @@ func ResolveTools(projectRoot string, configuredTools []string) []ToolSpec {
 
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	return tools
+}
+
+// csawOwnedPaths lists the project paths csaw placed in the current mount.
+// A merge target counts only if csaw created the file.
+func csawOwnedPaths(projectRoot string) map[string]bool {
+	owned := make(map[string]bool)
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return owned
+	}
+	for _, entry := range state.Entries {
+		if entry.IsMerge() && !entry.CreatedFile {
+			continue
+		}
+		owned[runtime.NormalizeRegistryPath(entry.RelativePath)] = true
+	}
+	return owned
+}
+
+// toolFolderInUse reports whether a tool's folder is evidence that the
+// project uses that tool. A folder holding only files csaw mounted is not:
+// it is left over from a mount made while the tool was configured, and
+// counting it would keep the tool selected after the user dropped it. An
+// empty folder counts, since csaw removes the empty folders it leaves.
+func toolFolderInUse(projectRoot string, detect string, owned map[string]bool) bool {
+	root := filepath.Join(projectRoot, filepath.FromSlash(detect))
+	info, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() {
+		return true
+	}
+	foreign := false
+	sawFile := false
+	_ = filepath.WalkDir(root, func(current string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			foreign = true // can't tell; assume the user's
+			return fs.SkipAll
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		sawFile = true
+		rel, relErr := filepath.Rel(projectRoot, current)
+		if relErr != nil || !owned[filepath.ToSlash(rel)] {
+			foreign = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return foreign || !sawFile
 }
 
 // PlanTargets returns the smallest set of directories for kind such that
@@ -371,12 +463,17 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// BridgeContent renders the generated instruction file for a tool that does
-// not read AGENTS.md. Claude Code strips the HTML comment before the file
-// enters context.
+// BridgeContent renders the generated instruction file for a tool that
+// reads its own file in preference to AGENTS.md. Claude Code reads
+// AGENTS.md only when a project has no CLAUDE.md, and its docs recommend
+// this import so the text loads whatever else is in the project. Claude Code
+// strips the HTML comment before the file enters context.
+//
+// This text is hashed into every lock that includes the file, so changing
+// it makes locks written by an earlier csaw fail to reproduce.
 func BridgeContent(tool ToolSpec) string {
-	return fmt.Sprintf("<!-- csaw-managed: generated because %s reads %s, not AGENTS.md. Edit AGENTS.md in its source registry; csaw unmount removes this file. -->\n%s\n",
-		tool.DisplayName, tool.InstructionFile, tool.BridgeImport)
+	return fmt.Sprintf("<!-- csaw-managed: generated so %s loads AGENTS.md. Edit AGENTS.md in its source; csaw unmount removes this file. -->\n%s\n",
+		tool.DisplayName, tool.BridgeImport)
 }
 
 // skillParts splits a registry path under skills/ into the skill name and the
@@ -535,6 +632,7 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 				RelativePath:  file,
 				QualifiedPath: canonical.QualifiedPath + "→" + file,
 				FullPath:      canonical.FullPath,
+				SourceRel:     canonical.SourceRel,
 				Priority:      canonical.Priority,
 				Protected:     canonical.Protected,
 				Generated:     true,
@@ -661,6 +759,7 @@ func projectEntry(entry SourceEntry, rel string) SourceEntry {
 		RelativePath:  rel,
 		QualifiedPath: entry.QualifiedPath + "→" + rel,
 		FullPath:      entry.FullPath,
+		SourceRel:     entry.SourceRel,
 		Priority:      entry.Priority,
 		Protected:     entry.Protected,
 	}

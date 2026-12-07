@@ -69,7 +69,7 @@ func (store FileStateStore) WriteManifest(projectRoot string, manifest Manifest)
 	}
 
 	content = append(content, '\n')
-	return os.WriteFile(ManifestPath(projectRoot), content, 0o644)
+	return runtime.WriteFileAtomic(ManifestPath(projectRoot), content, 0o644)
 }
 
 func StashFile(store StateStore, projectRoot string, relativePath string, sourcePath string) error {
@@ -196,7 +196,7 @@ func CleanupStash(store StateStore, projectRoot string) error {
 }
 
 func ReadExclude(projectRoot string) ([]string, error) {
-	path := filepath.Join(projectRoot, ".git", "info", "exclude")
+	path := ExcludePath(projectRoot)
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -213,7 +213,7 @@ func ReadExclude(projectRoot string) ([]string, error) {
 }
 
 func WriteExclude(projectRoot string, lines []string) error {
-	path := filepath.Join(projectRoot, ".git", "info", "exclude")
+	path := ExcludePath(projectRoot)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func WriteExclude(projectRoot string, lines []string) error {
 	if !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	return os.WriteFile(path, []byte(content), 0o644)
+	return runtime.WriteFileAtomic(path, []byte(content), 0o644)
 }
 
 func AddExclusion(projectRoot string, filename string) (bool, error) {
@@ -244,6 +244,10 @@ func AddExclusion(projectRoot string, filename string) (bool, error) {
 	return true, WriteExclude(projectRoot, lines)
 }
 
+// RemoveExclusion removes the csaw-managed entry for filename, along with
+// the blank lines directly above it. AddExclusion writes one blank separator
+// before each entry, so dropping it here keeps repeated mount and unmount
+// cycles from piling up blank lines.
 func RemoveExclusion(projectRoot string, filename string) (bool, error) {
 	lines, err := ReadExclude(projectRoot)
 	if err != nil {
@@ -257,6 +261,9 @@ func RemoveExclusion(projectRoot string, filename string) (bool, error) {
 	for index := 0; index < len(lines); index++ {
 		line := strings.TrimSpace(lines[index])
 		if line == runtime.ManagedComment && index+1 < len(lines) && strings.TrimSpace(lines[index+1]) == trimmed {
+			for len(filtered) > 0 && strings.TrimSpace(filtered[len(filtered)-1]) == "" {
+				filtered = filtered[:len(filtered)-1]
+			}
 			index++
 			removed = true
 			continue
@@ -269,6 +276,42 @@ func RemoveExclusion(projectRoot string, filename string) (bool, error) {
 	}
 
 	return true, WriteExclude(projectRoot, filtered)
+}
+
+// ReleaseExclusion removes the csaw-managed entry for filename unless another
+// worktree of the same repository still needs it. Every worktree shares one
+// exclude file, so dropping an entry that a sibling worktree's mount relies
+// on would make its mounted files show up in git status there.
+func ReleaseExclusion(projectRoot string, filename string) (bool, error) {
+	if exclusionUsedElsewhere(projectRoot, filename) {
+		return false, nil
+	}
+	return RemoveExclusion(projectRoot, filename)
+}
+
+// exclusionUsedElsewhere reports whether any other worktree of the
+// repository has csaw state at filename: a mounted entry, its stash
+// directory, or its lock.
+func exclusionUsedElsewhere(projectRoot string, filename string) bool {
+	rel := runtime.NormalizeRegistryPath(filename)
+	for _, other := range OtherWorktrees(projectRoot) {
+		if rel == runtime.StashDirName || rel == runtime.LockRelPath {
+			if _, err := os.Lstat(filepath.Join(other, filepath.FromSlash(rel))); err == nil {
+				return true
+			}
+			continue
+		}
+		state, err := ReadMountState(other)
+		if err != nil {
+			continue
+		}
+		for _, entry := range state.Entries {
+			if runtime.NormalizeRegistryPath(entry.RelativePath) == rel {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func FindMountedLinks(root string, csawRoot string) ([]MountedLink, error) {

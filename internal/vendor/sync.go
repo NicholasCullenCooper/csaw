@@ -216,7 +216,7 @@ func ensureCache(ctx context.Context, g git.Git, url, cacheRoot string) (string,
 	cachePath := filepath.Join(cacheRoot, key)
 
 	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
-		if _, err := g.Run(ctx, cacheRoot, "clone", url, key); err != nil {
+		if _, err := g.Run(ctx, cacheRoot, git.CloneArgs(url, key)...); err != nil {
 			return "", fmt.Errorf("clone %s: %w", url, err)
 		}
 		return cachePath, nil

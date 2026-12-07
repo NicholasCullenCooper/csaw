@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/git"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -281,5 +283,186 @@ func TestRemoveUntrackedKeepsACommittedLock(t *testing.T) {
 	}
 	if _, err := os.Stat(Path(project)); err != nil {
 		t.Fatalf("committed lock should remain, stat err = %v", err)
+	}
+}
+
+func TestFromStatePrefersRecordedProvenanceOverTheLiveCheckout(t *testing.T) {
+	state := workspace.MountState{
+		Tools:    []string{"codex", "claude"},
+		Profiles: []string{"team/backend"},
+		Entries: []workspace.MountedStateEntry{
+			{RelativePath: "AGENTS.md", SourceName: "team", SourcePath: "/elsewhere/AGENTS.md", SourceRel: "AGENTS.md", Mode: "copy", ContentSHA256: "h"},
+		},
+		Sources: []workspace.MountedSource{
+			{Name: "team", Kind: "remote", URL: "git@example.com:org/team.git", RefResolved: "mounted-commit"},
+		},
+	}
+	// The checkout has moved on since the mount; the lock must keep
+	// describing the commit the mounted bytes came from.
+	live := map[string]SourceInfo{"team": {Kind: "remote", URL: "git@example.com:org/team.git", RefResolved: "newer-commit"}}
+
+	file, err := FromState(state, live)
+	if err != nil {
+		t.Fatalf("FromState() error = %v", err)
+	}
+	if len(file.Sources) != 1 || file.Sources[0].RefResolved != "mounted-commit" {
+		t.Fatalf("sources = %#v, want the recorded commit", file.Sources)
+	}
+	if !reflect.DeepEqual(file.Tools, []string{"claude", "codex"}) {
+		t.Fatalf("tools = %v, want sorted claude, codex", file.Tools)
+	}
+	if !reflect.DeepEqual(file.Profiles, []string{"team/backend"}) {
+		t.Fatalf("profiles = %v", file.Profiles)
+	}
+	// SourceRel is used even though the source root is unknown here.
+	if file.Entries[0].SourcePath != "AGENTS.md" {
+		t.Fatalf("source_path = %q, want AGENTS.md", file.Entries[0].SourcePath)
+	}
+}
+
+func TestFromStateFallsBackToLiveInfoForStateWithoutProvenance(t *testing.T) {
+	state := workspace.MountState{Entries: []workspace.MountedStateEntry{
+		{RelativePath: "AGENTS.md", SourceName: "team", Mode: "copy", ContentSHA256: "h"},
+	}}
+	live := map[string]SourceInfo{"team": {Kind: "remote", URL: "u", RefResolved: "live-commit"}}
+
+	file, err := FromState(state, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Sources[0].RefResolved != "live-commit" {
+		t.Fatalf("sources = %#v, want the live commit", file.Sources)
+	}
+}
+
+func TestDiffTreatsSSHAndHTTPSURLsOfOneRepoAsEqual(t *testing.T) {
+	want := File{Sources: []SourceLock{{Name: "team", URL: "git@github.com:acme/ai-team.git", RefResolved: "sha"}}}
+	have := File{Sources: []SourceLock{{Name: "team", URL: "https://github.com/acme/ai-team", RefResolved: "sha"}}}
+	if diffs := Diff(want, have); len(diffs) != 0 {
+		t.Fatalf("Diff() = %v, want none for two URLs of the same repository", diffs)
+	}
+
+	have.Sources[0].URL = "https://github.com/someone-else/ai-team"
+	if diffs := Diff(want, have); len(diffs) != 1 || !strings.Contains(diffs[0], "url") {
+		t.Fatalf("Diff() = %v, want one url difference", diffs)
+	}
+}
+
+func TestDiffReportsDifferentTools(t *testing.T) {
+	want := File{Tools: []string{"claude", "codex"}}
+	have := File{Tools: []string{"codex"}}
+	diffs := Diff(want, have)
+	if len(diffs) != 1 || diffs[0] != "tools codex, locked claude, codex" {
+		t.Fatalf("Diff() = %v", diffs)
+	}
+
+	// Order does not matter, and a lock without tools is not compared.
+	if diffs := Diff(File{Tools: []string{"codex", "claude"}}, File{Tools: []string{"claude", "codex"}}); len(diffs) != 0 {
+		t.Fatalf("Diff() = %v, want none for reordered tools", diffs)
+	}
+	if diffs := Diff(File{}, have); len(diffs) != 0 {
+		t.Fatalf("Diff() = %v, want none when the lock records no tools", diffs)
+	}
+}
+
+func TestEquivalentIgnoresOnlyTheTimestamp(t *testing.T) {
+	base := sampleLock()
+	base.Tools = []string{"claude"}
+	base.GeneratedAt = "2026-01-01T00:00:00Z"
+
+	later := sampleLock()
+	later.Tools = []string{"claude"}
+	later.GeneratedAt = "2026-06-01T00:00:00Z"
+	if !Equivalent(base, later) {
+		t.Fatal("locks that differ only in generated_at should be equivalent")
+	}
+
+	changed := later
+	changed.Entries = []EntryLock{{Path: "AGENTS.md", Source: "team", Mode: "copy", ContentSHA256: "h2"}}
+	if Equivalent(base, changed) {
+		t.Fatal("a different content hash is not equivalent")
+	}
+
+	// Unlike Diff, Equivalent is strict about a commit that one side lacks.
+	withCommit := later
+	withCommit.Sources = []SourceLock{{Name: "team", Kind: "local", RefResolved: "sha"}}
+	if Equivalent(base, withCommit) {
+		t.Fatal("a newly recorded commit is a change worth writing")
+	}
+}
+
+func TestSaveLeavesAnEquivalentLockUntouched(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	first := sampleLock()
+	first.GeneratedAt = "2026-01-01T00:00:00Z"
+	if err := Save(ctx, git.ExecGit{}, project, first); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(Path(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Saving the same mount again, as a remount does, must not touch the
+	// file: a committed lock would otherwise change on every `csaw use`.
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(Path(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("an equivalent lock was rewritten:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	changed := sampleLock()
+	changed.Entries[0].ContentSHA256 = "h2"
+	if err := Save(ctx, git.ExecGit{}, project, changed); err != nil {
+		t.Fatal(err)
+	}
+	rewritten, _ := os.ReadFile(Path(project))
+	if !strings.Contains(string(rewritten), "h2") {
+		t.Fatalf("a changed lock must be written:\n%s", rewritten)
+	}
+}
+
+func TestSourceInfosRecordsOriginURLForALocalGitSource(t *testing.T) {
+	project := newGitProject(t)
+	root := t.TempDir()
+	home := filepath.Join(root, ".csaw")
+	local := filepath.Join(root, "ai-team")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, local, "init", "-q")
+	mustGit(t, local, "remote", "add", "origin", "git@example.com:org/ai-team.git")
+	plain := filepath.Join(root, "notes")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := runtime.BuildPaths(home)
+	manager := sources.Manager{Paths: paths, Git: git.ExecGit{}}
+	for name, dir := range map[string]string{"team": local, "notes": plain} {
+		if err := manager.Add(sources.Source{Name: name, Kind: sources.KindLocal, Path: dir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	infos, err := SourceInfos(context.Background(), git.ExecGit{}, paths, project)
+	if err != nil {
+		t.Fatalf("SourceInfos() error = %v", err)
+	}
+	// A working copy of a shared repository can be fetched by teammates
+	// from its origin, so that URL is what the lock should carry.
+	if got := infos["team"].URL; got != "git@example.com:org/ai-team.git" {
+		t.Fatalf("team URL = %q, want the origin URL", got)
+	}
+	// A directory with no remote has nothing to record, and its path never is.
+	if got := infos["notes"].URL; got != "" {
+		t.Fatalf("notes URL = %q, want empty", got)
 	}
 }

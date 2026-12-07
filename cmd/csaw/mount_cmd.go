@@ -37,7 +37,7 @@ func newUseCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "use <profile>",
-		Short: "Activate a named csaw profile",
+		Short: "Mount a profile, replacing what is mounted",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.profile = args[0]
@@ -54,7 +54,7 @@ func newMountCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "mount [--profile name | patterns...]",
-		Short: "Mount registry files into the current project",
+		Short: "Mount a profile or paths from your sources (interactive without arguments)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMountCommand(cmd, args, options)
 		},
@@ -90,7 +90,7 @@ func newMountPathsCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "paths <pattern...>",
 		Aliases: []string{"path"},
-		Short:   "Mount registry paths or glob patterns",
+		Short:   "Mount source paths or glob patterns",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMountCommand(cmd, args, options)
@@ -149,7 +149,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 			fmt.Println(tui.ResultPanel("welcome to csaw", []string{
 				output.Faint("No sources configured yet. Get started:"),
 			}, []string{
-				tui.HintLine("Create a registry:", "csaw init ~/my-ai-config"),
+				tui.HintLine("Create a source:", "csaw init ~/my-ai-config"),
 				tui.HintLine("Add a team source:", "csaw source add team <git-url>"),
 			}))
 			return nil
@@ -184,11 +184,13 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 
 	var entries []mount.SourceEntry
+	var restored workspace.MountState
 	if options.restore {
-		entries, err = entriesFromRestoreState(paths, projectRoot)
+		restored, err = workspace.ReadRestoreState(paths, projectRoot)
 		if err != nil {
 			return err
 		}
+		entries = mount.EntriesFromMountedState(restored)
 		if len(entries) == 0 {
 			return errors.New("no previous mount state found to restore")
 		}
@@ -198,7 +200,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 			return err
 		}
 		if len(entries) == 0 {
-			return errors.New("no registry files matched the requested mount selection; check the source, profile, path, or kind filter")
+			return errors.New("no source files matched the requested mount selection; check the source, profile, path, or kind filter")
 		}
 	}
 
@@ -236,6 +238,15 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 
 	tools := mount.ResolveTools(projectRoot, configuredTools)
+	// A committed lock fixes the project's tool list, so two teammates with
+	// different tools configured don't rewrite the shared lock back and
+	// forth. --tools still overrides it.
+	if len(options.toolsFlag) == 0 && !options.restore {
+		if locked, ok := committedLockTools(manager, projectRoot); ok && !sameTools(locked, tools) {
+			tools = locked
+			output.Infof("writing for the tools in the committed lock (%s); pass --tools to change them", strings.Join(mount.ToolNames(tools), ", "))
+		}
+	}
 	if !options.restore {
 		entries = mount.ExpandToolTargets(entries, tools)
 		for _, entry := range entries {
@@ -273,25 +284,33 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		}
 	}
 
+	applyOptions := mount.ApplyOptions{Mode: mode, Tools: mount.ToolNames(tools)}
+	if profile != "" {
+		applyOptions.Profiles = []string{profile}
+	}
+	if options.restore {
+		applyOptions.Tools = restored.Tools
+		applyOptions.Profiles = restored.Profiles
+	}
 	result, err := mount.ApplyWithOptions(projectRoot, paths, entries, promptConflictResolver{
 		cmd:      cmd,
 		forceAll: options.forceAll,
 		skipAll:  options.skipConflicts,
-	}, mount.ApplyOptions{Mode: mode})
+	}, applyOptions)
 	if err != nil {
 		return err
 	}
+
+	displayState, err := recordProvenance(manager, paths, projectRoot, result.Sources)
+	if err != nil {
+		return err
+	}
+	writeLock(manager, paths, projectRoot, displayState)
 
 	if result.Linked == 0 && result.AlreadyLinked > 0 {
 		output.Infof("all requested files were already mounted")
 		return nil
 	}
-
-	displayState, err := workspace.ReadMountState(projectRoot)
-	if err != nil {
-		return err
-	}
-	writeLock(manager, paths, projectRoot, displayState)
 
 	var mountedFiles []string
 	var sourceNames []string

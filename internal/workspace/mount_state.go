@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
@@ -20,6 +21,9 @@ type MountedStateEntry struct {
 	RelativePath string `json:"relative_path"`
 	SourceName   string `json:"source_name"`
 	SourcePath   string `json:"source_path"`
+	// SourceRel is the file's path inside its source ("rules/go.md"). Unlike
+	// SourcePath it is the same on every machine, so the lock records it.
+	SourceRel    string `json:"source_rel,omitempty"`
 	Protected    bool   `json:"protected,omitempty"`
 	SourceSHA256 string `json:"source_sha256,omitempty"`
 	// Mode is "copy" for entries csaw wrote as plain files and empty or
@@ -55,8 +59,108 @@ func (e MountedStateEntry) IsCopy() bool {
 	return e.Generated || e.Mode == "copy"
 }
 
+// MountedSource records where a source stood when its files were mounted
+// or last refreshed: provenance for the bytes in the project. It is written
+// at that moment rather than read from the checkout later, because the
+// checkout moves on with every `csaw pull` while the mounted copies stay.
+type MountedSource struct {
+	Name string `json:"name"`
+	Kind string `json:"kind,omitempty"`
+	URL  string `json:"url,omitempty"`
+	// RefRequested is the branch, tag, or commit the source was asked to
+	// track (a project pin or the source's own ref); empty means the
+	// default branch.
+	RefRequested string `json:"ref_requested,omitempty"`
+	// RefResolved is the commit the files came from.
+	RefResolved string `json:"ref_resolved,omitempty"`
+}
+
 type MountState struct {
 	Entries []MountedStateEntry `json:"entries"`
+	// Tools are the tools the mount was projected for ("claude", "codex").
+	Tools []string `json:"tools,omitempty"`
+	// Profiles are the profiles used to build the mount, in the order they
+	// were mounted. A mount made from paths alone has none.
+	Profiles []string `json:"profiles,omitempty"`
+	// Sources holds provenance for each source that has mounted entries.
+	Sources []MountedSource `json:"sources,omitempty"`
+}
+
+// Source returns the recorded provenance for a source.
+func (s MountState) Source(name string) (MountedSource, bool) {
+	for _, source := range s.Sources {
+		if source.Name == name {
+			return source, true
+		}
+	}
+	return MountedSource{}, false
+}
+
+// UsedSources lists the names of sources that have mounted entries, sorted.
+func (s MountState) UsedSources() []string {
+	seen := make(map[string]bool)
+	for _, entry := range s.Entries {
+		if entry.SourceName != "" {
+			seen[entry.SourceName] = true
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// SetMountedSource records provenance for a source, replacing any earlier
+// record, and keeps the list sorted by name.
+func SetMountedSource(state MountState, source MountedSource) MountState {
+	replaced := false
+	for index, existing := range state.Sources {
+		if existing.Name == source.Name {
+			state.Sources[index] = source
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		state.Sources = append(state.Sources, source)
+	}
+	sort.Slice(state.Sources, func(i, j int) bool { return state.Sources[i].Name < state.Sources[j].Name })
+	return state
+}
+
+// PruneSources drops provenance for sources that no longer have entries.
+func PruneSources(state MountState) MountState {
+	used := make(map[string]bool)
+	for _, name := range state.UsedSources() {
+		used[name] = true
+	}
+	kept := state.Sources[:0]
+	for _, source := range state.Sources {
+		if used[source.Name] {
+			kept = append(kept, source)
+		}
+	}
+	state.Sources = kept
+	return state
+}
+
+// AddUnique appends values to list, skipping ones already present, and
+// keeps first-seen order.
+func AddUnique(list []string, values ...string) []string {
+	seen := make(map[string]bool, len(list))
+	for _, value := range list {
+		seen[value] = true
+	}
+	for _, value := range values {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		list = append(list, value)
+	}
+	return list
 }
 
 func mountStatePath(projectRoot string) string {
@@ -124,7 +228,7 @@ func writeStateFile(path string, state MountState) error {
 		return err
 	}
 	content = append(content, '\n')
-	return os.WriteFile(path, content, 0o644)
+	return runtime.WriteFileAtomic(path, content, 0o644)
 }
 
 func UpsertMountedEntry(state MountState, entry MountedStateEntry) MountState {
@@ -156,5 +260,5 @@ func RemoveMountedEntries(state MountState, paths []string) MountState {
 		filtered = append(filtered, entry)
 	}
 	state.Entries = filtered
-	return state
+	return PruneSources(state)
 }

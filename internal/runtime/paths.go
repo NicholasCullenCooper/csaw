@@ -19,6 +19,9 @@ const (
 	StashDirName    = ".csaw-stash"
 	ManifestName    = "manifest.json"
 	ManagedComment  = "# csaw-managed"
+	// LockRelPath is the project lock's path from the project root, as git
+	// names it.
+	LockRelPath = DirName + "/lock.yml"
 )
 
 var noiseFiles = map[string]struct{}{

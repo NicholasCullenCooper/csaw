@@ -71,7 +71,7 @@ func newPromoteCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "promote <source/skills/experimental/name>",
 		Short: "Promote an experimental skill to stable",
-		Long: `Move a skill from skills/experimental/ to skills/ in a source registry.
+		Long: `Move a skill from skills/experimental/ to skills/ in a source.
 
 Example:
   csaw promote personal/skills/experimental/debug-strategy

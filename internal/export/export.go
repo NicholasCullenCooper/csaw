@@ -52,7 +52,10 @@ type Input struct {
 	Name        string
 	Version     string
 	Description string
-	Entries     []mount.SourceEntry
+	// Author is who publishes the plugin. Claude Code's validator asks
+	// for one; it is written to Claude Code manifests only.
+	Author  string
+	Entries []mount.SourceEntry
 }
 
 // Result lists what was written and what the format could not carry.
@@ -229,6 +232,9 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		if in.Description != "" {
 			manifest["description"] = in.Description
 		}
+		if in.Author != "" {
+			manifest["author"] = map[string]any{"name": in.Author}
+		}
 		if err := write(".claude-plugin/plugin.json", marshal(manifest), 0o644); err != nil {
 			return result, err
 		}
@@ -283,7 +289,8 @@ type MarketplaceEntry struct {
 }
 
 // Marketplace writes .claude-plugin/marketplace.json at out for entries.
-func Marketplace(name string, owner string, entries []MarketplaceEntry, out string) error {
+// description says what the marketplace offers and may be empty.
+func Marketplace(name string, owner string, description string, entries []MarketplaceEntry, out string) error {
 	if name == "" || strings.ContainsAny(name, " \t\n") {
 		return fmt.Errorf("marketplace name %q must be non-empty and contain no spaces", name)
 	}
@@ -310,6 +317,9 @@ func Marketplace(name string, owner string, entries []MarketplaceEntry, out stri
 		"name":    name,
 		"owner":   map[string]any{"name": owner},
 		"plugins": plugins,
+	}
+	if description != "" {
+		doc["metadata"] = map[string]any{"description": description}
 	}
 	full := filepath.Join(out, ".claude-plugin", "marketplace.json")
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {

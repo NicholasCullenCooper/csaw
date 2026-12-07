@@ -118,6 +118,12 @@ func newUnpinCommand() *cobra.Command {
 			output.Successf("unpinned %s", sourceName)
 			if remapped > 0 {
 				output.Infof("updated %d mounted file(s) to the default checkout", remapped)
+				// The source's files now come from the default checkout.
+				if state, err := recordProvenance(manager, manager.Paths, projectRoot, []string{sourceName}); err == nil {
+					writeLock(manager, manager.Paths, projectRoot, state)
+				} else {
+					output.Warnf("could not update the lock: %v", err)
+				}
 			}
 			return nil
 		},

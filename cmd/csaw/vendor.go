@@ -28,14 +28,14 @@ import (
 func newVendorCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "vendor",
-		Short: "Vendor external agent-context catalogs into a locked area, audit drift, and promote selected files into csaw sources",
+		Short: "Bring third-party context into a source for review before any of it mounts",
 		Long: `csaw vendor is the safe-consumer primitive for external agent-context
 catalogs (skills.sh, APM packages, awesome-copilot, internal bundle
 manifests, any git repo).
 
 Workflow:
-  1. Declare a vendor in your registry's csaw.yml (csaw vendor add ...)
-  2. Fetch it into <registry>/vendor/<name>/ with hashes locked
+  1. Declare a vendor in your source's csaw.yml (csaw vendor add ...)
+  2. Fetch it into <source>/vendor/<name>/ with hashes locked
      (csaw vendor sync)
   3. Review content findings and drift between the vendored copy,
      upstream, and promoted files
@@ -84,7 +84,7 @@ func newVendorAddCommand() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "add <name> <url-or-shorthand>",
-		Short: "Declare a vendor in the current registry's csaw.yml (does not sync)",
+		Short: "Declare a vendor in the current source's csaw.yml (does not sync)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			registryRoot, err := vendorRegistryRoot()
@@ -189,7 +189,7 @@ func newVendorSyncCommand() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "sync [<name>]",
-		Short: "Fetch one or all declared vendors into <registry>/vendor/<name>/",
+		Short: "Fetch one or all declared vendors into <source>/vendor/<name>/",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			registryRoot, err := vendorRegistryRoot()
@@ -355,8 +355,8 @@ func newVendorPromoteCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "promote <vendor>/<vendor-path>",
 		Short: "Copy a vendored file into a real csaw kind directory and record lineage",
-		Long: `Promote copies <registry>/vendor/<vendor>/<vendor-path> to
-<registry>/<dest>, recording the lineage in vendor.lock.yaml.
+		Long: `Promote copies <source>/vendor/<vendor>/<vendor-path> to
+<source>/<dest>, recording the lineage in vendor.lock.yaml.
 
 The vendored copy stays in place — promotion is a copy, not a move.
 This preserves the vendor area as the immutable upstream record while
@@ -393,7 +393,7 @@ Examples:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&dest, "into", "", "destination path within the registry (required)")
+	cmd.Flags().StringVar(&dest, "into", "", "destination path within the source (required)")
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file at the destination")
 	return cmd
 }

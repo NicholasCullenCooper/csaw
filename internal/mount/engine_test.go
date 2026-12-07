@@ -684,3 +684,114 @@ func TestApplyCreatesHooksFileAndUnmountDeletesIt(t *testing.T) {
 		t.Fatal("a hooks file csaw created and emptied should be deleted on unmount")
 	}
 }
+
+func TestApplyValidatesHooksTargetBeforePlacingAnything(t *testing.T) {
+	project, paths, entry, _ := copyFixture(t)
+	os.MkdirAll(filepath.Join(project, ".claude"), 0o755)
+	settings := filepath.Join(project, ".claude", "settings.local.json")
+	if err := os.WriteFile(settings, []byte(`{"hooks": {`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooksEntry := SourceEntry{
+		SourceName:   "team",
+		RelativePath: ".claude/settings.local.json",
+		FullPath:     filepath.Join(filepath.Dir(entry.FullPath), "hooks.json"),
+		MergeHooks:   true,
+		Content:      `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard.sh"}]}]}}`,
+	}
+
+	// The rule sorts before the settings file, so without the up-front
+	// check it would be written before the merge fails.
+	_, err := Apply(project, paths, []SourceEntry{entry, hooksEntry}, staticResolver{action: ConflictSkip})
+	if err == nil || !strings.Contains(err.Error(), "cannot merge hooks into .claude/settings.local.json") {
+		t.Fatalf("Apply() error = %v, want a hooks merge error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(project, ".claude", "rules", "go.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("no file should be placed when validation fails, stat err = %v", statErr)
+	}
+	if state := mustState(t, project); len(state.Entries) != 0 {
+		t.Fatalf("state should be empty, got %#v", state.Entries)
+	}
+	content, _ := os.ReadFile(settings)
+	if string(content) != `{"hooks": {` {
+		t.Fatalf("the user's malformed settings file must be left as it was, got %q", content)
+	}
+}
+
+func TestApplyRecordsPlacedEntriesWhenALaterEntryFails(t *testing.T) {
+	project, paths, entry, sourceFile := copyFixture(t)
+	instructions := SourceEntry{
+		SourceName:    "team",
+		RelativePath:  "AGENTS.md",
+		QualifiedPath: "team/AGENTS.md",
+		FullPath:      sourceFile,
+	}
+	// .claude is a file, so the rule's directory cannot be created. The
+	// source is fine, so the up-front check passes and the failure comes
+	// after AGENTS.md is already written.
+	if err := os.WriteFile(filepath.Join(project, ".claude"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Apply(project, paths, []SourceEntry{instructions, entry}, staticResolver{action: ConflictSkip})
+	if err == nil {
+		t.Fatal("Apply() should fail when a target directory cannot be created")
+	}
+	if !strings.Contains(err.Error(), "1 file(s) were placed before the failure") {
+		t.Fatalf("error should say what was placed: %v", err)
+	}
+	if result.Linked != 1 {
+		t.Fatalf("Linked = %d, want 1", result.Linked)
+	}
+
+	state := mustState(t, project)
+	if len(state.Entries) != 1 || state.Entries[0].RelativePath != "AGENTS.md" {
+		t.Fatalf("the placed file must be recorded, state = %#v", state.Entries)
+	}
+	// A failed mount must not replace what `csaw mount --restore` replays.
+	restore, err := workspace.ReadRestoreState(paths, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restore.Entries) != 0 {
+		t.Fatalf("restore snapshot should be untouched by a failed mount, got %#v", restore.Entries)
+	}
+
+	// Because it is recorded, unmount cleans it up.
+	if _, err := Unmount(project, Selection{}); err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(project, "AGENTS.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("AGENTS.md should be removed by unmount, stat err = %v", statErr)
+	}
+}
+
+func TestApplyRestoresDisplacedOriginalWhenPlacingFails(t *testing.T) {
+	project, paths, entry, sourceFile := copyFixture(t)
+	target := filepath.Join(project, ".claude", "rules", "go.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A directory passes the existence check but cannot be copied, so the
+	// failure comes after the user's file was stashed.
+	entry.FullPath = filepath.Dir(sourceFile)
+
+	_, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictOverwrite})
+	if err == nil {
+		t.Fatal("Apply() should fail when the source cannot be copied")
+	}
+	content, readErr := os.ReadFile(target)
+	if readErr != nil || string(content) != "mine\n" {
+		t.Fatalf("the displaced original must be back in place, got %q, err %v", content, readErr)
+	}
+	manifest, err := workspace.FileStateStore{}.ReadManifest(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest) != 0 {
+		t.Fatalf("stash manifest should be empty after the restore, got %#v", manifest)
+	}
+}

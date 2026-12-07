@@ -43,6 +43,9 @@ type Result struct {
 	// KeptModified lists files a user edited after csaw placed them; unmount
 	// preserves them under .csaw-stash/modified/ instead of deleting the edits.
 	KeptModified []string
+	// Sources names every source whose files this run wrote or confirmed
+	// identical to the source, sorted. Their provenance is current.
+	Sources []string
 }
 
 // Apply places entries using the default mount mode (copy).
@@ -64,15 +67,103 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 	if mode == "" {
 		mode = DefaultMountMode
 	}
-	lm := linkmode.Detect()
 
-	store := workspace.FileStateStore{}
+	// Catch what can be known up front before anything is written, so the
+	// common failures leave the project untouched.
+	if err := ValidateTargets(projectRoot, entries); err != nil {
+		return Result{}, err
+	}
+
 	currentState, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return Result{}, err
 	}
+	currentState.Tools = workspace.AddUnique(currentState.Tools, options.Tools...)
+	sort.Strings(currentState.Tools)
+	currentState.Profiles = workspace.AddUnique(currentState.Profiles, options.Profiles...)
 
+	result, applyErr := placeEntries(projectRoot, entries, mode, resolver, &currentState)
+
+	// Record what was placed even when a later entry failed: a file csaw
+	// wrote but did not record would be invisible to unmount and would
+	// look like a conflict to the next mount.
+	persistErr := persistMountState(projectRoot, paths, currentState, applyErr == nil)
+	if applyErr != nil {
+		if result.Linked > 0 {
+			return result, fmt.Errorf("%w\n%d file(s) were placed before the failure and are recorded; csaw unmount removes them", applyErr, result.Linked)
+		}
+		return result, applyErr
+	}
+	return result, persistErr
+}
+
+// ValidateTargets checks, without writing anything, that entries can be
+// placed: every source file exists and every hooks file csaw would merge
+// into is well-formed JSON.
+func ValidateTargets(projectRoot string, entries []SourceEntry) error {
+	for _, entry := range entries {
+		if entry.RelativePath == "" {
+			continue
+		}
+		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
+		if entry.MergeHooks {
+			if entry.Content == "" {
+				continue
+			}
+			owned, err := hooks.Decode(entry.Content)
+			if err != nil {
+				return err
+			}
+			if _, _, err := hooks.Inspect(targetPath, owned); err != nil {
+				return fmt.Errorf("cannot merge hooks into %s: %w", entry.RelativePath, err)
+			}
+			continue
+		}
+		if entry.Generated {
+			continue
+		}
+		if _, err := os.Stat(entry.FullPath); err != nil {
+			return fmt.Errorf("%s: source file is not readable: %w", entry.QualifiedPath, err)
+		}
+	}
+	return nil
+}
+
+// persistMountState writes the mount state after an apply. The restore
+// snapshot, which `csaw mount --restore` replays, is only replaced when the
+// whole apply succeeded.
+func persistMountState(projectRoot string, paths runtime.Paths, state workspace.MountState, complete bool) error {
+	if len(state.Entries) == 0 {
+		return nil
+	}
+	sort.Slice(state.Entries, func(i, j int) bool {
+		return state.Entries[i].RelativePath < state.Entries[j].RelativePath
+	})
+	if err := workspace.WriteMountState(projectRoot, state); err != nil {
+		return err
+	}
+	if complete {
+		if err := workspace.WriteRestoreState(paths, projectRoot, state); err != nil {
+			return err
+		}
+	}
+	_, err := workspace.AddExclusion(projectRoot, runtime.StashDirName)
+	return err
+}
+
+// placeEntries writes each entry into the project and records it in state.
+// On error it returns what it placed so far; state already reflects it.
+func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, resolver ConflictResolver, state *workspace.MountState) (Result, error) {
+	lm := linkmode.Detect()
+	store := workspace.FileStateStore{}
+	currentState := *state
+	touched := make(map[string]bool)
 	result := Result{}
+	defer func() {
+		*state = currentState
+		result.Sources = sortedKeys(touched)
+	}()
+
 	for _, entry := range entries {
 		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
@@ -88,6 +179,7 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 				return result, err
 			}
 			currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+			touched[entry.SourceName] = true
 			if merged {
 				result.Linked++
 			} else {
@@ -96,6 +188,7 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 			continue
 		}
 
+		stashed := false
 		if _, err := os.Lstat(targetPath); err == nil {
 			if alreadyMounted(lm, mode, targetPath, entry) {
 				stateEntry, err := toMountedStateEntry(entry, mode)
@@ -103,6 +196,7 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 					return result, err
 				}
 				currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+				touched[entry.SourceName] = true
 				if !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
 					if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
 						return result, err
@@ -135,6 +229,7 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 				return result, err
 			}
 			result.Stashed++
+			stashed = true
 
 			if err := os.Remove(targetPath); err != nil {
 				return result, err
@@ -143,37 +238,31 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 			return result, err
 		}
 
-		if err := placeEntry(lm, mode, entry, targetPath); err != nil {
+		// Describe the entry before writing it, then record it the moment
+		// it is written, so no later failure can leave it unrecorded.
+		stateEntry, err := toMountedStateEntry(entry, mode)
+		if err == nil {
+			err = placeEntry(lm, mode, entry, targetPath)
+		}
+		if err != nil {
+			// The entry never made it into state, so unmount would not
+			// know to bring the displaced original back. Do it now.
+			if stashed {
+				if _, restoreErr := workspace.RestoreFile(store, projectRoot, entry.RelativePath); restoreErr == nil {
+					result.Stashed--
+				}
+			}
 			return result, err
 		}
+		currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+		touched[entry.SourceName] = true
+		result.Linked++
 
 		// Only add git exclude if the path isn't already covered by .gitignore
 		if !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
 			if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
 				return result, err
 			}
-		}
-
-		stateEntry, err := toMountedStateEntry(entry, mode)
-		if err != nil {
-			return result, err
-		}
-		currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
-		result.Linked++
-	}
-
-	if len(currentState.Entries) > 0 {
-		sort.Slice(currentState.Entries, func(i, j int) bool {
-			return currentState.Entries[i].RelativePath < currentState.Entries[j].RelativePath
-		})
-		if err := workspace.WriteMountState(projectRoot, currentState); err != nil {
-			return result, err
-		}
-		if err := workspace.WriteRestoreState(paths, projectRoot, currentState); err != nil {
-			return result, err
-		}
-		if _, err := workspace.AddExclusion(projectRoot, runtime.StashDirName); err != nil {
-			return result, err
 		}
 	}
 
@@ -192,6 +281,7 @@ func mergeHooksEntry(projectRoot string, targetPath string, entry SourceEntry) (
 		RelativePath:  entry.RelativePath,
 		SourceName:    entry.SourceName,
 		SourcePath:    entry.FullPath,
+		SourceRel:     entry.SourceRel,
 		Protected:     entry.Protected,
 		Mode:          workspace.ModeMergeHooks,
 		Content:       entry.Content,
@@ -287,7 +377,7 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 			}
 			result.Removed++
 			if deleted || entry.CreatedFile {
-				if _, err := workspace.RemoveExclusion(projectRoot, entry.RelativePath); err != nil {
+				if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
 					return result, err
 				}
 			}
@@ -331,7 +421,7 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 			result.Restored++
 		}
 
-		if _, err := workspace.RemoveExclusion(projectRoot, entry.RelativePath); err != nil {
+		if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
 			return result, err
 		}
 		removedPaths = append(removedPaths, entry.RelativePath)
@@ -345,7 +435,7 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 		return result, err
 	}
 	if _, err := os.Stat(workspace.StashDir(projectRoot)); os.IsNotExist(err) {
-		if _, err := workspace.RemoveExclusion(projectRoot, runtime.StashDirName); err != nil {
+		if _, err := workspace.ReleaseExclusion(projectRoot, runtime.StashDirName); err != nil {
 			return result, err
 		}
 	}
@@ -396,6 +486,7 @@ func EntriesFromMountedState(state workspace.MountState) []SourceEntry {
 			RelativePath:  entry.RelativePath,
 			QualifiedPath: entry.SourceName + "/" + entry.RelativePath,
 			FullPath:      entry.SourcePath,
+			SourceRel:     entry.SourceRel,
 			Protected:     entry.Protected,
 			Generated:     entry.Generated,
 			Content:       entry.Content,
@@ -425,6 +516,7 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 		entryIndex[entry.RelativePath] = i
 	}
 	stateChanged := false
+	refreshed := make(map[string]bool)
 
 	for _, status := range statuses {
 		if status.Healthy || !status.NeedsUpdate() {
@@ -455,6 +547,7 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 				entry.CreatedFile = true
 				stateChanged = true
 			}
+			refreshed[entry.SourceName] = true
 			result.Linked++
 			continue
 		case entry.Generated:
@@ -490,8 +583,10 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 		if _, err := workspace.AddExclusion(projectRoot, status.RelativePath); err != nil {
 			return result, statuses, err
 		}
+		refreshed[entry.SourceName] = true
 		result.Linked++
 	}
+	result.Sources = sortedKeys(refreshed)
 
 	if stateChanged {
 		if err := workspace.WriteMountState(projectRoot, state); err != nil {
@@ -649,6 +744,7 @@ func toMountedStateEntry(entry SourceEntry, mode MountMode) (workspace.MountedSt
 		RelativePath: entry.RelativePath,
 		SourceName:   entry.SourceName,
 		SourcePath:   entry.FullPath,
+		SourceRel:    entry.SourceRel,
 		Protected:    entry.Protected,
 	}
 	if entry.MergeHooks {

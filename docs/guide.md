@@ -11,12 +11,16 @@ Task-by-task instructions. Start with the [README quickstart](../README.md#quick
 - [Layer several sources](#layer-several-sources)
 - [Pin a source version](#pin-a-source-version)
 - [Lockfile](#lockfile)
+- [Share a project's context with a team](#share-a-projects-context-with-a-team)
+- [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts)
+- [Git worktrees](#git-worktrees)
 - [Audit a project](#audit-a-project)
 - [Hooks](#hooks)
 - [MCP servers](#mcp-servers)
 - [Bring in an external catalog safely](#bring-in-an-external-catalog-safely)
 - [Publish a source as a plugin](#publish-a-source-as-a-plugin)
 - [Symlink mode](#symlink-mode)
+- [What csaw protects](#what-csaw-protects)
 - [Troubleshooting](#troubleshooting)
 
 ## Concepts
@@ -24,7 +28,9 @@ Task-by-task instructions. Start with the [README quickstart](../README.md#quick
 - **Source.** A git repo or local directory of AI context. You register sources once per machine; they are listed in `~/.csaw/config.yml`. Remote sources are cloned to `~/.csaw/sources/<name>`.
 - **Profile.** A named selection of files in a source's `csaw.yml`. You refer to it as `<source>/<profile>`, or as just `<profile>` when the name is unique.
 - **Project.** Any git repo you mount into. csaw finds it from the current directory.
-- **Mount.** The files csaw placed in a project. They are recorded in `.csaw-stash/mount-state.json` and summarized in `.csaw/lock.yml`.
+- **Mount.** The files csaw placed in a project, recorded in `.csaw-stash/mount-state.json` along with the source commit each came from.
+- **Lock.** `.csaw/lock.yml`: the sources, commits, tools, and file hashes of the mount. It is private until you commit it. Once committed, it is what the project uses: `csaw sync` reproduces it and `csaw audit` checks against it.
+- **Policy.** `.csaw/policy.yml`: the context this project requires, allows, and forbids.
 - **Tools.** The agents csaw writes for: `claude` (Claude Code) and `codex` (Codex).
 
 ## Create a source
@@ -106,7 +112,7 @@ Tell csaw which tools to write for, once per machine:
 csaw config set tools claude,codex
 ```
 
-csaw also writes for any tool whose folder, `.claude/` or `.codex/`, already exists in the project, even one you didn't list. When no tool is configured or detected, an interactive run asks. A non-interactive run puts skills in the shared `.agents/skills/` folder and skips everything tool-specific (no `CLAUDE.md`, rules, agents, or hooks), so set your tools first. Override per mount with `--tools claude`.
+csaw also writes for any tool whose folder, `.claude/` or `.codex/`, already exists in the project, even one you didn't list. A folder holding only files csaw mounted doesn't count. When no tool is configured or detected, an interactive run asks. A non-interactive run puts skills in the shared `.agents/skills/` folder and skips everything tool-specific (no `CLAUDE.md`, rules, agents, or hooks), so set your tools first. Override per mount with `--tools claude`.
 
 ```bash
 csaw use team/backend                    # replace the current mount with this profile
@@ -142,21 +148,26 @@ Mounted files are copies, so they don't change when the source does. csaw notice
 
 ```bash
 csaw pull            # update remote sources (local sources need nothing)
-csaw check           # list what is stale, edited, or missing
+csaw status          # where the project stands
+csaw check           # list what is behind, edited, or missing
 csaw update          # refresh stale and missing files; never touches your edits
 csaw diff AGENTS.md  # see how a mounted file differs from its source
 ```
 
 | `csaw check` says | Meaning | What to do |
 |---|---|---|
-| `stale` | The source changed; your copy is untouched | `csaw update` |
+| `stale` | The source has a newer version; your copy is untouched | `csaw update` |
 | `modified-locally` | You edited the copy | Keep it, or delete it and run `csaw update` |
 | `stale-and-modified` | Both changed | Review with `csaw diff`; delete the copy and `csaw update` to take the source version |
 | `missing-file` | The copy was deleted | `csaw update` |
 | `protected-content-drift` | A protected file was edited | Delete it and `csaw update` |
 | `hooks-missing` | A hook csaw merged was removed | `csaw update` |
 
-`csaw update` refreshes files that are already mounted. If the profile now includes new files, or a file was removed from the source, run `csaw use <profile>` again. `csaw status` gives the summary, including uncommitted edits in your source checkouts.
+`csaw update` refreshes files that are already mounted and rewrites the lock. If the profile now includes new files, or a file was removed from the source, run `csaw use <profile>` again.
+
+**With a committed lock, a newer version in the source is not a fault.** The lock says which version the project uses, so when the mount matches it, `csaw check` lists such files as `newer in source` and still exits zero, and `csaw audit` reports them inside `mount.healthy`. Taking the newer version is a decision someone makes with `csaw update`, and it shows up as a change to the lock. Without a committed lock nothing says which version is wanted, so `csaw check` reports `stale` and exits non-zero.
+
+`csaw status` gives the summary: sources, what is mounted and for which tools, how the mount relates to the lock, the commit the files came from next to where each source's checkout is now, and uncommitted edits in your source checkouts.
 
 ## Change a source and share it
 
@@ -223,31 +234,134 @@ csaw unpin team          # back to the default branch; mounted files are refresh
 
 Pinning applies to remote sources and uses a separate git worktree per project, so other projects are unaffected. To pin a source everywhere, add it with `#ref`, as in `gh:acme/ai-team#v1.2.0`.
 
+The lock records the pin (`ref_requested`) and the commit it resolved to. `csaw sync` on another machine sets up the same pin at the same commit, so a project pinned to a tag stays on that tag for everyone.
+
 ## Lockfile
 
-`csaw use`, `csaw mount`, and `csaw update` write `.csaw/lock.yml` whenever they change the mount: the commit each source was at and the hash of every file csaw placed.
+csaw rewrites `.csaw/lock.yml` whenever it changes the mount, through `use`, `mount`, `update`, or a partial `unmount`. It records:
 
-Until you commit it, the lock is private like the mounted files: git doesn't see it, and `csaw unmount` deletes it. To pin a project's AI context, commit it. The `-f` is needed because csaw hid the file:
+- each source's name, its remote URL, and the commit the mounted files came from, plus the branch or tag when the project pins the source;
+- the tools the files were written for, and the profile that was mounted;
+- every file csaw placed: its project path, the source file it came from, and its hash.
+
+It doesn't record where a source sits on your disk. A local source that is a git checkout with a remote is recorded by that remote's URL; a plain directory is recorded by name only.
+
+Until you commit it, the lock is private like the mounted files: git doesn't see it, and `csaw unmount` deletes it. It is still useful on your own: `csaw audit` compares the mount against it, and `csaw use <profile> --frozen` refuses to mount anything that differs from it and names each difference.
+
+Committing it is how a project says "this is the AI context we use". The next section covers that.
+
+## Share a project's context with a team
+
+A committed lock works the way a package manager's lockfile does: one person changes it, everyone else syncs to it.
+
+**Set it up once.** The source has to be somewhere your teammates can fetch it, and the mount has to come from there.
 
 ```bash
+csaw source add team git@example.com:acme/ai-team.git
+csaw use team/backend
 git add -f .csaw/lock.yml && git commit -m "Pin AI context"
 ```
 
-Once git tracks the lock, csaw stops hiding it, keeps it current, and leaves it in place on unmount, so changes to it show up in review. With a committed lock:
+The `-f` is needed because csaw hid the file. Once git tracks the lock, csaw stops hiding it, keeps it current, and leaves it in place on unmount. From then on the lock also fixes the project's tool list: `csaw use` writes for the tools the lock names rather than each person's `tools` setting, so two teammates don't rewrite it back and forth. Pass `--tools` to change the list on purpose.
 
-- `csaw use team/backend --frozen` refuses to mount anything that differs from the lock, and names each difference;
-- `csaw audit` reports `lock.match` or `lock.mismatch`;
-- `require_lock: true` in `.csaw/policy.yml` makes a missing lock an error.
+Whenever csaw writes a lock that git tracks, it warns about anything that would stop a teammate from reproducing it: a source with no remote URL, a source checkout with uncommitted changes, or a commit that hasn't been pushed.
 
-The lock records each source's name, remote URL, and commit, but not a local source's path. A committed lock works on any machine that registers sources under the same names.
+**Everyone else syncs.**
+
+```bash
+git clone git@example.com:acme/my-app.git && cd my-app
+csaw sync
+```
+
+`csaw sync` mounts exactly what the lock describes:
+
+- **Sources.** A source the lock names that this machine doesn't have is registered and cloned from the lock's URL, after asking; `--yes` answers for you. If that name is already registered for a different repository, sync stops and says which.
+- **Commits.** The files come from the commits in the lock. A source checkout that is behind is fast-forwarded to the locked commit. A checkout that is ahead of the lock, or has local changes, is left alone and the locked commit is read beside it, so your other projects are unaffected.
+- **Tools.** The lock's tool list is used, so everyone gets the same files.
+- **Verification.** Every file is checked against the lock's hash before anything in the project changes. If the lock can't be reproduced, sync changes nothing and says why.
+- **Your files.** Copies you edited are kept under `.csaw-stash/modified/`. A file csaw didn't place that is in the way stops sync; `--force` moves it aside and unmount brings it back.
+- **The lock.** Never rewritten by sync.
+
+Run it as often as you like. When the mount already matches, it says so and does nothing.
+
+**Move forward on purpose.** New source content reaches a project only when someone asks for it:
+
+```bash
+csaw pull                              # fetch the sources
+csaw update                            # refresh the mounted files and rewrite the lock
+git commit -am "Update AI context"     # the lock change goes through review
+```
+
+Teammates get it with `git pull` and `csaw sync`. To pick up files that were added to a profile, or to switch profiles, run `csaw use <profile>`, which also rewrites the lock.
+
+`csaw status` shows where you stand on its `lock` line:
+
+| `lock` line | Meaning | What to do |
+|---|---|---|
+| `committed · matches the mount` | You have what the project uses | Nothing |
+| `committed · not mounted` | You haven't synced | `csaw sync` |
+| `committed · differs from the mount` | The lock changed under you (after a `git pull`), or you mounted something else | `csaw sync` to get the lock's context; `csaw update` or `csaw use` if your mount is the one to keep |
+| `private (not committed) · ...` | The lock is yours alone | Commit it to share it |
+
+When a `drift` line follows saying files are `newer in source`, the project is where its lock says and the source has moved on.
+
+**Local sources and a shared lock.** A source that is a plain directory with no git remote can't be fetched by anyone else, and csaw warns when you commit a lock that uses one. A teammate can sync to such a lock only if they have registered a directory of their own under the same name: csaw reads that directory as it is, never moves it, and checks every file against the lock.
+
+## Use csaw in CI and scripts
+
+Two checks cover most needs.
+
+**Is the committed context allowed?** `csaw audit --lock` reads only `.csaw/lock.yml` and `.csaw/policy.yml`. It needs no sources, no credentials, and no network, so it can run on every pull request:
+
+```yaml
+# a CI job, after installing csaw
+- run: csaw audit --lock --strict
+```
+
+It fails when the lock names a repository the policy doesn't allow, a blocked source, kind, or path, or a wrong URL for a required source, when a required source or kind is absent, and when there is no committed lock to check. That makes a change to `.csaw/lock.yml` safe to review: the diff shows which commit moved, and the check shows the result is still within policy.
+
+When the policy sets `require_lock`, the check asks git whether the lock is committed, so run it in a git checkout with git installed. Where it can't ask (a job that downloads the project as an archive, or a container without git) it reports `lock.tracking_unknown` as a warning, which `--strict` treats as a failure.
+
+**Does the context actually mount?** Where a job runs an agent, or you want proof the lock is reproducible, mount it and audit the result:
+
+```bash
+csaw sync --yes
+csaw audit --strict
+```
+
+`--yes` registers and clones the sources the lock names without a prompt. The job needs git credentials that can read those repositories. `csaw sync` exits non-zero if it can't reproduce the lock exactly.
+
+**Reading state from a script.** `csaw status --json` and `csaw check --json` print the same report: sources, the commit each mounted file came from, every file and what it needs, and how the mount relates to the lock. `csaw audit --json` prints findings with stable IDs. Field names are listed in the [reference](reference.md#status-and-check-json) and in [audit-json.md](reference/audit-json.md).
+
+| Command | Exits non-zero when |
+|---|---|
+| `csaw check` | A file is edited, missing, or broken, or is behind its source with no committed lock that the mount matches |
+| `csaw sync` | The lock can't be reproduced exactly, or the policy forbids it |
+| `csaw audit` | Any finding is an error; with `--strict`, any warning too |
+
+## Git worktrees
+
+Each git worktree is its own project directory, so each needs its own mount. csaw works the same in a linked worktree as in the main checkout: mounted files are hidden through the repository's shared exclude file, and mount state stays in the worktree.
+
+```bash
+git worktree add ../my-app-feature feature
+cd ../my-app-feature
+csaw sync
+```
+
+- If the project has a committed lock, the worktree has it too, and `csaw sync` mounts it.
+- If it doesn't, `csaw sync` in a linked worktree mounts what the main checkout has mounted, so a new worktree gets the same context with one command. This suits agents that work in a fresh worktree per task.
+
+`csaw unmount` in a worktree removes only that worktree's files.
 
 ## Audit a project
 
-A project can declare what AI context it requires and forbids:
+A project can declare what AI context it requires, allows, and forbids:
 
 ```bash
-csaw audit --init      # writes .csaw/policy.yml; commit it
-csaw audit             # check the current mount against it
+csaw audit --init      # writes .csaw/policy.yml; edit it and commit it
+csaw audit             # check what is mounted on this machine
+csaw audit --lock      # check the lockfile alone; for CI
 csaw audit --strict    # fail on warnings too
 csaw audit --json      # machine-readable report
 ```
@@ -258,14 +372,32 @@ required_sources:
   - name: client-acme
     url: git@example.com:acme/ai-context.git
     ref: main
+allowed_sources:
+  - example.com/acme/*
+  - local:personal
 blocked_sources: [other-client-*]
 required_kinds: [instructions]
 blocked_kinds: [mcp]
 blocked_paths: [".claude/agents/**"]
-require_lock: false
+require_lock: true
 ```
 
-Audit checks the context that is mounted on this machine, so run it where the work happens, for example before starting on a client repo. It also reports unhealthy mounts and skills that break the naming rules. It is a check, not enforcement: it can't stop an agent from reading a file. Finding IDs and the JSON format are listed in [audit-json.md](reference/audit-json.md).
+| Key | Meaning |
+|---|---|
+| `required_sources` | Sources that must be mounted. A name alone checks the name. `url` also checks the repository, and `ref` the project pin (`csaw pin <source>@<ref>`). |
+| `allowed_sources` | When not empty, the only repositories context may come from. Entries are repository URLs in any form, or `host/path` globs. A source with no remote is matched as `local:<name>`. |
+| `blocked_sources` | Source names, or globs over names, that must not be mounted. |
+| `required_kinds`, `blocked_kinds` | Kinds that must, or must not, be mounted: `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, `ignore`. |
+| `blocked_paths` | Project paths, directories, or globs that must not be mounted. |
+| `require_lock` | The project must have a lock that git tracks and that the mount matches. |
+
+Repositories are compared by host and path, so `git@example.com:acme/ai-context.git` and `https://example.com/acme/ai-context` are the same repository. A key csaw doesn't know is reported as a warning rather than ignored, so a misspelled rule can't pass silently.
+
+`allowed_sources` is the rule that matters most for a team: source names are chosen on each machine, but the repository a file came from is recorded at mount time and in the lock.
+
+**Two modes.** `csaw audit` checks the context mounted on this machine: that the files are healthy, that they match the lock, and that they obey the policy. Run it where the work happens, for example before starting on a client repository. `csaw audit --lock` checks the committed lock against the policy without looking at any mount; see [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts).
+
+Audit also reports skills that break the naming rules, and for a committed lock, anything that would stop a teammate from reproducing it. `csaw sync` runs the policy rules on the lock first and refuses to mount one the policy forbids. Finding IDs and the JSON format are listed in [audit-json.md](reference/audit-json.md).
 
 ## Hooks
 
@@ -322,11 +454,11 @@ Claude Code and Codex can install plugins themselves. `csaw export` turns a sour
 
 ```bash
 csaw export plugin team/backend --format claude-code --out dist/team-backend
-csaw export marketplace team --out dist/team-marketplace      # one plugin per profile
+csaw export marketplace team --out dist/team-marketplace --owner "Acme Platform" --description "Acme's shared AI context"   # one plugin per profile
 csaw export plugin team --format agent-plugins --out dist/team-agent   # Codex and ChatGPT
 ```
 
-Register the marketplace with `claude plugin marketplace add dist/team-marketplace`, then `claude plugin install team-backend@team`.
+Check the result with `claude plugin validate dist/team-marketplace`. Register the marketplace with `claude plugin marketplace add dist/team-marketplace`, then `claude plugin install team-backend@team`. `--owner` and `--description` (and `--author` on `export plugin`) fill the fields Claude Code's validator asks for.
 
 | Format | Carries |
 |---|---|
@@ -346,6 +478,27 @@ csaw use team/backend --mode symlink   # once
 
 The cost: Claude Code doesn't load a rule file that links outside the project, and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`.
 
+## What csaw protects
+
+Context files steer an agent that can read your code and run commands, so where they come from matters. This is what csaw does about that, and what it leaves to you.
+
+**What csaw gives you**
+
+- **Known origin.** Every mounted file is recorded with the repository and commit it came from, and the lock carries its hash. `csaw sync` verifies each file against the lock before it touches the project.
+- **No silent change.** Mounted files are copies. A change in a source reaches a project only through `csaw update`, `csaw use`, or `csaw sync` to a lock that changed, and with a committed lock it appears as a diff in review.
+- **A policy that travels with the project.** `.csaw/policy.yml` is committed, so the project decides which repositories and kinds of context are acceptable. `csaw sync` refuses a lock the policy forbids, and `csaw audit --lock` checks every proposed change in CI.
+- **Asking before fetching.** `csaw sync` registers and clones a source it hasn't seen only after you agree, or when you pass `--yes`.
+- **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced.
+- **A review step for outside content.** `csaw vendor` keeps third-party files out of every mount until you promote them, and flags hidden characters, embedded hooks, and tool grants.
+
+**What it leaves to you**
+
+- **Audit is a check, not a sandbox.** It tells you what context is in place. It can't stop an agent from reading a file, and it doesn't see context that tools load from outside the project, such as your user-level settings.
+- **A source is trusted as a whole.** csaw doesn't inspect the content of your own sources for prompt injection; review changes to a source as you would review code. Hooks and MCP servers in a source run commands on your machine, so `blocked_kinds: [hooks, mcp]` is a reasonable default for a project that doesn't need them.
+- **`--yes` trusts the lock's URLs.** In CI, pair `csaw sync --yes` with a policy that sets `allowed_sources`, so a lock can only name repositories you chose.
+- **Access is git's job.** Who can read a source is decided by the git host. csaw adds no authentication of its own.
+- **A machine's own configuration is its owner's.** The policy governs what a project accepts, not what else a person mounts in other projects.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -358,3 +511,10 @@ The cost: Claude Code doesn't load a rule file that links outside the project, a
 | `csaw init` warns that it couldn't commit | git has no name and email set; set them with `git config --global user.name` and `user.email`, then commit the source |
 | Rules or agents weren't mounted | No tool in use reads them; Codex has no folder for either. Add `claude` with `csaw config set tools claude,codex` |
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |
+| `csaw sync` says the lock uses a source not registered on this machine | Run the `csaw source add` line it prints, or `csaw sync --yes` |
+| `csaw sync` says a source name is registered for a different repository | Two repositories share a name on your machine. `csaw source remove <name>` and sync again, or ask the lock's author which repository is meant |
+| `csaw sync` says the lock was written from files that were not committed | The author mounted from a source checkout with uncommitted edits. They should `csaw push` the source, run `csaw update`, and commit the lock |
+| `csaw audit` reports `lock.untracked` | The policy requires a committed lock: `git add -f .csaw/lock.yml` and commit |
+| `csaw audit` reports `lock.tracking_unknown` | The policy requires a committed lock and git couldn't be asked. Run the audit in a git checkout of the project, with git installed |
+| `csaw audit` reports `lock.unmounted` | Nothing is mounted yet: `csaw sync` |
+| `csaw pull` says a source has uncommitted changes | You edited the checkout: `csaw push <source>` to share the edit, or `csaw pull --stash` to set it aside |

@@ -29,7 +29,8 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw mount profile <name>` | Same as `csaw use <name>`. |
 | `csaw mount paths <pattern>...` | Mount paths or globs without a profile, e.g. `'team/rules/**'`. |
 | `csaw mount --restore` | Mount the previous selection again. |
-| `csaw unmount [pattern...]` | Remove mounted files (all, or those matching project paths). A full unmount also deletes an uncommitted lock. |
+| `csaw sync` | Mount exactly what `.csaw/lock.yml` describes: the locked files, from the locked source commits, for the locked tools. Verifies every file against the lock and never rewrites it. Flags: `--yes` (register and clone sources the lock names without asking), `--force` (move files that are in the way aside; they come back on unmount). See [How sync resolves sources](#how-sync-resolves-sources). |
+| `csaw unmount [pattern...]` | Remove mounted files (all, or those matching project paths). A partial unmount rewrites the lock; a full unmount deletes it unless it is committed. |
 | `csaw show <path>...` / `csaw hide <path>...` | Remove a path from, or add it to, `.git/info/exclude`. |
 
 Flags shared by `use` and `mount`:
@@ -52,12 +53,12 @@ Flags shared by `use` and `mount`:
 
 | Command | Does |
 |---|---|
-| `csaw status` | Sources, mount count, drift counts, uncommitted edits in source checkouts. |
+| `csaw status` | Sources, what is mounted and for which tools, how the mount relates to the lock, drift counts, the commit mounted files came from next to each checkout's current commit, and uncommitted edits in source checkouts. Flag: `--json`. |
 | `csaw inspect` | Sources, pins, and every mounted file grouped by source and kind. Flag: `--source <name>`. |
-| `csaw check` | List mounted files that aren't in the recorded state; exits non-zero if any. |
+| `csaw check` | List mounted files that are edited, missing, broken, or behind their source. Exits non-zero if any needs attention; a file that is only behind does not when a committed lock matches the mount. Flag: `--json` (same exit status). |
 | `csaw update` | Refresh missing and stale files and re-merge missing hooks; never overwrites edits. Rewrites the lock when it changes anything. |
 | `csaw diff <path>` | Unified diff of a mounted file against its source. |
-| `csaw audit [path]` | Check the mount against `.csaw/policy.yml`. Flags: `--init` (write a starter policy), `--force` (with `--init`, overwrite), `--strict` (fail on warnings), `--json`. |
+| `csaw audit [path]` | Check the mounted context against `.csaw/policy.yml`. Flags: `--lock` (check `.csaw/lock.yml` against the policy instead, without looking at any mount, sources, or network), `--strict` (fail on warnings), `--json`, `--init` (write a starter policy), `--force` (with `--init`, overwrite). |
 
 ### MCP, vendoring, and export
 
@@ -70,8 +71,8 @@ Flags shared by `use` and `mount`:
 | `csaw vendor audit` | Content findings and drift. Flag: `--no-network` to skip the upstream check. |
 | `csaw vendor promote <vendor>/<path> --into <dest>` | Copy a vendored file into the source. Refuses flagged files and existing destinations unless `--force`. |
 | `csaw vendor remove <name>` | Remove the declaration and `vendor/<name>/`. |
-| `csaw export plugin <source>[/<profile>] --out <dir>` | Write a plugin. Flags: `--format claude-code\|agent-plugins` (default `claude-code`), `--name`, `--version`, `--description`, `--force`. |
-| `csaw export marketplace <source> --out <dir>` | Write a Claude Code marketplace with one plugin per profile. Flags: `--name`, `--owner`, `--version`, `--force`. |
+| `csaw export plugin <source>[/<profile>] --out <dir>` | Write a plugin. Flags: `--format claude-code\|agent-plugins` (default `claude-code`), `--name`, `--version`, `--description`, `--author` (Claude Code format), `--force`. |
+| `csaw export marketplace <source> --out <dir>` | Write a Claude Code marketplace with one plugin per profile. Flags: `--name`, `--owner` (also recorded as each plugin's author), `--description`, `--version`, `--force`. |
 
 ### Configuration
 
@@ -137,12 +138,109 @@ A profile needs `include` or `extends`.
 
 | Path | Contents | Commit it? |
 |---|---|---|
-| `.csaw/policy.yml` | Audit policy | Yes |
-| `.csaw/lock.yml` | Source commits and file hashes of the current mount | To pin the project's context; hidden and removed on unmount until you do. See [Lockfile](guide.md#lockfile) |
+| `.csaw/policy.yml` | What context the project requires, allows, and forbids. See [Policy file](#policy-file) | Yes |
+| `.csaw/lock.yml` | Sources, commits, tools, and file hashes of the current mount. See [Lock file](#lock-file) | To share the project's context; hidden and removed on unmount until you do |
 | `.csaw-stash/` | `mount-state.json`, displaced originals, and `modified/` (edited files kept on unmount) | No; excluded from git |
 | `.git/info/exclude` | One entry per mounted path, plus `.csaw-stash` and an uncommitted lock, under `# csaw-managed` | Not tracked by git |
 | `.claude/settings.local.json`, `.codex/hooks.json` | Your hooks plus csaw's merged hooks | Per your own practice |
 | `.codex/config.toml` | Your settings plus a marked csaw MCP section, after `csaw mcp sync` | Per your own practice |
+
+### Lock file
+
+`.csaw/lock.yml` is written by csaw; don't edit it by hand.
+
+```yaml
+version: 1
+generated_at: "2026-01-01T00:00:00Z"
+tools: [claude, codex]
+profiles: [team/backend]
+sources:
+  - name: team
+    kind: remote
+    url: git@example.com:acme/ai-team.git
+    ref_requested: v1.2.0
+    ref_resolved: 4f0c1e9a…
+entries:
+  - path: .claude/rules/go.md
+    source: team
+    source_path: rules/go.md
+    mode: copy
+    content_sha256: 6bbdcf57…
+```
+
+| Field | Meaning |
+|---|---|
+| `generated_at` | When the content last changed. Rewriting an identical lock leaves the file untouched. |
+| `tools` | The tools the files were written for. Once the lock is committed, `use` and `mount` write for these unless `--tools` is passed. |
+| `profiles` | The profile that was mounted, when one was. |
+| `sources[].kind` | `remote` when the source has a URL others can fetch, `local` when it is a directory with no remote. |
+| `sources[].url` | The source's remote URL, as written on the machine that created the lock. Compared by repository, so SSH and HTTPS forms are equal. |
+| `sources[].ref_requested` | The branch or tag followed: a project pin, or the `#ref` the source was added with. Omitted when the default branch is used. |
+| `sources[].ref_resolved` | The commit the mounted files came from. |
+| `entries[].path` | Where the file is in the project. |
+| `entries[].source`, `source_path` | The source and the file in it that this entry came from. |
+| `entries[].mode` | `copy`, `symlink`, `generated` (written by csaw, such as the `CLAUDE.md` bridge), or `merge-hooks` (hooks merged into a tool's hooks file). |
+| `entries[].content_sha256` | Hash of the bytes csaw wrote. |
+
+Two locks are the same when everything but `generated_at` matches.
+
+### Policy file
+
+`.csaw/policy.yml`, written by `csaw audit --init`. Every key is optional.
+
+| Key | Value | Rule |
+|---|---|---|
+| `required_sources` | List of names, or of `{name, url, ref}` | Each source must be mounted and healthy. `url` must name the same repository the source was mounted from. `ref` must equal the project pin. |
+| `allowed_sources` | List of repository URLs or `host/path` globs; `local:<name>` for a source with no remote | When not empty, every mounted source must match an entry. |
+| `blocked_sources` | List of source names or globs | No mounted source may match. |
+| `required_kinds` | List of kinds | Each kind must be mounted and healthy. |
+| `blocked_kinds` | List of kinds | No mounted file may be of these kinds. |
+| `blocked_paths` | List of project paths, directories, or globs | No mounted file may match. |
+| `require_lock` | `true` or `false` | The lock must exist, be tracked by git, and match the mount. |
+
+Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed in [audit-json.md](reference/audit-json.md).
+
+## Status and check JSON
+
+`csaw status --json` and `csaw check --json` print one report. Field names are stable.
+
+```json
+{
+  "project_root": "/path/to/project",
+  "csaw_home": "/path/to/.csaw",
+  "tools": ["claude", "codex"],
+  "profiles": ["team/backend"],
+  "sources": [
+    {
+      "name": "team",
+      "kind": "remote",
+      "url": "git@example.com:acme/ai-team.git",
+      "registered": true,
+      "mounted": 7,
+      "commit": "30424f48…",
+      "mounted_commit": "deac7e9c…",
+      "uncommitted": 0
+    }
+  ],
+  "files": [
+    { "path": ".claude/rules/go.md", "source": "team", "kind": "rule", "needs": "behind", "detail": "stale" }
+  ],
+  "summary": { "mounted": 7, "ok": 6, "behind": 1, "edited": 0, "repairable": 0, "broken": 0, "stashed": 0 },
+  "lock": { "path": ".csaw/lock.yml", "present": true, "committed": true, "state": "match" }
+}
+```
+
+| Field | Values |
+|---|---|
+| `sources[].registered` | `false` when files from the source are mounted here but the source has been removed from this machine. |
+| `sources[].pin` | The ref this project pins the source to, when it does. |
+| `sources[].commit`, `mounted_commit` | Where the source's checkout is now, and the commit the mounted files came from. They differ after `csaw pull` until `csaw update`, and after `csaw sync` to an older lock. |
+| `sources[].uncommitted` | Files with uncommitted changes in the source's checkout. |
+| `files[].kind` | `instruction`, `rule`, `agent`, `skill`, `hook`, `mcp`, `ignore`, or `other`. |
+| `files[].needs` | `ok`; `behind` (source has a newer version, `csaw update` takes it); `edited` (changed in the project, csaw won't overwrite it); `repairable` (missing or unlinked, `csaw update` restores it); `broken` (anything else). |
+| `files[].detail` | The exact [mount state](#mount-states) when `needs` is not `ok`. |
+| `summary.stashed` | Project files csaw moved aside to mount over them. |
+| `lock.state` | `none` (no lock), `unmounted` (a lock and nothing mounted), `match`, or `differs`. `lock.differences` lists each difference when it differs. |
 
 ## Where files land
 
@@ -167,26 +265,48 @@ Written regardless of tools, for other agents a source may serve:
 
 ## Mount states
 
-Reported by `csaw check`, and by `csaw audit` as the `detail` of `mount.unhealthy`.
+Reported by `csaw check`, as `files[].detail` in the JSON report, and by `csaw audit` as the `detail` of `mount.unhealthy` or `mount.stale`.
 
 | State | Meaning | `csaw update` |
 |---|---|---|
-| `stale` | Source changed, copy untouched | Refreshes |
+| `stale` | Source has a newer version, copy untouched | Refreshes |
 | `missing-file` | Copy deleted | Rewrites |
 | `hooks-missing` | A merged hook was removed | Re-merges |
 | `modified-locally` | Copy edited | Leaves alone |
 | `stale-and-modified` | Both changed | Leaves alone |
 | `protected-content-drift` | A protected file was edited | Leaves alone |
 | `replaced-file` | Path is no longer a regular file | Leaves alone |
-| `missing-source` | The source file is gone | Leaves alone |
+| `missing-source` | The source file is gone, or the source is no longer on this machine | Leaves alone |
 | `missing-link`, `drifted-link`, `replaced-link` | Symlink mode only | Recreates missing and drifted links |
+
+A file that is `stale`, or `missing-source` with its copy intact, is exactly what csaw put there; only its source has changed. When a committed lock matches the mount, such a file is not a fault: `csaw check` lists it as `newer in source` and exits zero, and `csaw audit` counts it as healthy. Otherwise `csaw check` exits non-zero and `csaw audit` reports the warning `mount.stale`.
 
 ## Rules
 
-- **Tools.** `--tools`, else `tools` from config, plus any tool whose folder (`.claude/`, `.codex/`) exists in the project.
+- **Tools.** `--tools`, else the tools named in a committed lock, else `tools` from config plus any tool whose folder (`.claude/`, `.codex/`) exists in the project and holds something csaw didn't mount. `csaw sync` always uses the lock's tools.
+- **Who writes the lock.** `use`, `mount`, `update`, and a partial `unmount` rewrite it to describe the mount. `sync` never does.
+- **Line endings.** Sources and vendored repositories csaw clones are checked out with git's line-ending conversion off, so a file has the same bytes and the same hash on Windows, macOS, and Linux. A source that is your own directory is read as it is on disk.
+- **Repositories.** Wherever csaw compares source URLs (the lock, `required_sources`, `allowed_sources`, sync), it compares host and path: scheme, user, port, and a trailing `.git` are ignored.
 - **Mode.** `--mode`, else `mount_mode` from config, else `copy`.
 - **Conflicts between sources.** A protected file wins. Otherwise the higher priority wins. Equal priorities, or two sources protecting the same path, are errors.
 - **Patterns.** A plain path matches that file or everything under that directory. `*` and `**` are globs. Mount and unmount patterns may be prefixed with a source name (`team/rules/**`). Profile patterns are relative to their own source.
 - **Experimental.** Any path with a folder named `experimental` is skipped unless included explicitly.
 - **Skill names.** Lowercase letters, digits, and single hyphens, at most 64 characters, matching the frontmatter `name` if set. Other skills are skipped at mount and export, and reported by audit.
 - **Profile names.** `<source>/<profile>`, or `<profile>` alone when only one source defines it.
+
+### How sync resolves sources
+
+For each source the lock names, `csaw sync` does the first of these that applies:
+
+| Situation on this machine | What sync does |
+|---|---|
+| Not registered, and the lock has a URL | Asks (or takes `--yes`), then registers the source and clones it. Without consent it prints the `csaw source add` command and stops. |
+| Not registered, and the lock has no URL | Stops: the source was a directory on another machine. |
+| Registered for a different repository | Stops and names both repositories. |
+| A local directory | Reads it as it is and never moves it. |
+| The lock follows a ref this machine's source doesn't track | Sets a project pin to that ref, at the locked commit, in a worktree for this project. |
+| Checkout is at the locked commit | Reads the checkout. |
+| Checkout is behind the locked commit | Fast-forwards the checkout to the locked commit. |
+| Checkout is ahead, has diverged, or has uncommitted changes | Leaves the checkout alone and reads the locked commit from a temporary checkout beside it. In symlink mode this is an error, because links point into the checkout. |
+
+Sync then plans the mount from those files and compares it with the lock entry by entry. Any missing file or different hash stops it before the project is touched. In a linked git worktree with no lock, sync mounts what the main checkout has mounted instead.

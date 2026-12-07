@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
 
 const pinStateFileName = "pins.json"
@@ -56,7 +58,7 @@ func Write(projectRoot string, state PinState) error {
 		return err
 	}
 	content = append(content, '\n')
-	return os.WriteFile(path, content, 0o644)
+	return runtime.WriteFileAtomic(path, content, 0o644)
 }
 
 func Set(state PinState, source, ref string) PinState {

@@ -53,7 +53,7 @@ func TestPluginClaudeCode(t *testing.T) {
 	_, entries := fixtureRegistry(t)
 	out := filepath.Join(t.TempDir(), "plugin")
 
-	result, err := Plugin(FormatClaudeCode, Input{Name: "team-tools", Version: "1.2.3", Description: "team plugin", Entries: entries}, out, false)
+	result, err := Plugin(FormatClaudeCode, Input{Name: "team-tools", Version: "1.2.3", Description: "team plugin", Author: "Acme Platform", Entries: entries}, out, false)
 	if err != nil {
 		t.Fatalf("Plugin() error = %v", err)
 	}
@@ -61,6 +61,9 @@ func TestPluginClaudeCode(t *testing.T) {
 	manifest := readJSON(t, filepath.Join(out, ".claude-plugin", "plugin.json"))
 	if manifest["name"] != "team-tools" || manifest["version"] != "1.2.3" || manifest["description"] != "team plugin" {
 		t.Fatalf("manifest = %v", manifest)
+	}
+	if author, _ := manifest["author"].(map[string]any); author["name"] != "Acme Platform" {
+		t.Fatalf("manifest author = %v, want the publisher's name", manifest["author"])
 	}
 	for _, want := range []string{
 		"skills/deploy/SKILL.md", "skills/deploy/references/r.md",
@@ -96,13 +99,16 @@ func TestPluginAgentPluginsPrefersCodexMCP(t *testing.T) {
 	_, entries := fixtureRegistry(t)
 	out := filepath.Join(t.TempDir(), "plugin")
 
-	result, err := Plugin(FormatAgentPlugins, Input{Name: "team-tools", Entries: entries}, out, false)
+	result, err := Plugin(FormatAgentPlugins, Input{Name: "team-tools", Author: "Acme Platform", Entries: entries}, out, false)
 	if err != nil {
 		t.Fatalf("Plugin() error = %v", err)
 	}
 	manifest := readJSON(t, filepath.Join(out, "plugin.json"))
 	if manifest["$schema"] != agentPluginsSchema || manifest["name"] != "team-tools" {
 		t.Fatalf("manifest = %v", manifest)
+	}
+	if _, has := manifest["author"]; has {
+		t.Fatalf("author is a Claude Code manifest field and must stay out of an Agent Plugins manifest: %v", manifest)
 	}
 	mcp := readJSON(t, filepath.Join(out, "mcp.json"))
 	servers := mcp["mcpServers"].(map[string]any)
@@ -183,7 +189,7 @@ func TestValidateNameAndMarketplace(t *testing.T) {
 	}
 
 	out := t.TempDir()
-	err := Marketplace("team", "", []MarketplaceEntry{{Name: "team-backend", Source: "./plugins/team-backend", Description: "backend"}}, out)
+	err := Marketplace("team", "", "Acme's shared context", []MarketplaceEntry{{Name: "team-backend", Source: "./plugins/team-backend", Description: "backend"}}, out)
 	if err != nil {
 		t.Fatalf("Marketplace() error = %v", err)
 	}
@@ -191,14 +197,17 @@ func TestValidateNameAndMarketplace(t *testing.T) {
 	if doc["name"] != "team" || doc["owner"].(map[string]any)["name"] != "csaw" {
 		t.Fatalf("marketplace = %v", doc)
 	}
+	if metadata, _ := doc["metadata"].(map[string]any); metadata["description"] != "Acme's shared context" {
+		t.Fatalf("marketplace metadata = %v, want the description", doc["metadata"])
+	}
 	plugins := doc["plugins"].([]any)
 	if len(plugins) != 1 || plugins[0].(map[string]any)["source"] != "./plugins/team-backend" {
 		t.Fatalf("plugins = %v", plugins)
 	}
-	if err := Marketplace("has space", "", nil, out); err == nil {
+	if err := Marketplace("has space", "", "", nil, out); err == nil {
 		t.Error("marketplace names cannot contain spaces")
 	}
-	if err := Marketplace("ok", "", []MarketplaceEntry{{Name: "x", Source: "./../x"}}, out); err == nil {
+	if err := Marketplace("ok", "", "", []MarketplaceEntry{{Name: "x", Source: "./../x"}}, out); err == nil {
 		t.Error("sources must not escape the marketplace")
 	}
 }

@@ -43,7 +43,7 @@ wheels = go_to_wheel.build_wheels(
     output_dir="dist/pypi",
     entry_point="csaw",
     set_version_var="main.version",
-    description="Mount, not install. AI workspace configuration from git-backed registries.",
+    description="AI context as a dependency: sourced from git, mounted per project, locked, and audited.",
     requires_python=">=3.8",
     author="Nicholas Cooper",
     license_="MIT",

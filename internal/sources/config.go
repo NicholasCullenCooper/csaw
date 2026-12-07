@@ -178,7 +178,7 @@ func (m Manager) Save(cfg Config) error {
 		return err
 	}
 
-	return os.WriteFile(m.Paths.Config, content, 0o644)
+	return runtime.WriteFileAtomic(m.Paths.Config, content, 0o644)
 }
 
 func (m Manager) Add(source Source) error {
@@ -296,6 +296,7 @@ func (m Manager) DirtyFiles(ctx context.Context, name string) ([]DirtyFile, erro
 		return nil, nil
 	}
 
+	ignoreWorktreesIfPresent(checkout)
 	status, err := m.Git.Run(ctx, checkout, "status", "--porcelain")
 	if err != nil {
 		return nil, err
@@ -336,7 +337,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 
 	checkout := source.CheckoutPath(m.Paths)
 	if _, err := os.Stat(checkout); errors.Is(err, os.ErrNotExist) {
-		if _, err := m.Git.Run(ctx, m.Paths.Sources, "clone", source.URL, checkout); err != nil {
+		if _, err := m.Git.Run(ctx, m.Paths.Sources, git.CloneArgs(source.URL, checkout)...); err != nil {
 			return err
 		}
 		// If the source declares a default ref (set via shorthand like
@@ -353,6 +354,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	}
 
 	// Check for uncommitted changes before pulling
+	ignoreWorktreesIfPresent(checkout)
 	status, err := m.Git.Run(ctx, checkout, "status", "--porcelain")
 	if err != nil {
 		return err

@@ -1,6 +1,6 @@
-# Relaunch plan: projection correctness, copy mode, hooks merge, export
+# Relaunch plan: projection correctness, copy mode, hooks merge, export, team sync
 
-Captured 2026-09-16 from the September audit; scope narrowed 2026-09-28. Four releases, each independently shippable. Phase 0 is a bug-fix release; Phases 1 to 3 each change the product model in one deliberate way.
+Captured 2026-09-16 from the September audit; scope narrowed 2026-09-28; Phase 4 added 2026-12-06. Phase 0 is a bug-fix release; Phases 1 to 4 each change the product model in one deliberate way.
 
 ## Scope decision (2026-09-28)
 
@@ -35,6 +35,7 @@ Evidence the plan rests on:
 | 1 | v0.12.0 | Copy mode becomes the default mount mechanism, with per-file ownership hashes, a project lockfile, and a real `diff`. Symlink stays as opt-in. | 1 to 2 weeks |
 | 2 | v0.13.0 | Hooks become a real kind: one `hooks/hooks.json` merged into Claude Code settings and Codex `.codex/hooks.json`, scripts copied beside them. Generalizes the Codex MCP merge engine to JSON. | 1 week |
 | 3 | v0.14.0 | Export a registry as a Claude Code plugin/marketplace or an Agent Plugins directory. Vendor sync runs cheap content checks and an optional external scanner. Skill validation. | 1 week |
+| 4 | v0.15.0 | The lock becomes something a team can reproduce: `csaw sync` mounts exactly what a committed lock describes, on any machine. Policy gains a repository allowlist and a lock-only audit for CI. `status` and `check` get JSON. **Code complete; verification on Windows, on Linux, and in Codex is open.** | code done |
 
 Cross-cutting: retire the stale queue items, reposition the README around the contractor and multi-org persona, split `cmd/csaw/root.go`, and dogfood on this machine before tagging v0.12.0.
 
@@ -47,6 +48,10 @@ Cross-cutting: retire the stale queue items, reposition the README around the co
 5. **csaw feeds the two vendors' plugin channels instead of competing with them.** `csaw export` produces a Claude Code plugin and marketplace manifest, or an Agent Plugins directory for Codex and ChatGPT.
 6. **No built-in prompt-injection scanner, but a scanner seam and cheap deterministic checks.** Hidden Unicode, `!`command`` injection, `allowed-tools`, embedded hooks, and skill name validity are checked by csaw; anything smarter is delegated to a configured external command.
 7. **Retire** the `csaw://` scheme, the GUI, the context vocabulary refactor, continuity and handoff, and the "wait for a user to ask" gate. With zero users, dogfooding is the gate.
+8. **The product is "AI context as a dependency".** Three uses, one mechanism: on your own (`csaw use`), with a team (`csaw sync` to a committed lock), under policy (`csaw audit`). The README, `csaw --help`, and the guide are organized around those three. This replaces "mount, not install" and the contractor persona as the lead; both remain true and are no longer the pitch.
+9. **Two verbs, as in a package manager.** `sync` conforms the project to the lock and never rewrites it. `use` and `update` move the project forward and rewrite the lock. A pull of a source changes neither the mount nor the lock, so it is never a mismatch.
+10. **A committed lock is the project's statement of what it uses.** While the mount matches it, a newer version in a source is an update on offer, not a fault. Without one, a stale file is a warning. The lock also fixes the project's tool list.
+11. **Policy is about repositories, not names.** Source names are chosen per machine; `allowed_sources` and `required_sources.url` compare the repository recorded at mount time, by host and path. `csaw audit --lock` applies the policy to the lock with no sources and no network, so CI can gate every change to it.
 
 ## Success Criteria
 
@@ -77,6 +82,17 @@ Phase 3 (v0.14.0)
 - `csaw export plugin <source>/<profile> --format claude-code --out <dir>` produces `.claude-plugin/plugin.json` with skills, agents, hooks, and `.mcp.json`; `--format agent-plugins` produces a directory that validates against the Agent Plugins 1.0 schema with `skills/` and `mcp.json`. `csaw export marketplace <source> --out <dir>` produces a Claude Code `marketplace.json` listing each profile as a plugin.
 - `csaw vendor sync` records check findings per file in `vendor.lock.yaml`; `csaw vendor promote` refuses files with findings unless `--force`. A configured scanner command runs when present and its exit status and report path are recorded.
 - Skill directories that violate the Agent Skills name rules produce a `skill.invalid` audit finding and are skipped at mount with a warning.
+
+Phase 4 (v0.15.0) — met on macOS; see the verification record under Validation for what has and has not been run
+
+- On a machine with no csaw configuration, cloning a project with a committed lock and running `csaw sync --yes` registers and clones the lock's sources and mounts the locked files from the locked commits, for the lock's tools. `git status` is clean afterwards and a second `csaw sync` reports nothing to do.
+- When the machine's checkout of a source is ahead of the lock, `csaw sync` mounts the locked commit and leaves the checkout where it was. When it is behind, the checkout is fast-forwarded.
+- `csaw sync` changes nothing when any locked file can't be reproduced with the locked hash, and says which files and why.
+- `csaw sync` refuses a lock that `.csaw/policy.yml` forbids. `csaw audit --lock --strict` gives the same answer with no sources registered.
+- `csaw pull` alone leaves `csaw audit` at `lock.match`; `csaw update` then shows as a change to the committed lock.
+- Two teammates with different `tools` settings produce the same lock.
+- A pinned source no longer makes `csaw pull` report uncommitted changes, and files from `.worktrees/` or a worktree's `.git` file are never offered for mounting.
+- `csaw status --json` and `csaw check --json` emit the report documented in `docs/reference.md`.
 
 ## Workstreams
 
@@ -160,11 +176,38 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 
 **3.4 Docs for Phase 3.** README section "Publishing to Claude Code and Codex plugin channels"; `vendors-design.md` updated with the check list; `audit-json.md` new IDs.
 
+### Phase 4: team sync and policy (v0.15.0) — code complete, not yet verified everywhere
+
+**Status (2026-12-06): code complete. Not yet run on Windows, only partly run on Linux, not exercised in Codex, not released.** Product review on 2026-12-06 found the gap between what the lock promised and what it could do: it recorded commits but nothing could reproduce them, it compared against the live checkout so a `csaw pull` read as a mismatch, and audit trusted source names that each machine chooses.
+
+**4.1 Provenance.** `internal/workspace/mount_state.go`, `internal/lock`
+
+- Mount state records, per source, the URL, ref, and commit the files were mounted from, plus the tools and profiles of the mount. The lock is built from that record, not from the checkout as it is now. Lock gains `tools`, `profiles`, and `entries[].source_path`; `kind` is `remote` when a URL exists. Rewriting an identical lock leaves the file untouched, and a URL keeps the spelling it was first written with.
+
+**4.2 Sync.** New `internal/reproduce`, `cmd/csaw/sync_cmd.go` (the old `sync_cmd.go` with `pull` and `push` is now `pull_push_cmd.go`)
+
+- `reproduce.Resolver` finds each source at its locked commit without moving a shared checkout backwards: fast-forward when behind, a project pin worktree when the lock follows another ref, a temporary detached worktree when ahead or dirty. `reproduce.Plan` verifies the planned mount against the lock before anything is placed. `--yes` for unattended registration, `--force` for files in the way. In a linked git worktree with no lock, sync copies the main checkout's mount.
+- `internal/sources`: `WorktreeAt`, `EnsureCommit`, `FastForwardTo`, `CommitPublished`, `RemoteURL`, `NormalizeRepoURL`, `SameRepo`, `IsLocalURL`. Clones turn off line-ending conversion so hashes agree across platforms.
+
+**4.3 Policy.** `internal/audit`
+
+- `allowed_sources`; `require_lock` now means tracked by git, mounted, and matching; `csaw audit --lock`; report `subject`. New findings: `policy.unknown_key`, `mount.stale`, `lock.untracked`, `lock.tracking_unknown`, `lock.unmounted`, `lock.loaded`, `lock.tools_missing`, `lock.source.no_url`, `lock.source.local_url`, `source.allowed.unlisted`, `source.allowed.clear`. `stale` moved from `mount.unhealthy` (error) to `mount.stale` (warning), and is not reported when a committed lock matches the mount.
+
+**4.4 Fixes found on the way.** A pin's `.worktrees/` directory made the source checkout look dirty, so `csaw pull` refused forever and `csaw push` would have committed it; it is now excluded in the checkout. Enumeration skips `.git` files and `.worktrees/`. Mounting works in linked git worktrees.
+
+**4.5 Reading state.** `internal/inspect/report.go` builds one report for `csaw status`, `csaw status --json`, `csaw check`, and `csaw check --json`. `csaw --help` groups commands by task.
+
+**4.6 Docs for Phase 4.** README, guide (team, CI, worktrees, what csaw protects), reference (sync, lock and policy formats, JSON report, sync source resolution), `audit-json.md`, `ARCHITECTURE.md`, `AGENTS.md`.
+
+Changes in behavior to call out in release notes: `require_lock: true` now fails on an uncommitted lock; `stale` is a warning rather than an error in audit; `csaw check` exits zero for files that are only behind when a committed lock matches; with a committed lock, `csaw use` writes for the lock's tools unless `--tools` is passed.
+
+Remaining before this phase can be called done: every item under "Not run" in the verification record, then the dogfood period.
+
 ### Cross-cutting
 
 - **Retired:** `csaw://` scheme, GUI, context vocabulary refactor, continuity and handoff, community preset marketplace. Packaging channels stay deferred.
 - **Docs consolidated (2026-11-11).** README, `docs/guide.md`, and `docs/reference.md` replace the walkthrough, curriculum, cheatsheet, product overview, roadmap, readiness matrix, and next-up queue.
-- **First-run fixes (2026-11-12).** `csaw init` commits the scaffold when it creates the repository. The lock is hidden from git and removed on full unmount until the project commits it, and it no longer records local source paths. Kinds no tool in use reads (rules and agents with Codex alone) are skipped with a note instead of being copied to the project root.
+- **First-run fixes (2026-11-12).** `csaw init` commits the scaffold when it creates the repository. The lock is hidden from git and removed on full unmount until the project commits it, and it no longer records local source paths. Kinds no tool in use reads (rules and agents with Codex alone) are skipped with a note instead of being copied to the project root. Follow-ups: unmount no longer leaves blank lines in `.git/info/exclude`, a partial unmount rewrites the lock, and a tool folder holding only csaw's own files no longer keeps that tool selected.
 - **Dogfood gate.** Before tagging v0.12.0: install the built binary on PATH, register the real personal registry, mount it into at least three repos on this machine in copy mode, use Claude Code and Codex against them for a week, and record friction in this plan under Validation.
 - **JSON freshness.** `tool-projection.json` carries `checked_at` per tool; the release checklist in `AGENTS.md` adds "re-verify claude and codex if older than 120 days".
 - **Tech debt tracker.** Add: `internal/runtime` and `internal/workspace` coverage below 35 percent; raise with Phase 1 tests.
@@ -177,6 +220,9 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 - **Codex re-trust prompts** on every changed hook. Documented; unavoidable by design of Codex.
 - **Scope.** Each phase is a release on its own. If Phase 2 or 3 stall, Phases 0 and 1 already make the tool correct on both supported tools.
 - **Zero users.** No external signal will arrive. The dogfood gate is the only feedback loop; treat its friction list as the backlog.
+- **Sync is only as reproducible as the bytes.** Copies are compared by hash. Sources csaw clones have line-ending conversion off; a user's own directory used as a source, and checkouts cloned by v0.10.0 or earlier, do not. Tracked in the tech debt list.
+- **`csaw sync --yes` clones URLs taken from a file in the repository.** Mitigation: it is refused when the project policy forbids the lock, and the guide says to pair `--yes` with `allowed_sources`. A machine-level allowlist is not built.
+- **The lock format grew** (`tools`, `profiles`, `source_path`). Locks written before Phase 4 load, and audit reports `lock.tools_missing` for one that is committed; `csaw sync` asks for it to be rewritten with `csaw use`.
 
 ## Validation
 
@@ -193,9 +239,37 @@ go run ./cmd/tools-gen   # tool-projection.md regenerated, no diff
 Manual passes:
 
 - Phase 0: mount `tools: claude,codex` into a scratch repo; open Claude Code and confirm `/context` lists `CLAUDE.md` and each rule (expect the external-import limitation on rules until Phase 1); open Codex and confirm `AGENTS.md` loads and the skill appears under `$`; confirm no `.codex/` directory exists.
-- Phase 1: repeat in copy mode on macOS and Windows; confirm rules load in Claude Code with no prompt; edit a mounted file, run `check`, `update`, `unmount`, and confirm the edit is stashed, not lost; commit `.csaw/lock.yml`, change a source, confirm `audit` reports `lock.mismatch`.
+- Phase 1: repeat in copy mode on macOS and Windows; confirm rules load in Claude Code with no prompt; edit a mounted file, run `check`, `update`, `unmount`, and confirm the edit is stashed, not lost; commit `.csaw/lock.yml`, change a source and `csaw pull`, confirm `audit` still reports `lock.match` and `status` shows the newer commit; check out an older commit of the lock and confirm `audit` reports `lock.mismatch`.
 - Phase 2: mount a `hooks/hooks.json` with a `PreToolUse` command; confirm Claude Code lists it under `/hooks` and Codex under its hooks view; unmount and confirm both files are clean.
 - Phase 3: export a preset registry as a Claude Code marketplace and install it from a local path; export the same as an Agent Plugins directory and load it in Codex; vendor a skill containing a zero-width character and confirm `promote` refuses.
+
+- Phase 4: with the source on a real git host, commit a lock on one machine; on a second machine with no csaw configuration (one of them Windows), clone the project, run `csaw sync`, and confirm the prompt names the source, the mount matches, and Claude Code and Codex load it; push a change to the source, confirm the second machine's `csaw sync` still mounts the locked commit, then `csaw update` on the first and `git pull && csaw sync` on the second; add `allowed_sources` to the policy, point the lock at another repository, and confirm `csaw audit --lock` fails in CI and `csaw sync` refuses.
+
+Verification record for Phase 4 (2026-12-06, macOS arm64, go 1.27, git 2.54, Claude Code 2.1.195):
+
+Run and passing:
+
+- The baseline above: `gofmt -l .`, `go vet ./...`, `go test ./...`, `go build ./...`, the docs check, and regenerated docs with no diff.
+- The whole suite again with git's global `core.autocrlf=true`, which is how Git for Windows sets itself up. This failed in `internal/vendor` until every clone csaw makes turned line-ending conversion off.
+- `GOOS=windows go vet ./...` and `GOOS=linux go vet ./...`, which compile the code and the tests for those platforms. Nothing was executed there.
+- The team flow against a source served over smart HTTP (`git http-backend` behind a local server), as a test in the suite: the lock records a URL with a host, the policy allows that host, and strict audits pass on both machines with nothing to report.
+- The built binary between two isolated homes (a clean environment, separate `HOME` and `CSAW_HOME` for each), with the source and the project served by `git daemon` on localhost: strict audit passes for the author, the lock-only audit passes for the second home before any source exists there, sync mounts the locked commit while the source is one commit ahead, `git status` stays clean, and no temporary checkout is left behind.
+- The same sync with `CSAW_HOME` reached through a symlink.
+- Sync of a lock that includes merged hooks, hook scripts, and an MCP file; unmount leaves the project as cloned.
+- `claude plugin validate` on an exported plugin and marketplace: passes with no warnings once `--author`, `--owner`, and `--description` are given.
+- In a live Claude Code session, a directory holding what csaw mounts for Claude Code loaded the generated `CLAUDE.md`, loaded `AGENTS.md` once through its import, and loaded a path-scoped rule copy when a matching file was read. Claude Code's docs say the same: `AGENTS.md` is read on its own only when there is no `CLAUDE.md`, and an `@AGENTS.md` import is the recommended bridge.
+- Claude Code started in a project csaw had mounted into, with a fresh configuration directory and no model reachable (the API address pointed at a closed local port, so nothing was sent or billed). Its startup report listed the mounted skill, the mounted agent, and the server from the mounted `.mcp.json`, and the `SessionStart` hook csaw merged into `.claude/settings.local.json` ran its script through the rewritten path. After `csaw unmount`, the same start listed none of them and no hook ran.
+- On Linux arm64 (a Debian 12 container with no git and no network), the test binaries cross-compiled from this tree: every test that does not need git passes, including all of `internal/audit`, `internal/mount`, `internal/reproduce`, `internal/hooks`, and `internal/export`. The tests that need git were skipped there, so this is a partial run.
+- The Linux binary in that container, against a project synced earlier: `csaw audit --lock` runs with no git, no sources, and no network. That project's policy sets `require_lock`, and nothing in the container can say whether the lock is committed, so the audit warns `lock.tracking_unknown` (exit 0) and `--strict` fails on it (exit 1). Before this check the audit skipped the question without saying so. In the git checkout on the host the same strict audit passes with nothing to report.
+- `goreleaser check` accepts `.goreleaser.yml`, and `go build` succeeds for linux, darwin, and windows on amd64 and arm64.
+
+Not run:
+
+- The test suite on Windows, and the tests that need git on Linux. CI runs both on a pull request.
+- Any pass in Codex. No Codex CLI is installed on the machine this was built on.
+- A Claude Code session that talks to a model with the mounted context: whether a skill triggers, an agent is picked, or an MCP tool is called. Loading was observed; use was not.
+- A git host that needs credentials (SSH keys, HTTPS tokens), and a second physical machine.
+- A release. The latest tag is v0.10.0.
 
 Dogfood log (fill in during Phase 1):
 

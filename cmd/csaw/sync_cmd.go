@@ -1,184 +1,413 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/NicholasCullenCooper/csaw/internal/audit"
 	"github.com/NicholasCullenCooper/csaw/internal/drift"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
+	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
+	"github.com/NicholasCullenCooper/csaw/internal/pinning"
+	"github.com/NicholasCullenCooper/csaw/internal/profiles"
+	"github.com/NicholasCullenCooper/csaw/internal/reproduce"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
-	"github.com/NicholasCullenCooper/csaw/internal/tui"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
-func newPullCommand() *cobra.Command {
-	var stash bool
+type syncOptions struct {
+	yes   bool
+	force bool
+}
+
+func newSyncCommand() *cobra.Command {
+	options := syncOptions{}
 
 	cmd := &cobra.Command{
-		Use:   "pull [source]",
-		Short: "Clone or update configured remote sources",
-		Args:  cobra.MaximumNArgs(1),
+		Use:   "sync",
+		Short: "Mount exactly what the project's lock describes",
+		Long: `Mount the context this project committed to: the files listed in
+.csaw/lock.yml, from the source commits it records, for the tools it names.
+
+Run it after cloning a project, after pulling a change to the lock, and in
+CI. It never rewrites the lock. To move the project to newer source content
+and record that, use csaw update or csaw use.
+
+  - Sources the lock names that this machine does not have are registered
+    and cloned, after asking. --yes answers for you; use it in CI.
+  - Source checkouts shared with other projects are not moved backwards. A
+    checkout that is ahead of the lock is left alone and the locked commit
+    is read beside it.
+  - A lock the project's own .csaw/policy.yml forbids is refused.
+
+In a git worktree with no lock of its own, sync mounts what the main
+checkout has mounted, so every worktree of a repository gets the same
+context.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			manager, err := newSourcesManager()
-			if err != nil {
-				return err
-			}
-
-			if len(args) == 1 {
-				err := manager.Pull(context.Background(), args[0], stash)
-				if err == nil {
-					output.Successf("pulled %s", args[0])
-					printStaleAfterPull()
-					return nil
-				}
-				return handlePullError(cmd, err)
-			}
-
-			results, err := manager.PullAll(context.Background(), stash)
-			if err != nil {
-				return err
-			}
-
-			var hasErrors bool
-			for _, r := range results {
-				if r.Err == nil {
-					output.Successf("pulled %s", r.Source)
-					continue
-				}
-				hasErrors = true
-				var dirtyErr *sources.DirtySourceError
-				var divErr *sources.DivergedSourceError
-				if errors.As(r.Err, &dirtyErr) {
-					output.Warnf("%s has uncommitted changes (use --stash)", r.Source)
-				} else if errors.As(r.Err, &divErr) {
-					output.Warnf("%s has diverged (%d local, %d remote commits)", divErr.Source, divErr.Ahead, divErr.Behind)
-				} else {
-					output.Errorf("%s: %v", r.Source, r.Err)
-				}
-			}
-
-			if hasErrors {
-				return fmt.Errorf("some sources failed to pull")
-			}
-			printStaleAfterPull()
-			return nil
+			return runSync(cmd, options)
 		},
 	}
 
-	cmd.Flags().BoolVar(&stash, "stash", false, "stash uncommitted changes before pulling")
+	cmd.Flags().BoolVar(&options.yes, "yes", false, "register and clone sources the lock names without asking")
+	cmd.Flags().BoolVar(&options.force, "force", false, "replace files that are in the way; the originals are kept and come back on unmount")
 	return cmd
 }
 
-func newPushCommand() *cobra.Command {
-	var message string
-
-	cmd := &cobra.Command{
-		Use:   "push [source]",
-		Short: "Commit and push changes in a source registry",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			manager, err := newSourcesManager()
-			if err != nil {
-				return err
-			}
-
-			var name string
-			if len(args) == 1 {
-				name = args[0]
-			} else {
-				cfg, err := manager.Load()
-				if err != nil {
-					return err
-				}
-				var dirty []string
-				for _, source := range cfg.Sources {
-					root := source.CheckoutPath(manager.Paths)
-					if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
-						continue
-					}
-					status, err := manager.Git.Run(context.Background(), root, "status", "--porcelain")
-					if err != nil {
-						continue
-					}
-					if strings.TrimSpace(status) != "" {
-						dirty = append(dirty, source.Name)
-					}
-				}
-				switch len(dirty) {
-				case 0:
-					output.Infof("nothing to push")
-					return nil
-				case 1:
-					name = dirty[0]
-				default:
-					return fmt.Errorf("multiple sources have changes: %s\nSpecify one: csaw push <source>", strings.Join(dirty, ", "))
-				}
-			}
-
-			err = manager.Push(context.Background(), name, message)
-			if errors.Is(err, sources.ErrNothingToPush) {
-				output.Infof("nothing to push in %s", name)
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-
-			output.Successf("pushed %s", name)
-			return nil
-		},
-	}
-	cmd.Flags().StringVarP(&message, "message", "m", "", "commit message")
-	return cmd
-}
-
-func handlePullError(cmd *cobra.Command, err error) error {
-	var dirtyErr *sources.DirtySourceError
-	var divErr *sources.DivergedSourceError
-
-	switch {
-	case errors.As(err, &dirtyErr):
-		output.Warnf("%s has uncommitted changes", dirtyErr.Source)
-		fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Commit:", "cd "+dirtyErr.Path+" && git add -A && git commit -m \"...\""))
-		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Or stash:", "csaw pull "+dirtyErr.Source+" --stash"))
-		return fmt.Errorf("pull aborted for %s", dirtyErr.Source)
-
-	case errors.As(err, &divErr):
-		output.Warnf("%s has diverged (%d local, %d remote commits)", divErr.Source, divErr.Ahead, divErr.Behind)
-		fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Resolve:", "cd "+divErr.Path+" && git pull --rebase"))
-		return fmt.Errorf("pull aborted for %s", divErr.Source)
-
-	default:
-		return err
-	}
-}
-
-// printStaleAfterPull tells the user when a pull left mounted copies behind
-// their sources, so the next step is obvious.
-func printStaleAfterPull() {
+func runSync(cmd *cobra.Command, options syncOptions) error {
 	projectRoot, err := runtime.FindRepoRoot(".")
 	if err != nil {
-		return
+		return err
 	}
+	manager, err := newSourcesManager()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	out := cmd.OutOrStdout()
+
+	locked, found, err := lock.Read(projectRoot)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if mainRoot, ok := workspace.MainWorktree(projectRoot); ok {
+			return syncFromMainCheckout(cmd, manager, projectRoot, mainRoot, options)
+		}
+		return fmt.Errorf("this project has no %s to sync to. Mount a profile with csaw use <profile>; to share the result, commit the lock with git add -f %s", lock.RelPath, lock.RelPath)
+	}
+
+	if err := reproduce.Validate(locked); err != nil {
+		return err
+	}
+	if err := refuseForbiddenLock(projectRoot); err != nil {
+		return err
+	}
+
 	state, err := workspace.ReadMountState(projectRoot)
-	if err != nil || len(state.Entries) == 0 {
-		return
+	if err != nil {
+		return err
 	}
-	stale := 0
-	for _, status := range drift.InspectMountState(projectRoot, state, linkmode.Detect()) {
-		if status.Issue == drift.IssueStale || status.Issue == drift.IssueStaleAndModified {
-			stale++
+	if mountMatchesLock(manager, projectRoot, locked, state) {
+		if err := lock.SetVisibility(ctx, manager.Git, projectRoot); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s already in sync with %s (%d %s)\n", output.SymbolOK, lock.RelPath, len(locked.Entries), pluralize("file", len(locked.Entries)))
+		return nil
+	}
+
+	mode, err := reproduce.Mode(locked)
+	if err != nil {
+		return err
+	}
+	resolved, err := reproduce.Resolver{
+		Manager:     manager,
+		ProjectRoot: projectRoot,
+		Symlink:     mode == mount.ModeSymlink,
+		Confirm:     confirmLockedSources(cmd, options.yes),
+	}.Resolve(ctx, locked)
+	if err != nil {
+		return err
+	}
+	defer resolved.Close()
+	for _, name := range resolved.Registered {
+		fmt.Fprintf(out, "%s registered and cloned source %s\n", output.SymbolOK, name)
+	}
+
+	protected := map[string]bool{}
+	if resolver, err := profiles.NewCatalogResolver(manager.Paths, resolved.Roots); err == nil {
+		protected = resolver.ProtectedPaths()
+	}
+	entries, mode, err := reproduce.Plan(locked, resolved.Roots, protected)
+	if err != nil {
+		var mismatch *reproduce.Mismatch
+		if errors.As(err, &mismatch) {
+			return explainMismatch(mismatch, resolved, locked)
+		}
+		return err
+	}
+
+	result, kept, err := replaceMount(cmd, manager, projectRoot, entries, state, options.force, mount.ApplyOptions{
+		Mode:     mode,
+		Tools:    locked.Tools,
+		Profiles: locked.Profiles,
+	})
+	if err != nil {
+		return err
+	}
+
+	// Name the lasting checkouts, not the temporary ones, and record that
+	// these bytes came from the commits the lock names.
+	state, err = workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return err
+	}
+	state = reproduce.Settle(state, locked, resolved.Stable)
+	if err := workspace.WriteMountState(projectRoot, state); err != nil {
+		return err
+	}
+	if err := workspace.WriteRestoreState(manager.Paths, projectRoot, state); err != nil {
+		return err
+	}
+	if err := applyLockedPins(ctx, manager, projectRoot, locked, resolved.Pins); err != nil {
+		return err
+	}
+	if err := lock.SetVisibility(ctx, manager.Git, projectRoot); err != nil {
+		return err
+	}
+
+	for _, path := range kept {
+		output.Warnf("kept your edits at %s", path)
+	}
+	for _, note := range resolved.Notes {
+		fmt.Fprintf(out, "%s %s\n", output.Faint("·"), note)
+	}
+
+	current, err := lock.FromState(state, nil)
+	if err != nil {
+		return err
+	}
+	if diffs := lock.Diff(locked, current); len(diffs) > 0 {
+		return fmt.Errorf("mounted %d %s, but the result differs from the lock:\n  - %s\nFiles you chose to keep are the usual reason; csaw sync --force replaces them",
+			result.Linked+result.AlreadyLinked, pluralize("file", result.Linked+result.AlreadyLinked), strings.Join(diffs, "\n  - "))
+	}
+
+	fmt.Fprintf(out, "%s synced to %s: %d %s from %s, for %s\n",
+		output.SymbolOK, lock.RelPath, len(state.Entries), pluralize("file", len(state.Entries)),
+		strings.Join(state.UsedSources(), ", "), strings.Join(locked.Tools, ", "))
+	return nil
+}
+
+// syncFromMainCheckout mounts, in a linked git worktree that has no lock,
+// the same selection the repository's main checkout has mounted. The
+// sources are on this machine already, so nothing is fetched; the files are
+// read as the sources stand now and this worktree gets its own lock.
+func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRoot string, mainRoot string, options syncOptions) error {
+	mainState, err := workspace.ReadMountState(mainRoot)
+	if err != nil {
+		return err
+	}
+	if len(mainState.Entries) == 0 {
+		return fmt.Errorf("this worktree has no %s, and the main checkout (%s) has nothing mounted to copy. Mount a profile with csaw use <profile>", lock.RelPath, mainRoot)
+	}
+
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return err
+	}
+	_, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, mount.ApplyOptions{
+		Mode:     modeOfState(mainState),
+		Tools:    mainState.Tools,
+		Profiles: mainState.Profiles,
+	})
+	if err != nil {
+		return err
+	}
+
+	state, err = recordProvenance(manager, manager.Paths, projectRoot, mainState.UsedSources())
+	if err != nil {
+		return err
+	}
+	writeLock(manager, manager.Paths, projectRoot, state)
+
+	for _, path := range kept {
+		output.Warnf("kept your edits at %s", path)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s mounted the main checkout's context in this worktree: %d %s from %s\n",
+		output.SymbolOK, len(state.Entries), pluralize("file", len(state.Entries)), strings.Join(state.UsedSources(), ", "))
+	return nil
+}
+
+// replaceMount swaps whatever is mounted for entries. Conflicts are
+// checked before the current mount is removed, so an unattended run that
+// cannot finish leaves the project as it found it.
+func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot string, entries []mount.SourceEntry, current workspace.MountState, force bool, apply mount.ApplyOptions) (mount.Result, []string, error) {
+	if !force && !isInteractive() {
+		conflicts, err := unattendedConflicts(projectRoot, entries, current)
+		if err != nil {
+			return mount.Result{}, nil, err
+		}
+		if len(conflicts) > 0 {
+			return mount.Result{}, nil, fmt.Errorf("these paths hold something csaw did not put there: %s. Nothing was changed. Run csaw sync --force to mount over them; the originals are kept in %s and come back on csaw unmount",
+				strings.Join(conflicts, ", "), runtime.StashDirName)
 		}
 	}
-	if stale > 0 {
-		output.Infof("%d mounted copies are behind their sources; run csaw update to refresh them", stale)
+
+	var kept []string
+	if len(current.Entries) > 0 {
+		removed, err := mount.Unmount(projectRoot, mount.Selection{})
+		if err != nil {
+			return mount.Result{}, nil, err
+		}
+		kept = removed.KeptModified
 	}
+	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force}, apply)
+	return result, kept, err
+}
+
+// mountMatchesLock reports whether the project already holds exactly what
+// the lock describes. A source that has moved on since (stale, or a file
+// gone from it) does not count against the mount: the project's own copies
+// are still the locked ones.
+func mountMatchesLock(manager sources.Manager, projectRoot string, locked lock.File, state workspace.MountState) bool {
+	if len(state.Entries) == 0 {
+		return false
+	}
+	current, err := buildLock(manager, manager.Paths, projectRoot, state)
+	if err != nil || len(lock.Diff(locked, current)) > 0 {
+		return false
+	}
+	for _, status := range drift.InspectMountState(projectRoot, state, linkmode.Detect()) {
+		if !status.Healthy && !status.SourceOnly() {
+			return false
+		}
+	}
+	return true
+}
+
+// refuseForbiddenLock stops a sync that would mount what the project's own
+// policy forbids. Rules about what must be present are left to csaw audit:
+// mounting an incomplete context does no harm, mounting a forbidden one
+// can.
+func refuseForbiddenLock(projectRoot string) error {
+	report, err := audit.RunLock(projectRoot)
+	if err != nil {
+		return err
+	}
+	forbidding := map[string]bool{
+		"source.blocked.active":        true,
+		"source.allowed.unlisted":      true,
+		"source.required.url_mismatch": true,
+		"kind.blocked.active":          true,
+		"path.blocked.active":          true,
+	}
+	var reasons []string
+	for _, finding := range report.Findings {
+		if finding.Severity != audit.SeverityError || !forbidding[finding.ID] {
+			continue
+		}
+		reason := finding.Message
+		if finding.Detail != "" {
+			reason += " (" + finding.Detail + ")"
+		}
+		reasons = append(reasons, reason)
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s asks for context that %s forbids, so nothing was mounted:\n  - %s\nRun csaw audit --lock for the full report",
+		lock.RelPath, audit.PolicyDirName+"/"+audit.PolicyFileName, strings.Join(reasons, "\n  - "))
+}
+
+// confirmLockedSources asks before sources named by a lock are registered
+// on this machine. Unattended runs must pass --yes: cloning and mounting a
+// repository because a file in the project named it is a decision.
+func confirmLockedSources(cmd *cobra.Command, yes bool) func([]lock.SourceLock) (bool, error) {
+	return func(missing []lock.SourceLock) (bool, error) {
+		if yes {
+			return true, nil
+		}
+		if !isInteractive() {
+			return false, nil
+		}
+		out := cmd.OutOrStdout()
+		fmt.Fprintf(out, "This project's lock uses %d %s not registered on this machine:\n", len(missing), pluralize("source", len(missing)))
+		for _, source := range missing {
+			fmt.Fprintf(out, "  %s  %s\n", output.Accent(source.Name), source.URL)
+		}
+		fmt.Fprintln(out, "Mounting a source means trusting it: its instructions steer your agent and its hooks run commands.")
+		fmt.Fprint(out, "Register and clone? [y/N] ")
+		answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		answer = strings.ToLower(strings.TrimSpace(answer))
+		return answer == "y" || answer == "yes", nil
+	}
+}
+
+// explainMismatch says, for each source that could not produce the locked
+// files, whose move it is.
+func explainMismatch(mismatch *reproduce.Mismatch, resolved *reproduce.Resolved, locked lock.File) error {
+	commits := make(map[string]string, len(locked.Sources))
+	for _, source := range locked.Sources {
+		commits[source.Name] = source.RefResolved
+	}
+	var b strings.Builder
+	b.WriteString(mismatch.Error())
+	for _, name := range mismatch.Sources() {
+		b.WriteString("\n")
+		switch {
+		case resolved.Exact[name]:
+			fmt.Fprintf(&b, "Source %s was read at the locked commit, so the lock itself is off: it was written from files that were not committed. Whoever wrote it should commit and push %s, then run csaw update and commit the lock.", name, name)
+		case commits[name] != "":
+			fmt.Fprintf(&b, "Source %s is a directory of your own, which csaw reads as it is. Check out commit %s there, or run csaw use <profile> to mount what you have and move the lock.", name, commits[name])
+		default:
+			fmt.Fprintf(&b, "Source %s is a directory of your own and the lock records no commit for it. Run csaw use <profile> to mount what you have and move the lock.", name)
+		}
+	}
+	b.WriteString("\nNothing was changed.")
+	return errors.New(b.String())
+}
+
+// applyLockedPins makes the project's pins agree with the lock: a source
+// the lock follows on its own ref is pinned to it, and a pin the lock does
+// not have is dropped.
+func applyLockedPins(ctx context.Context, manager sources.Manager, projectRoot string, locked lock.File, pins map[string]string) error {
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, lockedSource := range locked.Sources {
+		source, err := manager.Get(lockedSource.Name)
+		if err != nil || source.Kind != sources.KindRemote {
+			continue
+		}
+		want, pinned := pins[source.Name]
+		have, has := pinning.Get(pinState, source.Name)
+		switch {
+		case pinned && (!has || have != want):
+			pinState = pinning.Set(pinState, source.Name, want)
+			changed = true
+		case !pinned && has:
+			pinState = pinning.Remove(pinState, source.Name)
+			changed = true
+			// Nothing mounted reads from the old pin's checkout any more.
+			_ = manager.WorktreeRemove(ctx, source, projectRoot)
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return pinning.Write(projectRoot, pinState)
+}
+
+// modeOfState returns the mode a mount state was written in. A state that
+// holds both kinds is replayed as copies, which need no privilege.
+func modeOfState(state workspace.MountState) mount.MountMode {
+	links := false
+	for _, entry := range state.Entries {
+		switch {
+		case entry.Generated || entry.IsMerge():
+		case entry.IsCopy():
+			return mount.ModeCopy
+		default:
+			links = true
+		}
+	}
+	if links {
+		return mount.ModeSymlink
+	}
+	return mount.ModeCopy
 }

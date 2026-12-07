@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/profiles"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -206,7 +207,7 @@ Examples:
 			}
 
 			// Clone to the specified directory
-			if _, err := manager.Git.Run(context.Background(), ".", "clone", source.URL, absDir); err != nil {
+			if _, err := manager.Git.Run(context.Background(), ".", git.CloneArgs(source.URL, absDir)...); err != nil {
 				return err
 			}
 

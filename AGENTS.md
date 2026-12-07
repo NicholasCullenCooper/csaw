@@ -2,13 +2,15 @@
 
 ## Purpose
 
-`csaw` is a Go CLI that mounts AI context (instructions, rules, skills, agents, hooks, MCP) from one or more git-backed sources into a project for Claude Code and Codex, as hash-tracked copies hidden from git, with a per-project lockfile and reversible unmount.
+`csaw` is a Go CLI that treats AI context (instructions, rules, skills, agents, hooks, MCP) as a dependency of a project: sourced from git repositories, mounted for Claude Code and Codex as hash-tracked copies hidden from git, recorded in a lockfile a team can reproduce with `csaw sync`, checked against a project policy with `csaw audit`, and reversible with `csaw unmount`.
+
+It serves three uses, and changes should keep all three working: one person carrying context across repositories (`csaw use`), a team sharing one locked context (`csaw sync`), and a project that restricts what context is allowed (`csaw audit`, `csaw audit --lock`).
 
 This file is the agent map, not the whole manual. Read the linked docs before making non-trivial changes.
 
 ## Current Milestone
 
-Supported tools are Claude Code and Codex only. The four-phase relaunch (projection rework, copy mode and lockfile, merged hooks, plugin export and vendor checks) is on `main` but unreleased; the latest tag is v0.10.0. Remaining before a release: manual checks in Claude Code and Codex, and a dogfood period. See [`docs/exec-plans/active/relaunch-2026-09.md`](docs/exec-plans/active/relaunch-2026-09.md).
+Supported tools are Claude Code and Codex only. The relaunch (projection rework, copy mode and lockfile, merged hooks, plugin export and vendor checks, then team sync and policy) is unreleased; the latest tag is v0.10.0. Remaining before a release: manual checks in Claude Code and Codex, and a dogfood period. See [`docs/exec-plans/active/relaunch-2026-09.md`](docs/exec-plans/active/relaunch-2026-09.md).
 
 ## Read First
 
@@ -47,6 +49,8 @@ Do not create a repo-root `TODO.md` backlog.
 - `internal/drift/`: mounted file health inspection (stale, edited, missing, drifted)
 - `internal/linkmode/`: cross-platform linking for symlink mode (symlinks with hardlink fallback on Windows)
 - `internal/lock/`: `.csaw/lock.yml` writing, reading, and comparison
+- `internal/reproduce/`: reproducing a lock for `csaw sync`: resolving its sources to the locked commits and planning the mount
+- `internal/audit/`: `.csaw/policy.yml` and audit findings, for the mount or for the lock alone
 - `internal/hooks/`: hook declaration merging into Claude Code settings and Codex `hooks.json`
 - `internal/export/`: plugin and marketplace export (Claude Code, Agent Plugins 1.0)
 - `internal/scan/`: vendored-content checks and external scanner seam
@@ -55,7 +59,7 @@ Do not create a repo-root `TODO.md` backlog.
 - `internal/pinning/`: per-project source pinning to branches/tags
 - `internal/fork/`: file forking between sources
 - `internal/tui/`: bubbletea wizard, profile picker, multi-select, styled panels
-- `internal/inspect/`: summary and markdown preview rendering
+- `internal/inspect/`: the status report behind `status --json` and `check --json`, summaries, and markdown preview rendering
 - `internal/output/`: terminal styling helpers
 - `internal/docs/`: repository validation helpers and tests
 - `docs/`: user guide and reference, plus plans, design records, decisions, and release notes for maintainers
@@ -70,6 +74,8 @@ Do not create a repo-root `TODO.md` backlog.
 - Use issue templates, exec plans, and the tech debt tracker instead of ad hoc notes.
 - If you change workflows, architecture, or validation commands, update the docs in the same change.
 - If you change user-facing commands, config, audit findings, kinds, projections, or workflows, update [`docs/guide.md`](docs/guide.md) and [`docs/reference.md`](docs/reference.md), and the README if the quickstart or everyday commands change.
+- Treat the lock format, the audit finding IDs, and the JSON of `status`, `check`, and `audit` as contracts: add fields, don't rename or repurpose them, and document every change in [`docs/reference.md`](docs/reference.md) or [`docs/reference/audit-json.md`](docs/reference/audit-json.md).
+- `csaw sync` never rewrites the lock and never moves a shared source checkout backwards. `use`, `mount`, and `update` are the only commands that move a project to newer content.
 - Do not commit secrets, credentials, private keys, or local workstation paths.
 - Use generic examples in docs and issues. Prefer placeholders like `git@example.com:org/repo.git` over personal or machine-specific paths.
 
@@ -159,7 +165,7 @@ Do not tag without the user's approval. Do not skip the version bump rationale.
 ## Hard Constraints
 
 - Preserve naming conventions: `~/.csaw`, `csaw.yml`, `.csawignore`, `.csaw-stash`, `# csaw-managed`.
-- Prefer stdlib unless explicitly justified. Current approved deps: cobra, lipgloss, bubbletea, bubbles, glamour, doublestar, yaml.v3.
+- Prefer stdlib unless explicitly justified. Current approved deps: cobra, lipgloss, bubbletea, bubbles, glamour, doublestar, yaml.v3, go-toml/v2 (Codex `config.toml`).
 - All new logic must have tests. All tests must pass before commit.
 - Do not silently invent new configuration formats.
 - Cross-platform: all code must work on Linux, macOS, and Windows. Copy mode must work without any symlink privilege; use `internal/linkmode` for the symlink/hardlink abstraction in symlink mode.

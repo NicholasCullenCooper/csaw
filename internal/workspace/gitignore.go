@@ -3,87 +3,72 @@ package workspace
 import (
 	"bytes"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
-// IsGitIgnored checks whether a path is already ignored by .gitignore
-// (not .git/info/exclude — we want to know if the path is covered by
-// the project's committed ignore rules). Returns false on any error
-// (e.g., not a git repo) so callers default to adding an exclude entry.
+// checkIgnoreLine matches one line of `git check-ignore -v`:
+// "<source>:<linenum>:<pattern>\t<pathname>". The source may itself hold a
+// colon (a Windows drive letter), so the line number anchors the split.
+var checkIgnoreLine = regexp.MustCompile(`^(.+?):(\d+):(.*)\t`)
+
+// IsGitIgnored reports whether something other than csaw already hides
+// relativePath from git: a .gitignore in the project, or the user's global
+// ignore file. An entry in git's info/exclude does not count, because that
+// is where csaw writes its own entries. It returns false on any error (not
+// a git repository, say) so callers default to adding an exclude entry.
 func IsGitIgnored(projectRoot string, relativePath string) bool {
-	cmd := exec.Command("git", "check-ignore", "-q", relativePath)
-	cmd.Dir = projectRoot
-
-	// git check-ignore -q exits 0 if ignored, 1 if not ignored.
-	// We need to distinguish "ignored by .gitignore" from "ignored by
-	// .git/info/exclude" — but git check-ignore doesn't differentiate.
-	// Use --no-index to skip .git/info/exclude... except that flag
-	// doesn't exist. Instead, check with -v and parse the source.
-	cmdVerbose := exec.Command("git", "check-ignore", "-v", relativePath)
-	cmdVerbose.Dir = projectRoot
-
-	var stdout bytes.Buffer
-	cmdVerbose.Stdout = &stdout
-
-	if err := cmdVerbose.Run(); err != nil {
-		// Exit code 1 = not ignored. Any other error = treat as not ignored.
+	source, _, ok := checkIgnore(projectRoot, relativePath)
+	if !ok {
 		return false
 	}
-
-	// Output format: "<source>:<linenum>:<pattern>\t<pathname>"
-	// If source is ".git/info/exclude", it's OUR exclude — don't count it.
-	// If source is ".gitignore" or any other file, it's project-level ignore.
-	output := strings.TrimSpace(stdout.String())
-	if output == "" {
-		return false
-	}
-
-	// Parse source from the verbose output
-	colonIdx := strings.Index(output, ":")
-	if colonIdx < 0 {
-		return false
-	}
-	source := output[:colonIdx]
-
-	// If the ignore comes from .git/info/exclude, that's csaw's own exclude.
-	// We want to know if something ELSE covers this path.
-	if strings.HasSuffix(source, ".git/info/exclude") {
-		return false
-	}
-
-	return true
+	return !isExcludeFile(projectRoot, source)
 }
 
 // GitIgnoreSource returns which file and pattern is causing a path to be
 // ignored, for use in user-facing messages. Returns empty strings if the
 // path is not ignored or on error.
 func GitIgnoreSource(projectRoot string, relativePath string) (file string, pattern string) {
+	source, pattern, ok := checkIgnore(projectRoot, relativePath)
+	if !ok {
+		return "", ""
+	}
+	return source, pattern
+}
+
+// checkIgnore runs `git check-ignore -v` and returns the file and pattern
+// that ignore relativePath. ok is false when the path is not ignored.
+func checkIgnore(projectRoot string, relativePath string) (source string, pattern string, ok bool) {
 	cmd := exec.Command("git", "check-ignore", "-v", relativePath)
 	cmd.Dir = projectRoot
 
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 
+	// Exit code 1 means not ignored; any other failure is treated the same.
 	if err := cmd.Run(); err != nil {
-		return "", ""
+		return "", "", false
 	}
 
-	output := strings.TrimSpace(stdout.String())
-	if output == "" {
-		return "", ""
+	match := checkIgnoreLine.FindStringSubmatch(strings.TrimRight(stdout.String(), "\r\n"))
+	if match == nil {
+		return "", "", false
 	}
+	return match[1], strings.TrimSpace(match[3]), true
+}
 
-	// Format: "<source>:<linenum>:<pattern>\t<pathname>"
-	tabIdx := strings.Index(output, "\t")
-	if tabIdx < 0 {
-		return "", ""
+// isExcludeFile reports whether source, as git printed it, is this
+// checkout's info/exclude file. In a linked worktree or a submodule that
+// file lives outside the project's .git path, so the resolved location is
+// compared as well as the conventional suffix.
+func isExcludeFile(projectRoot string, source string) bool {
+	if strings.HasSuffix(filepath.ToSlash(source), ".git/info/exclude") {
+		return true
 	}
-	prefix := output[:tabIdx]
-
-	parts := strings.SplitN(prefix, ":", 3)
-	if len(parts) < 3 {
-		return "", ""
+	candidate := source
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(projectRoot, candidate)
 	}
-
-	return parts[0], strings.TrimSpace(parts[2])
+	return samePath(candidate, ExcludePath(projectRoot))
 }

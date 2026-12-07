@@ -46,7 +46,7 @@ func newMCPSyncCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync <target>",
 		Short: "Merge MCP entries from a source into a target tool's config file",
-		Long: `Merge MCP server entries from a csaw source registry into a target tool's
+		Long: `Merge MCP server entries from a csaw source into a target tool's
 shared config file. Bounded section approach: csaw's entries live in a clearly
 marked block; user content elsewhere in the file is untouched.
 

@@ -2,10 +2,16 @@
 
 Debt that should not block the current change. Backlog-sized work belongs in GitHub Issues.
 
-- Each mount and unmount cycle leaves blank lines behind in `.git/info/exclude`: `RemoveExclusion` drops the managed entry but not the blank separator `AddExclusion` wrote before it.
-- Tool detection runs before `csaw use` unmounts the previous mount, so a `.claude/` folder csaw itself created keeps Claude Code detected after you remove `claude` from your tools.
-- A partial `csaw unmount` leaves the lock describing files that are no longer mounted until the next mount or update rewrites it.
 - `csaw config set tools ""` is rejected, so the tool list can't be cleared from the CLI.
 - `inspect` shows which source won for each file, but not which candidates lost or why.
 - Collisions between equal-priority sources fail fast; there's no interactive way to resolve them.
 - Test coverage is low in `internal/runtime` and `internal/workspace`.
+- Release artifacts are not signed and carry no SBOM or provenance attestation; `csaw` asks users to trust its own binary more than it lets them verify it.
+- Everything csaw clones (sources and the vendor cache) has line-ending conversion turned off, so files hash the same on every platform. Two cases are not covered: a source that is the user's own directory, and a checkout or cache cloned by v0.10.0 or earlier. On Windows with `core.autocrlf` set, each can produce hashes that don't match elsewhere.
+- `csaw sync --yes` clones whatever URLs the lock names. A project policy with `allowed_sources` limits that; a machine has no allowlist of its own.
+- `csaw mcp sync codex` is outside the lock: MCP servers merged into `.codex/config.toml` are not recorded, reproduced by `csaw sync`, or seen by `csaw audit`.
+- `csaw source add <name> <path-to-a-bare-repo>` registers a local directory, and mounting then fails with an unknown profile; it should say the path is a bare repository and suggest a `file://` URL.
+- `csaw update` refreshes files already mounted but doesn't notice files added to or removed from the profile; that takes `csaw use <profile>`.
+- Temporary sync checkouts under `~/.csaw/state/sync/` are removed when sync ends, but a killed process leaves one behind along with its `git worktree` record; nothing prunes them.
+- If a user sets Claude Code's project instructions to load `CLAUDE.md` and `AGENTS.md` together, the generated bridge's `@AGENTS.md` import may load the same text twice. Not checked.
+- A change to generated content (the `CLAUDE.md` bridge text, hook command rewriting) changes lock hashes, so an older lock stops reproducing. Nothing versions generated content yet.

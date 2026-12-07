@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,7 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/drift"
-	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
+	"github.com/NicholasCullenCooper/csaw/internal/inspect"
+	"github.com/NicholasCullenCooper/csaw/internal/lock"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -19,9 +21,20 @@ import (
 )
 
 func newCheckCommand() *cobra.Command {
-	return &cobra.Command{
+	var jsonOut bool
+
+	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "Check mounted files for drift, local edits, and missing targets",
+		Short: "List mounted files that are missing, edited, or behind their source",
+		Long: `List every mounted file that is not exactly what csaw put there from a
+source that has not changed since, and exit non-zero if any needs attention.
+
+A file that is only behind its source (stale) needs attention unless the
+project has a committed lock that the mount matches: the lock then says which
+version is wanted, and a newer one is an update on offer.
+
+--json prints every mounted file and what it needs. Exit status is the same.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths, err := runtime.ResolvePaths()
 			if err != nil {
@@ -33,59 +46,74 @@ func newCheckCommand() *cobra.Command {
 				return err
 			}
 
-			state, err := workspace.ReadMountState(projectRoot)
+			manager, err := newSourcesManager()
 			if err != nil {
 				return err
 			}
+			report, err := inspect.BuildReport(context.Background(), projectRoot, paths, manager)
+			if err != nil {
+				return err
+			}
+			attention := report.NeedsAttention()
 
-			var statuses []drift.Status
-			if len(state.Entries) > 0 {
-				statuses = drift.InspectMountState(projectRoot, state, linkmode.Detect())
-			} else {
-				links, err := workspace.FindMountedLinks(projectRoot, paths.Root)
+			if jsonOut {
+				content, err := report.JSON()
 				if err != nil {
 					return err
 				}
-				statuses = drift.InspectLinks(links)
+				if _, err := cmd.OutOrStdout().Write(content); err != nil {
+					return err
+				}
+				if attention > 0 {
+					return fmt.Errorf("%d mounted file(s) need attention", attention)
+				}
+				return nil
 			}
-			if len(statuses) == 0 {
+
+			if report.Summary.Mounted == 0 {
+				if report.Lock.State == inspect.LockUnmounted {
+					output.Muted("nothing is mounted; csaw sync mounts what " + report.Lock.Path + " describes")
+					return nil
+				}
 				output.Muted("no mounted csaw files found")
 				return nil
 			}
 
-			healthy := 0
-			unhealthy := 0
-			for _, status := range statuses {
-				if status.Healthy {
-					healthy++
-					continue
+			out := cmd.OutOrStdout()
+			settled := report.Settled()
+			for _, file := range report.Files {
+				switch {
+				case file.Needs == inspect.FileOK:
+				case file.Needs == inspect.FileBehind && settled:
+					fmt.Fprintf(out, "  %s %s %s\n", output.Faint("·"), file.Path, output.Faint("newer in source"))
+				default:
+					fmt.Fprintf(out, "  %s %s %s\n", output.SymbolWarn, file.Path, output.Warn(file.Detail))
 				}
-				unhealthy++
-				fmt.Fprintf(cmd.OutOrStdout(), "  %s %s %s\n",
-					output.SymbolWarn,
-					status.RelativePath,
-					output.Warn(status.Issue),
-				)
 			}
 
-			if unhealthy > 0 {
-				fmt.Fprintln(cmd.OutOrStdout())
-				output.Warnf("%d unhealthy, %d healthy", unhealthy, healthy)
-				printDriftHints(cmd, statuses)
-				return fmt.Errorf("%d mounted file(s) need attention", unhealthy)
+			if attention > 0 {
+				fmt.Fprintln(out)
+				output.Warnf("%d unhealthy, %d healthy", attention, report.Summary.Mounted-attention)
+				printDriftHints(cmd, report)
+				return fmt.Errorf("%d mounted file(s) need attention", attention)
 			}
 
-			output.Successf("%d files healthy", healthy)
-
+			output.Successf("%d files healthy", report.Summary.Mounted)
+			if settled && report.Summary.Behind > 0 {
+				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and have a newer version in their source; csaw update moves the project and the lock forward", report.Summary.Behind)))
+			}
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "print every mounted file and what it needs as JSON")
+	return cmd
 }
 
 func newUpdateCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "update",
-		Short: "Repair or refresh mounted state",
+		Short: "Refresh mounted files from their sources and move the lock forward",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectRoot, err := runtime.FindRepoRoot(".")
 			if err != nil {
@@ -97,11 +125,13 @@ func newUpdateCommand() *cobra.Command {
 				return err
 			}
 			if result.Linked > 0 {
+				// The refreshed files now come from where their sources
+				// stand today, so that is what the lock should say.
 				if manager, err := newSourcesManager(); err == nil {
-					if paths, err := runtime.ResolvePaths(); err == nil {
-						if state, err := workspace.ReadMountState(projectRoot); err == nil {
-							writeLock(manager, paths, projectRoot, state)
-						}
+					if state, err := recordProvenance(manager, manager.Paths, projectRoot, result.Sources); err == nil {
+						writeLock(manager, manager.Paths, projectRoot, state)
+					} else {
+						output.Warnf("could not update %s: %v", lock.RelPath, err)
 					}
 				}
 			}
@@ -128,7 +158,7 @@ func newUpdateCommand() *cobra.Command {
 						fmt.Fprintf(cmd.OutOrStdout(), "  %s %s %s\n", output.SymbolWarn, status.RelativePath, output.Warn(status.Issue))
 					}
 				}
-				printDriftHints(cmd, statuses)
+				printUpdateHints(cmd, statuses)
 			}
 			return nil
 		},
@@ -138,7 +168,7 @@ func newUpdateCommand() *cobra.Command {
 func newDiffCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "diff <path>",
-		Short: "Show the diff between a mounted file and its source target",
+		Short: "Show how a mounted file differs from its source",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
@@ -191,23 +221,35 @@ func newDiffCommand() *cobra.Command {
 	}
 }
 
-// printDriftHints explains what to do about locally modified and stale
-// files: csaw never overwrites an edit, so the user has to choose.
-func printDriftHints(cmd *cobra.Command, statuses []drift.Status) {
-	modified := 0
-	stale := 0
+// printDriftHints explains what to do about the files csaw check listed:
+// csaw never overwrites an edit, so the user has to choose.
+func printDriftHints(cmd *cobra.Command, report inspect.Report) {
+	refreshable := report.Summary.Repairable
+	if !report.Settled() {
+		refreshable += report.Summary.Behind
+	}
+	writeDriftHints(cmd, refreshable, report.Summary.Edited)
+}
+
+// printUpdateHints does the same for what csaw update left untouched.
+func printUpdateHints(cmd *cobra.Command, statuses []drift.Status) {
+	modified, refreshable := 0, 0
 	for _, status := range statuses {
 		if status.LocallyModified() {
 			modified++
 		} else if status.NeedsUpdate() {
-			stale++
+			refreshable++
 		}
 	}
-	if modified == 0 && stale == 0 {
+	writeDriftHints(cmd, refreshable, modified)
+}
+
+func writeDriftHints(cmd *cobra.Command, refreshable int, modified int) {
+	if modified == 0 && refreshable == 0 {
 		return
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
-	if stale > 0 {
+	if refreshable > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Refresh:", "csaw update  (rewrites missing and stale copies from their sources)"))
 	}
 	if modified > 0 {

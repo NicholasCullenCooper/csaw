@@ -71,6 +71,20 @@ func (s Status) NeedsUpdate() bool {
 	return false
 }
 
+// SourceOnly reports whether the issue is about the source rather than the
+// project: the source file changed or went away while the project's copy is
+// still exactly what csaw put there. Such a file needs no repair; a newer
+// version is on offer.
+func (s Status) SourceOnly() bool {
+	switch s.Issue {
+	case IssueStale:
+		return true
+	case IssueMissingSource:
+		return s.Copy && s.ActualHash != "" && s.ActualHash == s.ExpectedHash
+	}
+	return false
+}
+
 // LocallyModified reports whether the project file carries edits csaw must
 // not overwrite.
 func (s Status) LocallyModified() bool {
@@ -206,6 +220,13 @@ func inspectCopy(status Status, fullPath string, entry workspace.MountedStateEnt
 	if err != nil {
 		status.Healthy = false
 		status.Issue = IssueMissingSource
+		// Say what the project holds anyway, so callers can tell a copy
+		// that outlived its source from one that is also gone or edited.
+		if info, statErr := os.Lstat(fullPath); statErr == nil && info.Mode().IsRegular() {
+			if projectHash, hashErr := workspace.FileSHA256(fullPath); hashErr == nil {
+				status.ActualHash = projectHash
+			}
+		}
 		return status
 	}
 	status.SourceHash = sourceHash

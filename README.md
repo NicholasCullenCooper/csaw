@@ -1,24 +1,23 @@
 # csaw
 
-Keep your AI coding context in git repos you own, and mount it into any project for **Claude Code** and **Codex**.
+**AI context as a dependency: sourced from git, mounted per project, locked, and audited.**
 
 [![CI](https://github.com/NicholasCullenCooper/csaw/actions/workflows/ci.yml/badge.svg)](https://github.com/NicholasCullenCooper/csaw/actions)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Version](https://img.shields.io/github/v/release/NicholasCullenCooper/csaw?include_prereleases&label=version)](https://github.com/NicholasCullenCooper/csaw/releases)
 [![PyPI](https://img.shields.io/pypi/v/csaw)](https://pypi.org/project/csaw/)
 
-Instructions, rules, skills, subagents, hooks, and MCP servers live in a **source**: a plain git repo or directory. `csaw use` copies the files you pick into a project, in the places Claude Code and Codex read them, and hides them from the project's git. `csaw unmount` takes them back out and restores anything they displaced.
+The instructions, rules, skills, subagents, hooks, and MCP servers that **Claude Code** and **Codex** read decide what those agents do in your code. csaw treats them the way you treat any other dependency. They live in git repositories you control, called **sources**. `csaw use` copies the ones a project needs into the places each tool reads them, hides them from the project's git, and records exactly what it mounted in a lockfile. `csaw unmount` puts the project back as it was.
 
-## Is it for you?
+## What it's for
 
-csaw helps when AI context has to cross a repo boundary:
+| | You run | You get |
+|---|---|---|
+| **On your own** | `csaw use <profile>` | The same context in every repository you work in, including ones you don't own, with none of it committed there. |
+| **With a team** | `csaw sync` | Commit the lockfile. Every teammate, every git worktree, and CI mount the same files from the same source commits, and a change to the team's context arrives as a reviewable diff. |
+| **Under policy** | `csaw audit` | The project says which repositories and kinds of context it allows. One command proves what is mounted, and CI can check the lockfile with no access to the sources. |
 
-- the same rules and skills should apply in many repos;
-- context comes from several owners (company, team, you, a client) and some of it must not be overridden;
-- personal or client context must never be committed to someone else's repo;
-- you want one copy of your context for both Claude Code and Codex.
-
-If your context belongs to one repo and is safe to commit there, commit it and skip csaw.
+If your context belongs to one repository and is safe to commit there, commit it and skip csaw. csaw is for context that crosses a repository boundary: shared by many projects, owned by someone other than the project, or too private to commit.
 
 ## Install
 
@@ -28,11 +27,13 @@ brew install --cask NicholasCullenCooper/tap/csaw     # macOS, Linux
 go install github.com/NicholasCullenCooper/csaw/cmd/csaw@latest
 ```
 
+These install the latest release, v0.10.0, which predates copy mode, the lockfile, `csaw sync`, and the audit policy described here. Until the next release, build from `main` to get them: `go install github.com/NicholasCullenCooper/csaw/cmd/csaw@main`.
+
 On Windows: `scoop bucket add csaw https://github.com/NicholasCullenCooper/scoop-bucket`, then `scoop install csaw`. If macOS reports that it cannot verify a Homebrew install, run `xattr -d com.apple.quarantine "$(which csaw)"`.
 
 ## Quickstart
 
-**1. Create a source.** `csaw init` scaffolds a git repo with starter files and makes the first commit. When it asks whether to register the source, say yes; otherwise run `csaw source add ai-config ~/ai-config`.
+**1. Create a source.** `csaw init` scaffolds a git repository with starter files and makes the first commit. When it asks whether to register the source, say yes; otherwise run `csaw source add ai-config ~/ai-config`.
 
 ```bash
 csaw init ~/ai-config
@@ -59,10 +60,10 @@ my-app/
 ├── .claude/skills/commit-message/SKILL.md
 ├── .agents/skills/code-review/SKILL.md     ← Codex
 ├── .agents/skills/commit-message/SKILL.md
-└── .csaw/lock.yml                          ← record of what was mounted
+└── .csaw/lock.yml                          ← what was mounted, from which commit, with which hashes
 ```
 
-Open Claude Code or Codex in `my-app` and they pick these up. `git status` lists none of these files. To pin this project's context for your team, commit the [lockfile](docs/guide.md#lockfile).
+Open Claude Code or Codex in `my-app` and they pick these up. `git status` lists none of these files.
 
 **4. Take it back out.**
 
@@ -70,12 +71,54 @@ Open Claude Code or Codex in `my-app` and they pick these up. `git status` lists
 csaw unmount
 ```
 
-Every file csaw placed is removed, including the lockfile unless you committed it. Files you edited after mounting are moved to `.csaw-stash/modified/` instead of being deleted.
+Every file csaw placed is removed, including the lockfile unless you committed it. Files you edited after mounting are moved to `.csaw-stash/modified/` instead of being deleted, and files that were in the way come back.
+
+## Share it with your team
+
+Put the source somewhere your team can fetch it, mount from that remote, and commit the lockfile:
+
+```bash
+csaw source add team git@example.com:acme/ai-team.git
+csaw use team/backend
+git add -f .csaw/lock.yml && git commit -m "Pin AI context"
+```
+
+A teammate, or a CI job, then needs one command after cloning the project:
+
+```bash
+csaw sync
+```
+
+`csaw sync` reads the lock, offers to register and clone any source it names that this machine doesn't have, and mounts the locked files from the locked commits, for the tools the lock names. It verifies every file against the lock's hashes and never rewrites the lock. If the team's source has moved on since, the project still gets what it committed to.
+
+Moving forward is a separate, visible step: `csaw pull && csaw update` refreshes the files and rewrites the lock, and that change goes through review like any other dependency bump. See [Share a project's context with a team](docs/guide.md#share-a-projects-context-with-a-team).
+
+## Put it under policy
+
+```bash
+csaw audit --init      # writes .csaw/policy.yml; edit it and commit it
+```
+
+```yaml
+# .csaw/policy.yml
+allowed_sources:            # the only repositories context may come from
+  - example.com/acme/*
+blocked_kinds: [mcp]        # nobody mounts MCP servers into this repository
+required_kinds: [instructions]
+require_lock: true          # a committed lock that the mount matches
+```
+
+```bash
+csaw audit                  # on a workstation: is what's mounted healthy, locked, and allowed?
+csaw audit --lock --strict  # in CI: is the committed lock allowed? needs no sources and no network
+```
+
+`csaw sync` refuses a lock the project's own policy forbids, so a pull request can't quietly point the team at another repository. Audit is a check, not a sandbox: it tells you what context is in place, and it can't stop an agent from reading a file. See [Audit a project](docs/guide.md#audit-a-project) and [What csaw protects](docs/guide.md#what-csaw-protects).
 
 ## How it works
 
 ```
-source (a git repo you own)                project (any git repo)
+source (a git repo you control)            project (any git repo)
   csaw.yml         ← profiles
   AGENTS.md        ──────────────────────▶  AGENTS.md  +  generated CLAUDE.md
   rules/*.md       ──────────────────────▶  .claude/rules/
@@ -83,35 +126,39 @@ source (a git repo you own)                project (any git repo)
   skills/<name>/   ──────────────────────▶  .claude/skills/<name>/  and  .agents/skills/<name>/
   hooks/hooks.json ── merged into ───────▶  .claude/settings.local.json  and  .codex/hooks.json
   mcp/claude-code.json ──────────────────▶  .mcp.json
+                                            .csaw/lock.yml   ← sources, commits, tools, file hashes
 ```
 
-- **Sources** are git repos or local directories, added once per machine. You can layer several, such as company, team, and personal, with priorities and protected files.
-- **Profiles** in a source's `csaw.yml` name which files to mount. You mount one with `csaw use <source>/<profile>`.
-- **Projection** puts each file where each tool looks for it. Claude Code doesn't read `AGENTS.md`, so csaw generates a `CLAUDE.md` that imports it.
-- **Copies tracked by hash.** Mounted files are plain copies listed in `.git/info/exclude`, so git ignores them. csaw records each file's hash, which tells it when the source changed (`csaw update` refreshes the copy) and when you edited the copy (csaw never overwrites your edit).
+- **Sources** are git repositories or local directories, registered once per machine. Layer several, such as company, team, and personal, with priorities and protected files.
+- **Profiles** in a source's `csaw.yml` name which files to mount. Mount one with `csaw use <source>/<profile>`.
+- **Projection** puts each file where each tool looks for it. Claude Code reads `CLAUDE.md` in preference to `AGENTS.md`, so csaw generates a `CLAUDE.md` that imports it, as Claude Code's own docs recommend, and both tools get the same text.
+- **Copies tracked by hash.** Mounted files are plain copies listed in `.git/info/exclude`, so git ignores them. The hashes tell csaw when a source has a newer version (`csaw update` takes it) and when you edited a copy (csaw never overwrites your edit).
+- **The lock** records each source's URL and commit, the tools written for, and every file's hash. Private until you commit it; once committed, it is what `csaw sync` reproduces and what `csaw audit` checks against.
 
 ## Everyday commands
 
 | Command | What it does |
 |---|---|
 | `csaw use <source>/<profile>` | Mount a profile, replacing whatever was mounted before |
+| `csaw sync` | Mount exactly what the project's lock describes |
 | `csaw unmount` | Remove what csaw mounted and restore displaced files |
-| `csaw status` | Show what's mounted, what has drifted, and uncommitted edits in sources |
-| `csaw check` | List stale, edited, or missing files |
-| `csaw pull`, then `csaw update` | Fetch source changes, then refresh the mounted copies |
+| `csaw status` | What's mounted, from where, and whether it matches the lock (`--json` for scripts) |
+| `csaw check` | List files that are missing, edited, or behind their source |
+| `csaw pull`, then `csaw update` | Fetch source changes, then refresh the mounted copies and the lock |
 | `csaw diff <path>` | Compare a mounted file with its source |
-| `csaw profile list` | List the profiles available across your sources |
-| `csaw audit` | Check the mount against the project's `.csaw/policy.yml` |
+| `csaw audit` | Check the mount, or with `--lock` the lockfile, against `.csaw/policy.yml` |
+
+`csaw --help` lists every command, grouped by what you're doing.
 
 ## Documentation
 
-- [Guide](docs/guide.md): every task, step by step, including layering sources, pinning, audit, hooks, MCP, vendoring, and publishing plugins.
+- [Guide](docs/guide.md): every task, step by step, including teams, CI, git worktrees, layering sources, pinning, audit, hooks, MCP, vendoring, and publishing plugins.
 - [Reference](docs/reference.md): every command and flag, every file csaw reads or writes, and where each kind of file lands.
 - [Audit JSON](docs/reference/audit-json.md): the machine-readable audit contract.
 
 ## Compared with plugin marketplaces and package managers
 
-Claude Code and Codex plugin marketplaces, skills.sh, and APM install *published packages*. csaw composes context that you and your organization own across several git repos, with priority, protected files, per-project pins, a lockfile, and a local audit. It works alongside those channels: `csaw export` publishes a source as a Claude Code or Agent Plugins plugin, and `csaw vendor` brings an external catalog in for review before any of it is mounted.
+Claude Code and Codex plugin marketplaces, skills.sh, and APM install *published packages* for one person on one machine. csaw composes context that you and your organization own across several git repositories, with priority, protected files, per-project pins, a lockfile a team can reproduce, and a policy a project can enforce in review. It works alongside those channels: `csaw export` publishes a source as a Claude Code or Agent Plugins plugin, and `csaw vendor` brings an external catalog in for review before any of it is mounted.
 
 ## Contributing
 

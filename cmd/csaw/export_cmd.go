@@ -46,6 +46,7 @@ type exportOptions struct {
 	name        string
 	version     string
 	description string
+	author      string
 	owner       string
 	force       bool
 }
@@ -92,6 +93,7 @@ func newExportPluginCommand() *cobra.Command {
 	cmd.Flags().StringVar(&options.name, "name", "", "plugin name (default: <source> or <source>-<profile>)")
 	cmd.Flags().StringVar(&options.version, "version", "", "plugin version (default: the source's checked-out commit)")
 	cmd.Flags().StringVar(&options.description, "description", "", "plugin description (default: the profile description)")
+	cmd.Flags().StringVar(&options.author, "author", "", "who publishes the plugin, recorded in a Claude Code plugin.json")
 	cmd.Flags().BoolVar(&options.force, "force", false, "replace the contents of --out if it is not empty")
 	return cmd
 }
@@ -126,7 +128,8 @@ func newExportMarketplaceCommand() *cobra.Command {
 			}
 			var entries []export.MarketplaceEntry
 			for _, profileName := range profileNames {
-				input, err := ctx.input(sourceName, profileName, exportOptions{version: options.version})
+				// The marketplace's owner publishes each plugin in it.
+				input, err := ctx.input(sourceName, profileName, exportOptions{version: options.version, author: options.owner})
 				if err != nil {
 					return err
 				}
@@ -145,7 +148,7 @@ func newExportMarketplaceCommand() *cobra.Command {
 					Description: input.Description,
 				})
 			}
-			if err := export.Marketplace(marketplaceName, options.owner, entries, options.out); err != nil {
+			if err := export.Marketplace(marketplaceName, options.owner, options.description, entries, options.out); err != nil {
 				return err
 			}
 			output.Successf("wrote marketplace %q with %d plugin(s) to %s", marketplaceName, len(entries), options.out)
@@ -156,7 +159,8 @@ func newExportMarketplaceCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&options.out, "out", "", "directory to write the marketplace into (required)")
 	cmd.Flags().StringVar(&options.name, "name", "", "marketplace name (default: the source name)")
-	cmd.Flags().StringVar(&options.owner, "owner", "", "owner name recorded in marketplace.json (default: csaw)")
+	cmd.Flags().StringVar(&options.owner, "owner", "", "who publishes the marketplace, recorded in marketplace.json and as each plugin's author (default: csaw, with no plugin author)")
+	cmd.Flags().StringVar(&options.description, "description", "", "what the marketplace offers, recorded in marketplace.json")
 	cmd.Flags().StringVar(&options.version, "version", "", "version for every exported plugin (default: the source's checked-out commit)")
 	cmd.Flags().BoolVar(&options.force, "force", false, "replace existing plugin directories under --out")
 	return cmd
@@ -252,7 +256,7 @@ func (c *exportContext) input(sourceName string, profileName string, options exp
 			version = "0.0.0+" + info.RefResolved[:12]
 		}
 	}
-	return export.Input{Name: name, Version: version, Description: description, Entries: own}, nil
+	return export.Input{Name: name, Version: version, Description: description, Author: options.author, Entries: own}, nil
 }
 
 func printExportHint(cmd *cobra.Command, format export.Format, out string) {

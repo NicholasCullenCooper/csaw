@@ -3,24 +3,29 @@ package main
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/NicholasCullenCooper/csaw/internal/drift"
-	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
+	"github.com/NicholasCullenCooper/csaw/internal/inspect"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
-	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 func newStatusCommand() *cobra.Command {
-	return &cobra.Command{
+	var jsonOut bool
+
+	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show configured sources and mounted workspace state",
+		Short: "Show what is mounted, where it came from, and whether it matches the lock",
+		Long: `Show this project's context at a glance: the sources on this machine, what
+is mounted and for which tools, how the mount relates to .csaw/lock.yml, and
+whether any mounted file needs a look.
+
+--json prints the same facts for scripts. The field names are stable.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths, err := runtime.ResolvePaths()
 			if err != nil {
@@ -37,70 +42,67 @@ func newStatusCommand() *cobra.Command {
 				return err
 			}
 
-			cfg, err := manager.Load()
+			ctx := context.Background()
+			report, err := inspect.BuildReport(ctx, projectRoot, paths, manager)
 			if err != nil {
 				return err
 			}
-
-			state, err := workspace.ReadMountState(projectRoot)
-			if err != nil {
+			if jsonOut {
+				content, err := report.JSON()
+				if err != nil {
+					return err
+				}
+				_, err = cmd.OutOrStdout().Write(content)
 				return err
 			}
 
 			var names []string
-			for _, source := range cfg.Sources {
-				names = append(names, source.Name)
+			for _, source := range report.Sources {
+				if source.Registered {
+					names = append(names, source.Name)
+				}
 			}
-			sort.Strings(names)
 
-			output.Header("csaw status")
-			fmt.Println()
-			output.Label("project:", projectRoot)
-			output.Label("csaw home:", paths.Root)
+			out := cmd.OutOrStdout()
+			label := func(key string, value string) {
+				fmt.Fprintf(out, "%s %s\n", output.Faint(fmt.Sprintf("%-14s", key)), value)
+			}
 
-			sourcesSummary := fmt.Sprintf("%d", len(cfg.Sources))
+			fmt.Fprintln(out, output.Bold("csaw status"))
+			fmt.Fprintln(out)
+			label("project:", report.ProjectRoot)
+			label("csaw home:", report.CsawHome)
+
+			sourcesSummary := fmt.Sprintf("%d", len(names))
 			if len(names) > 0 {
 				sourcesSummary += " " + output.Faint("("+strings.Join(names, ", ")+")")
 			}
-			output.Label("sources:", sourcesSummary)
+			label("sources:", sourcesSummary)
 
-			manifest, err := workspace.FileStateStore{}.ReadManifest(projectRoot)
-			if err != nil {
-				return err
+			mountedSummary := fmt.Sprintf("%d", report.Summary.Mounted)
+			if report.Summary.Stashed > 0 {
+				mountedSummary += output.Faint(fmt.Sprintf(" · %d stashed", report.Summary.Stashed))
 			}
-
-			mountedSummary := fmt.Sprintf("%d", len(state.Entries))
-			if len(manifest) > 0 {
-				mountedSummary += output.Faint(fmt.Sprintf(" · %d stashed", len(manifest)))
+			label("mounted:", mountedSummary)
+			if report.Summary.Mounted > 0 {
+				if len(report.Profiles) > 0 {
+					label("profile:", strings.Join(report.Profiles, ", "))
+				}
+				if len(report.Tools) > 0 {
+					label("tools:", strings.Join(report.Tools, ", "))
+				}
 			}
-			output.Label("mounted:", mountedSummary)
-
-			if len(state.Entries) > 0 {
-				stale, modified, other := 0, 0, 0
-				for _, status := range drift.InspectMountState(projectRoot, state, linkmode.Detect()) {
-					switch {
-					case status.Healthy:
-					case status.LocallyModified():
-						modified++
-					case status.NeedsUpdate():
-						stale++
-					default:
-						other++
-					}
+			if line := lockStatusLine(report); line != "" {
+				label("lock:", line)
+			}
+			if line := driftStatusLine(report); line != "" {
+				label("drift:", output.Warn(line))
+			}
+			for _, source := range report.Sources {
+				if source.Mounted == 0 || source.MountedCommit == "" || source.Commit == "" || source.MountedCommit == source.Commit {
+					continue
 				}
-				if stale+modified+other > 0 {
-					var parts []string
-					if stale > 0 {
-						parts = append(parts, fmt.Sprintf("%d stale (csaw update)", stale))
-					}
-					if modified > 0 {
-						parts = append(parts, fmt.Sprintf("%d edited locally (csaw check)", modified))
-					}
-					if other > 0 {
-						parts = append(parts, fmt.Sprintf("%d unhealthy (csaw check)", other))
-					}
-					output.Label("drift:", output.Warn(strings.Join(parts, " · ")))
-				}
+				label("", output.Faint(fmt.Sprintf("%s: mounted from %.12s, checkout is at %.12s", source.Name, source.MountedCommit, source.Commit)))
 			}
 
 			// Surface uncommitted edits in source repos so users see the
@@ -111,7 +113,6 @@ func newStatusCommand() *cobra.Command {
 				files []sources.DirtyFile
 			}
 			var dirty []dirtyReport
-			ctx := context.Background()
 			for _, name := range names {
 				files, err := manager.DirtyFiles(ctx, name)
 				if err != nil {
@@ -154,4 +155,49 @@ func newStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the status as JSON")
+	return cmd
+}
+
+// lockStatusLine says in a few words how the mount relates to the lock and
+// what to run when they disagree.
+func lockStatusLine(report inspect.Report) string {
+	shared := "private (not committed)"
+	if report.Lock.Committed {
+		shared = "committed"
+	}
+	switch report.Lock.State {
+	case inspect.LockUnmounted:
+		return output.Warn(shared+" · not mounted") + output.Faint("  (csaw sync)")
+	case inspect.LockMatch:
+		return shared + " · " + output.Success("matches the mount")
+	case inspect.LockDiffers:
+		return output.Warn(fmt.Sprintf("%s · differs from the mount in %d %s", shared, len(report.Lock.Differences), pluralize("way", len(report.Lock.Differences)))) +
+			output.Faint("  (csaw sync restores the lock; csaw update moves it)")
+	default:
+		return ""
+	}
+}
+
+// driftStatusLine counts the mounted files that are not simply fine.
+func driftStatusLine(report inspect.Report) string {
+	var parts []string
+	if count := report.Summary.Behind; count > 0 {
+		if report.Settled() {
+			parts = append(parts, fmt.Sprintf("%d newer in source (csaw update moves the project and the lock)", count))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d stale (csaw update)", count))
+		}
+	}
+	if count := report.Summary.Repairable; count > 0 {
+		parts = append(parts, fmt.Sprintf("%d missing (csaw update)", count))
+	}
+	if count := report.Summary.Edited; count > 0 {
+		parts = append(parts, fmt.Sprintf("%d edited locally (csaw check)", count))
+	}
+	if count := report.Summary.Broken; count > 0 {
+		parts = append(parts, fmt.Sprintf("%d unhealthy (csaw check)", count))
+	}
+	return strings.Join(parts, " · ")
 }

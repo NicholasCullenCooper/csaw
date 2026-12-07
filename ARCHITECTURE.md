@@ -9,15 +9,16 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 | `cmd/csaw` | Cobra commands, one file per command group; flags and output only |
 | `internal/runtime` | `~/.csaw` paths (`CSAW_HOME`), path normalization, repo discovery |
 | `internal/git` | `git` execution behind an interface, for tests |
-| `internal/sources` | `config.yml`, source registration, clone, pull, push, pin worktrees |
+| `internal/sources` | `config.yml`, source registration, clone, pull, push, pin worktrees, reading a source at an exact commit, and comparing repository URLs |
 | `internal/profiles` | `csaw.yml` parsing, profile inheritance across sources, protected paths |
 | `internal/mount` | Source enumeration, selection, tool projection (`ToolSpec`, `PlanTargets`), priority and protection resolution, placing files, unmount, repair |
-| `internal/workspace` | Mount state, stash, `.git/info/exclude`, file copy and hashing |
+| `internal/workspace` | Mount state (entries, tools, profiles, and the commit each source was mounted at), stash, `.git/info/exclude` including linked worktrees, file copy and hashing |
 | `internal/drift` | Classifying each mounted file (stale, edited, missing, ...) |
-| `internal/lock` | `.csaw/lock.yml`: build, read, write, compare |
+| `internal/lock` | `.csaw/lock.yml`: build from mount state, read, write, compare |
+| `internal/reproduce` | `csaw sync`: resolve a lock's sources to the locked commits, plan the mount, and verify it against the lock |
 | `internal/hooks` | Merging `hooks/hooks.json` into Claude Code and Codex hook files by owned matcher groups |
 | `internal/mcpmerge` | Marked-section merge of MCP servers into Codex's `config.toml` |
-| `internal/audit` | `.csaw/policy.yml` and audit findings |
+| `internal/audit` | `.csaw/policy.yml` and audit findings, for the mounted context (`Run`) or for the lock alone (`RunLock`) |
 | `internal/skills` | Agent Skills name validation |
 | `internal/vendor` | Vendoring external repos, lockfile, promote |
 | `internal/scan` | Content checks on vendored files; external scanner hook |
@@ -26,7 +27,8 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 | `internal/fork` | Copying a file between sources |
 | `internal/registry` | `csaw init`, presets, `--adopt` |
 | `internal/linkmode` | Symlink and hardlink handling for symlink mode |
-| `internal/inspect`, `internal/output`, `internal/tui` | Rendering and interactive prompts |
+| `internal/inspect` | The report behind `csaw status` and `csaw check` (`BuildReport`), and rendering |
+| `internal/output`, `internal/tui` | Terminal styling and interactive prompts |
 | `internal/docs` | Repository checks run in CI (links in AGENTS.md, exec plan headings, no leaked paths or secrets) |
 | `cmd/tools-gen` | Generates `docs/reference/tool-projection.md` from `tool-projection.json` and the Go registry |
 
@@ -37,9 +39,26 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 3. **Select files.** `mount.EnumerateSourceEntries` lists each source (never `vendor/`), then `.csawignore`, the `experimental/` convention, include and exclude patterns, and `--kind` narrow it.
 4. **Project.** `mount.ExpandToolTargets` maps each file to the paths the configured tools read. `PlanTargets` picks the smallest set of directories that serves every tool. It also adds the generated `CLAUDE.md`, plans hook merges, drops skills with invalid names, and skips kinds no tool in use reads.
 5. **Place.** `mount.ApplyWithOptions` resolves conflicts between sources (protected first, then priority), stashes or skips existing files, writes copies, generated files, links, or hook merges, adds `.git/info/exclude` entries, and records everything in `.csaw-stash/mount-state.json`.
-6. **Record.** The command writes `.csaw/lock.yml` from the mount state. Until the project commits the lock, it is hidden from git and a full unmount deletes it.
+6. **Record.** The command stores, in the mount state, the URL, ref, and commit of every source it mounted from, then writes `.csaw/lock.yml` from the mount state. Until the project commits the lock, it is hidden from git and a full unmount deletes it.
 
 `check`, `update`, `unmount`, `status`, and `audit` all start from the mount state and `drift.InspectMountState`.
+
+## How `csaw sync` works
+
+`use` goes from a selection to a lock. `sync` goes the other way, from a lock to a mount, and changes nothing unless the result is exactly the lock.
+
+1. **Read and vet the lock.** `reproduce.Validate` rejects a lock that can't be reproduced (no tools, mixed modes, entries without a source path). `audit.RunLock` applies the project policy to the lock, and a lock the policy forbids is refused before any source is fetched.
+2. **Resolve sources.** `reproduce.Resolver` registers and clones sources the lock names, after consent, and finds a directory holding each source at its locked commit: the checkout itself, the checkout fast-forwarded, a project pin worktree, or a temporary detached worktree when the shared checkout is ahead or dirty.
+3. **Plan and verify.** `reproduce.Plan` enumerates those directories, keeps the files the lock names, projects them for the lock's tools, and compares the planned state with the lock entry by entry. A difference is a `Mismatch` error, raised before the project is touched.
+4. **Place.** The same `mount.ApplyWithOptions` as `use`. `reproduce.Settle` then rewrites recorded source paths from temporary checkouts to the lasting one and records the lock's commits as provenance.
+
+## What decides "current"
+
+Three things can disagree: the lock, the mount, and the source checkout.
+
+- **Lock against mount** is compared from mount state alone (`lock.FromState` and `lock.Diff`), using the commits recorded at mount time. Pulling a source changes neither, so it is not a mismatch.
+- **Mount against source** is drift (`drift.InspectMountState`). A file whose copy is intact while its source has moved on is `SourceOnly`.
+- **Which one is wanted** is settled by a lock that git tracks and the mount matches. Then source-only drift is an update on offer. Without one it is a warning (`mount.stale`), because nothing says which version the project wants.
 
 ## Invariants
 
@@ -48,6 +67,11 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 - Nothing under a source's `vendor/` directory is ever mounted.
 - Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact.
 - Copy mode needs no symlink privilege on any platform.
+- Only `use`, `mount`, `update`, and a partial `unmount` rewrite the lock. `sync` never does.
+- `sync` never moves a shared source checkout backwards and never discards local changes in one.
+- A lock never records a path on the machine that wrote it, except a source URL the user gave as a path.
+- Source URLs are compared by repository (`sources.SameRepo`), never as strings.
+- What csaw generates is part of the lock. The text of the `CLAUDE.md` bridge and the way hook commands are rewritten are hashed into lock entries, so changing either makes locks written by an earlier csaw fail to reproduce. Treat such a change like a lock format change.
 
 ## Seams kept for testing
 

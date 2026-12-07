@@ -46,7 +46,7 @@ homebrew_casks:
     binaries:
       - csaw
     homepage: https://github.com/NicholasCullenCooper/csaw
-    description: "Mount, not install. AI workspace configuration from git-backed registries."
+    description: "AI context as a dependency: sourced from git, mounted per project, locked, and audited."
     repository:
       owner: NicholasCullenCooper
       name: homebrew-tap
@@ -61,7 +61,7 @@ homebrew_casks:
 scoops:
   - name: csaw
     homepage: https://github.com/NicholasCullenCooper/csaw
-    description: "Mount, not install. AI workspace configuration from git-backed registries."
+    description: "AI context as a dependency: sourced from git, mounted per project, locked, and audited."
     license: MIT
     repository:
       owner: NicholasCullenCooper

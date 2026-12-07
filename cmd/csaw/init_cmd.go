@@ -22,7 +22,7 @@ func newInitCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init [dir]",
-		Short: "Scaffold a new csaw registry",
+		Short: "Create a source: a git repository that holds your AI context",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if listPresets {
@@ -66,7 +66,7 @@ func newInitCommand() *cobra.Command {
 				}
 			}
 
-			output.Successf("initialized registry %q at %s", initResult.Name, initResult.Path)
+			output.Successf("created source %q at %s", initResult.Name, initResult.Path)
 			if initResult.Committed {
 				output.Successf("committed the scaffold")
 			} else if initResult.CommitErr != nil {
@@ -125,7 +125,7 @@ func newInitCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&name, "name", "", "registry name (defaults to directory name)")
+	cmd.Flags().StringVar(&name, "name", "", "source name (defaults to the directory name)")
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "adopt existing AI config files from the current project")
 	cmd.Flags().StringVar(&preset, "preset", "", "scaffold from a curated preset (run --list-presets to see options)")
 	cmd.Flags().BoolVar(&listPresets, "list-presets", false, "list available presets and exit")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -32,7 +33,7 @@ func newUnmountCommand() *cobra.Command {
 			}
 			if result.Removed == 0 && result.Restored == 0 {
 				output.Infof("no mounted files matched the requested selection")
-				removeUncommittedLock(projectRoot)
+				syncLockAfterUnmount(projectRoot, false)
 				return nil
 			}
 
@@ -40,25 +41,40 @@ func newUnmountCommand() *cobra.Command {
 			for _, kept := range result.KeptModified {
 				output.Warnf("kept your edits at %s", kept)
 			}
-			removeUncommittedLock(projectRoot)
+			syncLockAfterUnmount(projectRoot, true)
 			fmt.Printf("\n  %s\n", tui.HintLine("Remount:", "csaw mount --restore"))
 			return nil
 		},
 	}
 }
 
-// removeUncommittedLock deletes .csaw/lock.yml once nothing is mounted,
-// unless the project has committed it. A failure is reported, not returned:
-// the unmount itself already succeeded.
-func removeUncommittedLock(projectRoot string) {
+// syncLockAfterUnmount keeps .csaw/lock.yml describing what is still
+// mounted. Once nothing is mounted, the lock is deleted unless the project
+// has committed it. After a partial unmount that changed something, an
+// existing lock is rewritten for the files that remain. Failures are
+// reported, not returned: the unmount itself already succeeded.
+func syncLockAfterUnmount(projectRoot string, changed bool) {
 	state, err := workspace.ReadMountState(projectRoot)
-	if err == nil && len(state.Entries) > 0 {
+	if err != nil {
+		output.Warnf("could not update %s: %v", lock.RelPath, err)
 		return
 	}
-	if err == nil {
-		_, err = lock.RemoveUntracked(context.Background(), git.ExecGit{}, projectRoot)
+	if len(state.Entries) == 0 {
+		if _, err := lock.RemoveUntracked(context.Background(), git.ExecGit{}, projectRoot); err != nil {
+			output.Warnf("could not remove %s: %v", lock.RelPath, err)
+		}
+		return
 	}
+	if !changed {
+		return
+	}
+	if _, err := os.Stat(lock.Path(projectRoot)); err != nil {
+		return // no lock to keep current
+	}
+	manager, err := newSourcesManager()
 	if err != nil {
-		output.Warnf("could not remove %s: %v", lock.RelPath, err)
+		output.Warnf("could not update %s: %v", lock.RelPath, err)
+		return
 	}
+	writeLock(manager, manager.Paths, projectRoot, state)
 }

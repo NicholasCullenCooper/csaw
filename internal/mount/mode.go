@@ -35,7 +35,14 @@ func ParseMountMode(value string) (MountMode, error) {
 	}
 }
 
-// ApplyOptions controls how Apply places files.
+// ApplyOptions controls how Apply places files and what it records about
+// the mount.
 type ApplyOptions struct {
 	Mode MountMode
+	// Tools are the names of the tools the entries were projected for.
+	// They are added to the tools already recorded for the mount.
+	Tools []string
+	// Profiles are the profiles the entries were selected from, added to
+	// those already recorded.
+	Profiles []string
 }

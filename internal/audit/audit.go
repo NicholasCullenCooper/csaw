@@ -20,7 +20,6 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
-	"github.com/NicholasCullenCooper/csaw/internal/pinning"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/skills"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
@@ -55,6 +54,15 @@ blocked_sources: []
 #  - other-client-*
 #  - personal-experimental
 
+# The only repositories context may come from. When this list is not empty,
+# every active source must match an entry. Entries are repository URLs in any
+# form, or "host/path" globs. A source with no remote URL (a plain local
+# directory) is matched as local:<source name>.
+allowed_sources: []
+#  - git@example.com:org/client-acme-ai.git
+#  - example.com/org/*
+#  - local:personal
+
 # Artifact kinds that must not be mounted. Valid values:
 # instructions, rules, agents, skills, hooks, mcp, ignore.
 blocked_kinds: []
@@ -72,8 +80,10 @@ required_kinds: []
 #  - instructions
 #  - rules
 
-# Require a committed .csaw/lock.yml that matches the mounted context.
-# csaw writes the lock on every mount and update; audit reports lock.mismatch
+# Require a .csaw/lock.yml that git tracks and that the mounted context
+# matches. csaw writes the lock on every mount and update; commit it with
+# "git add -f .csaw/lock.yml". Audit then reports lock.untracked when it is
+# not committed, lock.unmounted when nothing is mounted, and lock.mismatch
 # when the mounted files or source commits differ from it.
 require_lock: false
 `
@@ -95,13 +105,29 @@ type SourceRequirement struct {
 type Policy struct {
 	RequiredSources []SourceRequirement `json:"required_sources,omitempty"`
 	BlockedSources  []string            `json:"blocked_sources,omitempty"`
-	BlockedKinds    []mount.Kind        `json:"blocked_kinds,omitempty"`
-	BlockedPaths    []string            `json:"blocked_paths,omitempty"`
-	RequiredKinds   []mount.Kind        `json:"required_kinds,omitempty"`
-	// RequireLock makes a missing .csaw/lock.yml an error instead of a
-	// warning when something is mounted.
+	// AllowedSources, when not empty, lists the only repositories context
+	// may come from: URLs in any form or "host/path" globs, and
+	// "local:<name>" for a source with no remote URL.
+	AllowedSources []string     `json:"allowed_sources,omitempty"`
+	BlockedKinds   []mount.Kind `json:"blocked_kinds,omitempty"`
+	BlockedPaths   []string     `json:"blocked_paths,omitempty"`
+	RequiredKinds  []mount.Kind `json:"required_kinds,omitempty"`
+	// RequireLock requires a .csaw/lock.yml that git tracks and that the
+	// mounted context matches.
 	RequireLock bool `json:"require_lock,omitempty"`
+	// UnknownKeys are top-level keys this csaw does not understand. They
+	// are reported rather than rejected so a policy written for a newer
+	// csaw still loads, and a misspelled key does not pass silently.
+	UnknownKeys []string `json:"-"`
 }
+
+// What a report describes.
+const (
+	// SubjectMount is the context mounted in the project on this machine.
+	SubjectMount = "mount"
+	// SubjectLock is .csaw/lock.yml alone, with nothing mounted.
+	SubjectLock = "lock"
+)
 
 type Finding struct {
 	ID       string   `json:"id"`
@@ -114,7 +140,9 @@ type Finding struct {
 }
 
 type Report struct {
-	ProjectRoot string    `json:"project_root"`
+	ProjectRoot string `json:"project_root"`
+	// Subject is SubjectMount or SubjectLock.
+	Subject     string    `json:"subject"`
 	PolicyPath  string    `json:"policy_path,omitempty"`
 	PolicyFound bool      `json:"policy_found"`
 	Mounted     int       `json:"mounted"`
@@ -150,6 +178,17 @@ func InitPolicy(projectRoot string, options InitOptions) (string, bool, error) {
 	return target, created, nil
 }
 
+// sourceFact is what the policy checks need to know about one source.
+type sourceFact struct {
+	// URL is the repository the source's files came from; empty for a
+	// plain local directory.
+	URL string
+	// Ref is the branch, tag, or commit the source was asked to track for
+	// this project; empty means none was requested.
+	Ref string
+}
+
+// Run audits the context mounted in the project on this machine.
 func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 	policy, policyPath, policyFound, err := LoadPolicy(projectRoot)
 	if err != nil {
@@ -163,46 +202,140 @@ func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 
 	report := Report{
 		ProjectRoot: projectRoot,
+		Subject:     SubjectMount,
 		PolicyPath:  policyPath,
 		PolicyFound: policyFound,
 		Mounted:     len(statuses),
 	}
+	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check mount health, but required and blocked context are not declared")
 
-	if !policyFound {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return Report{}, err
+	}
+	infos, err := lock.SourceInfos(context.Background(), git.ExecGit{}, paths, projectRoot)
+	if err != nil {
+		return Report{}, err
+	}
+	// The lock is checked first because its result decides how a source
+	// that has moved on is reported, but its findings are listed after
+	// mount health as before.
+	lockReport := Report{Subject: SubjectMount}
+	settled, err := lockReport.checkLock(projectRoot, state, infos, policy.RequireLock, len(statuses))
+	if err != nil {
+		return Report{}, err
+	}
+	report.checkMountHealth(statuses, settled)
+	report.checkSkills(statuses)
+	report.Findings = append(report.Findings, lockReport.Findings...)
+	if policyFound {
+		// A source is described by what was recorded when its files were
+		// mounted; sources as configured now fill in for anything older.
+		facts := make(map[string]sourceFact, len(infos))
+		for name, info := range infos {
+			facts[name] = sourceFact{URL: info.URL, Ref: info.RefRequested}
+		}
+		for _, source := range state.Sources {
+			facts[source.Name] = sourceFact{URL: source.URL, Ref: source.RefRequested}
+		}
+		report.checkPolicy(policy, statuses, facts)
+	}
+
+	return report, nil
+}
+
+// RunLock audits .csaw/lock.yml against the project policy without looking
+// at what is mounted. It needs no sources and no network, so it suits CI:
+// it answers whether the context the project has committed to is allowed.
+func RunLock(projectRoot string) (Report, error) {
+	policy, policyPath, policyFound, err := LoadPolicy(projectRoot)
+	if err != nil {
+		return Report{}, err
+	}
+	locked, found, err := lock.Read(projectRoot)
+	if err != nil {
+		return Report{}, err
+	}
+
+	report := Report{
+		ProjectRoot: projectRoot,
+		Subject:     SubjectLock,
+		PolicyPath:  policyPath,
+		PolicyFound: policyFound,
+		Mounted:     len(locked.Entries),
+	}
+	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check that the lock is well formed, but required and blocked context are not declared")
+
+	if !found {
 		report.add(Finding{
+			ID:       "lock.missing",
+			Severity: SeverityError,
+			Message:  "no project lock found",
+			Path:     lock.RelPath,
+			Detail:   "mount a profile with csaw use, then commit the lock with git add -f " + lock.RelPath,
+		})
+		return report, nil
+	}
+	report.add(Finding{
+		ID:       "lock.loaded",
+		Severity: SeverityOK,
+		Message:  fmt.Sprintf("lock loaded: %d file(s) from %d source(s)", len(locked.Entries), len(locked.Sources)),
+		Path:     lock.RelPath,
+	})
+	report.checkLockTracked(projectRoot, policy.RequireLock)
+	report.checkLockShareable(locked)
+
+	if policyFound {
+		statuses := make([]drift.Status, 0, len(locked.Entries))
+		for _, entry := range locked.Entries {
+			statuses = append(statuses, drift.Status{RelativePath: entry.Path, SourceName: entry.Source, Healthy: true})
+		}
+		facts := make(map[string]sourceFact, len(locked.Sources))
+		for _, source := range locked.Sources {
+			facts[source.Name] = sourceFact{URL: source.URL, Ref: source.RefRequested}
+		}
+		report.checkPolicy(policy, statuses, facts)
+	}
+	return report, nil
+}
+
+func (r *Report) addPolicyFindings(policy Policy, policyPath string, found bool, missingDetail string) {
+	if !found {
+		r.add(Finding{
 			ID:       "policy.missing",
 			Severity: SeverityWarn,
 			Message:  "no project policy found",
 			Path:     filepath.ToSlash(filepath.Join(PolicyDirName, PolicyFileName)),
-			Detail:   "audit can check mount health, but required and blocked context are not declared",
+			Detail:   missingDetail,
 		})
-	} else {
-		report.add(Finding{
-			ID:       "policy.loaded",
-			Severity: SeverityOK,
-			Message:  "project policy loaded",
+		return
+	}
+	r.add(Finding{
+		ID:       "policy.loaded",
+		Severity: SeverityOK,
+		Message:  "project policy loaded",
+		Path:     policyPath,
+	})
+	for _, key := range policy.UnknownKeys {
+		r.add(Finding{
+			ID:       "policy.unknown_key",
+			Severity: SeverityWarn,
+			Message:  fmt.Sprintf("policy key %q is not one csaw checks", key),
 			Path:     policyPath,
+			Detail:   "known keys: " + strings.Join(policyKeys, ", "),
 		})
 	}
+}
 
-	report.checkMountHealth(statuses)
-	report.checkSkills(statuses)
-	if err := report.checkLock(projectRoot, paths, policy.RequireLock, len(statuses)); err != nil {
-		return Report{}, err
-	}
-	if policyFound {
-		sourceIndex, pinState, err := loadSourceContext(projectRoot, paths, policy.RequiredSources)
-		if err != nil {
-			return Report{}, err
-		}
-		report.checkRequiredSources(policy.RequiredSources, statuses, sourceIndex, pinState)
-		report.checkBlockedSources(policy.BlockedSources, statuses)
-		report.checkBlockedKinds(policy.BlockedKinds, statuses)
-		report.checkBlockedPaths(policy.BlockedPaths, statuses)
-		report.checkRequiredKinds(policy.RequiredKinds, statuses)
-	}
-
-	return report, nil
+// checkPolicy applies every policy rule to the active entries. facts
+// describes the sources those entries came from.
+func (r *Report) checkPolicy(policy Policy, statuses []drift.Status, facts map[string]sourceFact) {
+	r.checkRequiredSources(policy.RequiredSources, statuses, facts)
+	r.checkBlockedSources(policy.BlockedSources, statuses)
+	r.checkAllowedSources(policy.AllowedSources, statuses, facts)
+	r.checkBlockedKinds(policy.BlockedKinds, statuses)
+	r.checkBlockedPaths(policy.BlockedPaths, statuses)
+	r.checkRequiredKinds(policy.RequiredKinds, statuses)
 }
 
 func LoadPolicy(projectRoot string) (Policy, string, bool, error) {
@@ -246,6 +379,9 @@ func ExistingPolicyPath(projectRoot string) (string, bool, error) {
 	return "", false, nil
 }
 
+// policyKeys are the top-level keys of a policy file.
+var policyKeys = []string{"required_sources", "blocked_sources", "allowed_sources", "blocked_kinds", "blocked_paths", "required_kinds", "require_lock"}
+
 func parsePolicy(content []byte) (Policy, error) {
 	var raw map[string]any
 	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &raw); err != nil {
@@ -254,6 +390,17 @@ func parsePolicy(content []byte) (Policy, error) {
 
 	var policy Policy
 	var err error
+
+	known := make(map[string]bool, len(policyKeys))
+	for _, key := range policyKeys {
+		known[key] = true
+	}
+	for key := range raw {
+		if !known[key] {
+			policy.UnknownKeys = append(policy.UnknownKeys, key)
+		}
+	}
+	sort.Strings(policy.UnknownKeys)
 
 	if value, ok := raw["required_sources"]; ok {
 		policy.RequiredSources, err = normalizeSourceRequirements(value)
@@ -270,6 +417,18 @@ func parsePolicy(content []byte) (Policy, error) {
 		for _, pattern := range policy.BlockedSources {
 			if _, err := path.Match(pattern, ""); err != nil {
 				return Policy{}, fmt.Errorf("blocked_sources: invalid pattern %q: %w", pattern, err)
+			}
+		}
+	}
+
+	if value, ok := raw["allowed_sources"]; ok {
+		policy.AllowedSources, err = normalizeStringList(value)
+		if err != nil {
+			return Policy{}, fmt.Errorf("allowed_sources: %w", err)
+		}
+		for _, pattern := range policy.AllowedSources {
+			if _, err := doublestar.Match(allowedSourcePattern(pattern), ""); err != nil {
+				return Policy{}, fmt.Errorf("allowed_sources: invalid pattern %q: %w", pattern, err)
 			}
 		}
 	}
@@ -447,7 +606,14 @@ func mountedStatuses(projectRoot string, paths runtime.Paths) ([]drift.Status, e
 	return drift.InspectLinks(links), nil
 }
 
-func (r *Report) checkMountHealth(statuses []drift.Status) {
+// checkMountHealth reports mounted files that are not what csaw put there.
+//
+// A file whose source has since changed is a different matter: the project
+// still holds exactly what was mounted. Without a committed lock that is
+// worth a warning, since nothing else says which version is wanted. With
+// one that the mount matches (lockSettles), the lock is the answer and a
+// newer source is only an update on offer.
+func (r *Report) checkMountHealth(statuses []drift.Status, lockSettles bool) {
 	if len(statuses) == 0 {
 		r.add(Finding{
 			ID:       "mount.none",
@@ -458,12 +624,32 @@ func (r *Report) checkMountHealth(statuses []drift.Status) {
 		return
 	}
 
-	unhealthy := 0
+	flagged, behind := 0, 0
 	for _, status := range statuses {
 		if status.Healthy {
 			continue
 		}
-		unhealthy++
+		if status.SourceOnly() {
+			behind++
+			if lockSettles {
+				continue
+			}
+			flagged++
+			message := "the source has a newer version of this file; csaw update takes it"
+			if status.Issue == drift.IssueMissingSource {
+				message = "this file's source is gone; the mounted copy is intact"
+			}
+			r.add(Finding{
+				ID:       "mount.stale",
+				Severity: SeverityWarn,
+				Message:  message,
+				Source:   status.SourceName,
+				Path:     status.RelativePath,
+				Detail:   status.Issue,
+			})
+			continue
+		}
+		flagged++
 		r.add(Finding{
 			ID:       "mount.unhealthy",
 			Severity: SeverityError,
@@ -473,44 +659,17 @@ func (r *Report) checkMountHealth(statuses []drift.Status) {
 			Detail:   status.Issue,
 		})
 	}
-	if unhealthy == 0 {
-		r.add(Finding{
+	if flagged == 0 {
+		finding := Finding{
 			ID:       "mount.healthy",
 			Severity: SeverityOK,
 			Message:  fmt.Sprintf("%d mounted file(s) healthy", len(statuses)),
-		})
-	}
-}
-
-func loadSourceContext(projectRoot string, paths runtime.Paths, requirements []SourceRequirement) (map[string]sources.Source, pinning.PinState, error) {
-	sourceIndex := map[string]sources.Source{}
-	if sourceRequirementsNeedURL(requirements) {
-		manager := sources.Manager{Paths: paths}
-		cfg, err := manager.Load()
-		if err != nil {
-			return nil, pinning.PinState{}, err
 		}
-		sourceIndex = make(map[string]sources.Source, len(cfg.Sources))
-		for _, source := range cfg.Sources {
-			sourceIndex[source.Name] = source
+		if behind > 0 {
+			finding.Detail = fmt.Sprintf("%d have a newer version in their source; csaw update moves the project and its lock forward", behind)
 		}
+		r.add(finding)
 	}
-
-	pinState, err := pinning.Read(projectRoot)
-	if err != nil {
-		return nil, pinning.PinState{}, err
-	}
-
-	return sourceIndex, pinState, nil
-}
-
-func sourceRequirementsNeedURL(requirements []SourceRequirement) bool {
-	for _, requirement := range requirements {
-		if requirement.URL != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // checkSkills validates every mounted skill directory name and SKILL.md
@@ -540,18 +699,20 @@ func (r *Report) checkSkills(statuses []drift.Status) {
 	}
 }
 
-// checkLock compares .csaw/lock.yml with what is mounted now. With nothing
-// mounted there is nothing to compare and mount.none already warns.
-func (r *Report) checkLock(projectRoot string, paths runtime.Paths, required bool, mounted int) error {
-	if mounted == 0 {
-		return nil
-	}
-	lockPath := filepath.ToSlash(filepath.Join(lock.DirName, lock.FileName))
+// checkLock compares .csaw/lock.yml with what is mounted now. It reports
+// whether the lock settles what should be mounted: git tracks it and the
+// mount matches it.
+func (r *Report) checkLock(projectRoot string, state workspace.MountState, infos map[string]lock.SourceInfo, required bool, mounted int) (bool, error) {
 	locked, found, err := lock.Read(projectRoot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
+		// With nothing mounted and no lock asked for, there is nothing to
+		// say: mount.none already warns.
+		if mounted == 0 && !required {
+			return false, nil
+		}
 		severity := SeverityWarn
 		detail := "run csaw use or csaw mount to write it, then commit it to pin the mounted context"
 		if required {
@@ -562,51 +723,136 @@ func (r *Report) checkLock(projectRoot string, paths runtime.Paths, required boo
 			ID:       "lock.missing",
 			Severity: severity,
 			Message:  "no project lock found",
-			Path:     lockPath,
+			Path:     lock.RelPath,
 			Detail:   detail,
 		})
-		return nil
+		return false, nil
 	}
 
-	state, err := workspace.ReadMountState(projectRoot)
-	if err != nil {
-		return err
+	// Only a lock that others will read needs sources they can fetch.
+	tracked := r.checkLockTracked(projectRoot, required)
+	if tracked {
+		r.checkLockShareable(locked)
 	}
-	infos, err := lock.SourceInfos(context.Background(), git.ExecGit{}, paths, projectRoot)
-	if err != nil {
-		return err
+
+	if mounted == 0 {
+		severity := SeverityWarn
+		detail := "run csaw sync to mount what the lock describes"
+		if required {
+			severity = SeverityError
+			detail = "policy sets require_lock; " + detail
+		}
+		r.add(Finding{
+			ID:       "lock.unmounted",
+			Severity: severity,
+			Message:  "the project has a lock but nothing is mounted",
+			Path:     lock.RelPath,
+			Detail:   detail,
+		})
+		return false, nil
 	}
+
 	current, err := lock.FromState(state, infos)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if diffs := lock.Diff(locked, current); len(diffs) > 0 {
 		r.add(Finding{
 			ID:       "lock.mismatch",
 			Severity: SeverityError,
 			Message:  fmt.Sprintf("mounted context differs from the lock in %d way(s)", len(diffs)),
-			Path:     lockPath,
-			Detail:   strings.Join(diffs, "; "),
+			Path:     lock.RelPath,
+			Detail:   strings.Join(diffs, "; ") + "; csaw sync restores the locked context, csaw update moves the lock forward",
 		})
-		return nil
+		return false, nil
 	}
 	r.add(Finding{
 		ID:       "lock.match",
 		Severity: SeverityOK,
 		Message:  "mounted context matches the lock",
-		Path:     lockPath,
+		Path:     lock.RelPath,
 	})
-	return nil
+	return tracked, nil
 }
 
-func (r *Report) checkRequiredSources(requirements []SourceRequirement, statuses []drift.Status, sourceIndex map[string]sources.Source, pinState pinning.PinState) {
-	active := healthySources(statuses)
-	for _, requirement := range requirements {
-		r.checkRequiredSource(requirement, active, sourceIndex, pinState)
+// checkLockTracked reports whether git tracks the lock, and adds a finding
+// when it does not and the policy requires one. An uncommitted lock is
+// private to this machine: csaw rewrites it on every mount, so it always
+// matches and proves nothing. When git cannot say (the project is not a
+// git checkout, or git is not installed) and the policy requires the lock,
+// the audit says the check did not run rather than passing over it.
+func (r *Report) checkLockTracked(projectRoot string, required bool) bool {
+	tracked, err := lock.Tracked(context.Background(), git.ExecGit{}, projectRoot)
+	if err != nil {
+		if required {
+			r.add(Finding{
+				ID:       "lock.tracking_unknown",
+				Severity: SeverityWarn,
+				Message:  "could not ask git whether the project lock is committed",
+				Path:     lock.RelPath,
+				Detail:   "policy sets require_lock; run the audit in a git checkout of the project, with git installed",
+			})
+		}
+		return false
+	}
+	if !tracked && required {
+		r.add(Finding{
+			ID:       "lock.untracked",
+			Severity: SeverityError,
+			Message:  "the project lock is not committed",
+			Path:     lock.RelPath,
+			Detail:   "policy sets require_lock; commit it with git add -f " + lock.RelPath,
+		})
+	}
+	return tracked
+}
+
+// checkLockShareable warns about what would stop another machine from
+// reproducing the lock with csaw sync.
+func (r *Report) checkLockShareable(locked lock.File) {
+	if len(locked.Tools) == 0 {
+		r.add(Finding{
+			ID:       "lock.tools_missing",
+			Severity: SeverityWarn,
+			Message:  "the lock does not record which tools it was written for",
+			Path:     lock.RelPath,
+			Detail:   "it was written by an earlier csaw; run csaw use once to rewrite it so csaw sync can reproduce it",
+		})
+	}
+	for _, source := range locked.Sources {
+		if sources.IsLocalURL(source.URL) {
+			r.add(Finding{
+				ID:       "lock.source.local_url",
+				Severity: SeverityWarn,
+				Message:  fmt.Sprintf("source %q is fetched from a path, which only exists on machines that share it", source.Name),
+				Source:   source.Name,
+				Path:     lock.RelPath,
+				Detail:   source.URL,
+			})
+			continue
+		}
+		if source.URL != "" {
+			continue
+		}
+		r.add(Finding{
+			ID:       "lock.source.no_url",
+			Severity: SeverityWarn,
+			Message:  fmt.Sprintf("source %q has no remote URL, so other machines cannot fetch it", source.Name),
+			Source:   source.Name,
+			Path:     lock.RelPath,
+			Detail:   "push the source to a git remote, or keep it out of a shared lock",
+		})
 	}
 }
 
-func (r *Report) checkRequiredSource(requirement SourceRequirement, active map[string]bool, sourceIndex map[string]sources.Source, pinState pinning.PinState) {
+func (r *Report) checkRequiredSources(requirements []SourceRequirement, statuses []drift.Status, facts map[string]sourceFact) {
+	active := healthySources(statuses)
+	for _, requirement := range requirements {
+		r.checkRequiredSource(requirement, active, facts)
+	}
+}
+
+func (r *Report) checkRequiredSource(requirement SourceRequirement, active map[string]bool, facts map[string]sourceFact) {
 	if !active[requirement.Name] {
 		r.add(Finding{
 			ID:       "source.required.missing",
@@ -624,25 +870,27 @@ func (r *Report) checkRequiredSource(requirement SourceRequirement, active map[s
 		Source:   requirement.Name,
 	})
 
+	fact, known := facts[requirement.Name]
+
 	if requirement.URL != "" {
-		source, ok := sourceIndex[requirement.Name]
-		if !ok {
+		switch {
+		case !known || fact.URL == "":
 			r.add(Finding{
 				ID:       "source.required.metadata_missing",
 				Severity: SeverityError,
-				Message:  fmt.Sprintf("required source %q is active but not configured", requirement.Name),
+				Message:  fmt.Sprintf("required source %q is active but its URL is not known", requirement.Name),
 				Source:   requirement.Name,
 				Detail:   "cannot verify required url",
 			})
-		} else if source.URL != requirement.URL {
+		case !sources.SameRepo(fact.URL, requirement.URL):
 			r.add(Finding{
 				ID:       "source.required.url_mismatch",
 				Severity: SeverityError,
 				Message:  fmt.Sprintf("required source %q URL does not match policy", requirement.Name),
 				Source:   requirement.Name,
-				Detail:   fmt.Sprintf("expected %s, configured %s", requirement.URL, source.URL),
+				Detail:   fmt.Sprintf("expected %s, configured %s", requirement.URL, fact.URL),
 			})
-		} else {
+		default:
 			r.add(Finding{
 				ID:       "source.required.url_match",
 				Severity: SeverityOK,
@@ -653,8 +901,8 @@ func (r *Report) checkRequiredSource(requirement SourceRequirement, active map[s
 	}
 
 	if requirement.Ref != "" {
-		ref, ok := pinning.Get(pinState, requirement.Name)
-		if !ok {
+		switch {
+		case fact.Ref == "":
 			r.add(Finding{
 				ID:       "source.required.ref_mismatch",
 				Severity: SeverityError,
@@ -662,15 +910,15 @@ func (r *Report) checkRequiredSource(requirement SourceRequirement, active map[s
 				Source:   requirement.Name,
 				Detail:   fmt.Sprintf("expected %s, actual unpinned", requirement.Ref),
 			})
-		} else if ref != requirement.Ref {
+		case fact.Ref != requirement.Ref:
 			r.add(Finding{
 				ID:       "source.required.ref_mismatch",
 				Severity: SeverityError,
 				Message:  fmt.Sprintf("required source %q pin does not match policy", requirement.Name),
 				Source:   requirement.Name,
-				Detail:   fmt.Sprintf("expected %s, actual %s", requirement.Ref, ref),
+				Detail:   fmt.Sprintf("expected %s, actual %s", requirement.Ref, fact.Ref),
 			})
-		} else {
+		default:
 			r.add(Finding{
 				ID:       "source.required.ref_match",
 				Severity: SeverityOK,
@@ -714,6 +962,75 @@ func (r *Report) checkBlockedSources(patterns []string, statuses []drift.Status)
 			Message:  "no blocked sources are active",
 		})
 	}
+}
+
+// checkAllowedSources reports every active source whose repository is not
+// on the policy's allowlist. An empty allowlist allows everything.
+func (r *Report) checkAllowedSources(patterns []string, statuses []drift.Status, facts map[string]sourceFact) {
+	if len(patterns) == 0 {
+		return
+	}
+
+	active := make([]string, 0)
+	for source := range allSources(statuses) {
+		active = append(active, source)
+	}
+	sort.Strings(active)
+
+	unlisted := 0
+	for _, source := range active {
+		identity := SourceIdentity(source, facts[source].URL)
+		if allowedSource(patterns, identity) {
+			continue
+		}
+		unlisted++
+		r.add(Finding{
+			ID:       "source.allowed.unlisted",
+			Severity: SeverityError,
+			Message:  fmt.Sprintf("source %q is not on the allowlist", source),
+			Source:   source,
+			Detail:   identity + " matches no allowed_sources entry",
+		})
+	}
+
+	if unlisted == 0 {
+		r.add(Finding{
+			ID:       "source.allowed.clear",
+			Severity: SeverityOK,
+			Message:  "every active source is on the allowlist",
+		})
+	}
+}
+
+// SourceIdentity is how allowed_sources names a source: its repository as
+// "host/path" whatever form the URL was written in, or "local:<name>" when
+// it has no remote URL.
+func SourceIdentity(name string, url string) string {
+	if url == "" {
+		return "local:" + name
+	}
+	return sources.NormalizeRepoURL(url)
+}
+
+// allowedSourcePattern puts an allowlist entry in the form identities take.
+func allowedSourcePattern(pattern string) string {
+	if strings.HasPrefix(pattern, "local:") {
+		return pattern
+	}
+	return sources.NormalizeRepoURL(pattern)
+}
+
+func allowedSource(patterns []string, identity string) bool {
+	for _, pattern := range patterns {
+		pattern = allowedSourcePattern(pattern)
+		if pattern == identity {
+			return true
+		}
+		if matched, err := doublestar.Match(pattern, identity); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Report) checkBlockedKinds(kinds []mount.Kind, statuses []drift.Status) {
@@ -922,7 +1239,12 @@ func RenderText(report Report) string {
 	} else {
 		writeLabel(&b, "policy", output.Faint("not found"))
 	}
-	writeLabel(&b, "mounted", fmt.Sprintf("%d", report.Mounted))
+	if report.Subject == SubjectLock {
+		writeLabel(&b, "checking", lock.RelPath+" (nothing mounted is inspected)")
+		writeLabel(&b, "locked", fmt.Sprintf("%d", report.Mounted))
+	} else {
+		writeLabel(&b, "mounted", fmt.Sprintf("%d", report.Mounted))
+	}
 
 	findings := append([]Finding(nil), report.Findings...)
 	sort.SliceStable(findings, func(i, j int) bool {
