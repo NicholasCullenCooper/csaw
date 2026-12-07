@@ -601,3 +601,117 @@ func TestUnmountStoppedAtTheExcludeFileLeavesNoLineBehind(t *testing.T) {
 		t.Fatalf("the user's own file is still hidden from git:\n%s", after)
 	}
 }
+
+// csaw update wrote the mount state once, after the last file. When it
+// failed part-way, the files it had already refreshed kept their old
+// hashes on record, so csaw took its own new copies for the user's edits:
+// update would not touch them again and unmount kept them as edits.
+func TestUpdateThatFailsPartWayRecordsWhatItRefreshed(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the test stops update with a folder it may not write to")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to any folder")
+	}
+	project, paths, _, sourceFile := copyFixture(t)
+	first := ruleEntry(t, sourceFile, "a.md", "v1\n")
+	stuck := ruleEntry(t, sourceFile, "c.md", "v1\n")
+	stuck.RelativePath = "locked/c.md" // sorts after the rule
+	entries := []SourceEntry{first, stuck}
+	if _, err := Apply(project, paths, entries, staticResolver{action: ConflictOverwrite}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	for _, entry := range entries {
+		if err := os.WriteFile(entry.FullPath, []byte("v2\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+	locked := filepath.Join(project, "locked")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	if _, _, err := Repair(project); err == nil {
+		t.Fatalf("the test needs update to fail at locked/c.md")
+	}
+	placed := filepath.Join(project, ".claude", "rules", "a.md")
+	if got := readOrFail(t, placed); got != "v2\n" {
+		t.Fatalf("the test needs a.md refreshed before the failure, got %q", got)
+	}
+
+	if err := os.Chmod(locked, 0o755); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	_, statuses, err := Repair(project)
+	if err != nil {
+		t.Fatalf("second Repair() error = %v", err)
+	}
+	for _, status := range statuses {
+		if !status.Healthy {
+			t.Fatalf("%s is %q after the second update; csaw took its own copy for an edit", status.RelativePath, status.Issue)
+		}
+	}
+	removed, err := Unmount(project, Selection{})
+	if err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	if len(removed.KeptModified) != 0 {
+		t.Fatalf("nothing was edited, but unmount kept %v", removed.KeptModified)
+	}
+}
+
+// A csaw update that is killed leaves the copies it had written with their
+// old hashes on record. They hold what the source holds, so the next
+// update has nothing to overwrite and only brings the record up to date.
+// Before, csaw called them edited and would not touch them again.
+func TestUpdateRecordsACopyThatAlreadyHoldsWhatTheSourceHolds(t *testing.T) {
+	project, paths, _, sourceFile := copyFixture(t)
+	entry := ruleEntry(t, sourceFile, "a.md", "v1\n")
+	edited := ruleEntry(t, sourceFile, "b.md", "v1\n")
+	if _, err := Apply(project, paths, []SourceEntry{entry, edited}, staticResolver{action: ConflictOverwrite}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	// What a killed update leaves: the source moved on and a.md was
+	// copied, but the state was never written. b.md the user really
+	// edited.
+	for _, e := range []SourceEntry{entry, edited} {
+		if err := os.WriteFile(e.FullPath, []byte("v2\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+	placed := writeProjectFile(t, project, ".claude/rules/a.md", "v2\n")
+	mine := writeProjectFile(t, project, ".claude/rules/b.md", "my edit\n")
+
+	result, statuses, err := Repair(project)
+	if err != nil {
+		t.Fatalf("Repair() error = %v", err)
+	}
+	for _, status := range statuses {
+		switch status.RelativePath {
+		case ".claude/rules/a.md":
+			if !status.Healthy {
+				t.Fatalf("a.md holds the source's content and is still %q", status.Issue)
+			}
+		case ".claude/rules/b.md":
+			if status.Healthy {
+				t.Fatalf("b.md was edited and must still be reported")
+			}
+		}
+	}
+	if len(result.Sources) != 1 || result.Sources[0] != "team" {
+		t.Fatalf("Sources = %v; the lock has to be rewritten for the source", result.Sources)
+	}
+	if got := readOrFail(t, mine); got != "my edit\n" {
+		t.Fatalf("update overwrote an edit: %q", got)
+	}
+
+	removed, err := Unmount(project, Selection{})
+	if err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	if len(removed.KeptModified) != 1 {
+		t.Fatalf("only the edited b.md is kept, got %v", removed.KeptModified)
+	}
+	mustNotExist(t, placed)
+}

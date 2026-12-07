@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -364,5 +365,61 @@ func TestE2EUnmountGoesAheadWhenTheHooksFileWasReplacedByALink(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(elsewhere); string(got) != `{"permissions": {"allow": []}}` {
 		t.Fatalf("the file the link points at was changed: %q", got)
+	}
+}
+
+// An update that fails part-way has still refreshed files. Their records
+// and the lock move with them, so the next update finishes the job and
+// the files already refreshed are not taken for edits.
+func TestE2EUpdateThatFailsPartWayStillMovesTheLock(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the test stops update with a folder it may not write to")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to any folder")
+	}
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, url := env.remoteSource("team", map[string]string{
+		"csaw.yml":             "backend:\n  include:\n    - rules/**\n    - skills/**\n",
+		"rules/go.md":          "rule v1",
+		"skills/demo/SKILL.md": "---\nname: demo\ndescription: a demo skill\n---\n",
+	})
+	env.run("source", "add", "team", url)
+	env.run("use", "team/backend", "--tools", "claude")
+
+	head := env.pushSource(work, map[string]string{
+		"rules/go.md":          "rule v2",
+		"skills/demo/SKILL.md": "---\nname: demo\ndescription: a changed skill\n---\n",
+	}, "change both")
+	env.run("pull", "team")
+
+	locked := filepath.Join(env.projectDir, ".claude", "skills", "demo")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if out, err := env.runAllowError("update"); err == nil {
+		t.Fatalf("the test needs update to fail at the skill:\n%s", out)
+	}
+	if err := os.Chmod(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v2" {
+		t.Fatalf("the test needs the rule refreshed before the failure, got %q", got)
+	}
+	if lockText := env.readFile(".csaw/lock.yml"); !strings.Contains(lockText, "ref_resolved: "+head) {
+		t.Fatalf("the lock still names the old commit for a file that was refreshed:\n%s", lockText)
+	}
+
+	out := env.run("update")
+	if strings.Contains(out, "left untouched") {
+		t.Fatalf("the second update took csaw's own copy for an edit:\n%s", out)
+	}
+	if got := env.readFile(".claude/skills/demo/SKILL.md"); !strings.Contains(got, "a changed skill") {
+		t.Fatalf("the second update did not refresh the skill: %q", got)
+	}
+	if out := env.run("audit", "--json"); !strings.Contains(out, `"id": "lock.match"`) {
+		t.Fatalf("audit should report lock.match once the update has finished:\n%s", out)
 	}
 }

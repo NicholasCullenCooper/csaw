@@ -995,7 +995,7 @@ func EntriesFromMountedState(state workspace.MountState) []SourceEntry {
 // missing or stale copies are rewritten from the source, missing or drifted
 // links are recreated, missing generated files are rewritten. Locally
 // modified files are left alone and reported in the returned statuses.
-func Repair(projectRoot string) (Result, []drift.Status, error) {
+func Repair(projectRoot string) (result Result, statuses []drift.Status, err error) {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return Result{}, nil, err
@@ -1003,8 +1003,7 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 
 	lm := linkmode.Detect()
 
-	statuses := drift.InspectMountState(projectRoot, state, lm)
-	result := Result{}
+	statuses = drift.InspectMountState(projectRoot, state, lm)
 
 	entryIndex := make(map[string]int, len(state.Entries))
 	for i, entry := range state.Entries {
@@ -1012,9 +1011,18 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 	}
 	stateChanged := false
 	refreshed := make(map[string]bool)
+	// However this ends, the state on disk says what was refreshed. A
+	// copy written here and left with its old hash on record would look
+	// like the user's edit from then on.
+	defer func() {
+		result.Sources = sortedKeys(refreshed)
+		if err != nil && stateChanged {
+			_ = workspace.WriteMountState(projectRoot, state)
+		}
+	}()
 
 	for _, status := range statuses {
-		if status.Healthy || !status.NeedsUpdate() {
+		if status.Healthy {
 			continue
 		}
 		index, ok := entryIndex[status.RelativePath]
@@ -1022,6 +1030,21 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 			continue
 		}
 		entry := &state.Entries[index]
+		if holdsSourceAlready(status) {
+			// The copy is already what update would write: an update
+			// that was killed after writing it, or the same change made
+			// on both sides. There is nothing to overwrite; the record
+			// catches up.
+			entry.ContentSHA256 = status.ActualHash
+			entry.SourceSHA256 = status.ActualHash
+			stateChanged = true
+			refreshed[entry.SourceName] = true
+			result.Linked++
+			continue
+		}
+		if !status.NeedsUpdate() {
+			continue
+		}
 		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
 		if err != nil {
 			return result, statuses, err
@@ -1095,8 +1118,6 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 		refreshed[entry.SourceName] = true
 		result.Linked++
 	}
-	result.Sources = sortedKeys(refreshed)
-
 	if stateChanged {
 		if err := workspace.WriteMountState(projectRoot, state); err != nil {
 			return result, statuses, err
@@ -1104,6 +1125,15 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 	}
 
 	return result, drift.InspectMountState(projectRoot, state, lm), nil
+}
+
+// holdsSourceAlready reports whether a mounted copy that does not match its
+// record holds exactly what its source holds now.
+func holdsSourceAlready(status drift.Status) bool {
+	if !status.Copy || status.ActualHash == "" || status.ActualHash != status.SourceHash {
+		return false
+	}
+	return status.Issue == drift.IssueStaleAndModified || status.Issue == drift.IssueProtectedContentDrift
 }
 
 func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {

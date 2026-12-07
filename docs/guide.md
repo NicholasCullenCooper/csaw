@@ -166,7 +166,7 @@ The exclude file does nothing for a path git already tracks. When csaw mounts ov
 
 **Unmounting.** `csaw unmount` removes everything; `csaw unmount .claude/rules` removes only matching paths. Files you edited after mounting are moved to `.csaw-stash/modified/` rather than deleted, and a copy kept there earlier is never overwritten: a later one gets a number (`AGENTS.md.1`). Displaced originals are restored, with their permissions. `csaw mount --restore` brings back the last mount.
 
-**If a mount or unmount is interrupted** (the terminal closed, the machine slept, a folder turned out to be read-only), run the same command again, or `csaw unmount`. csaw records a file before it writes it and forgets a path before it puts your original back there, so a second run finishes the job: it never takes one of your files for its own, and never leaves its own behind.
+**If a mount, an update, or an unmount is interrupted** (the terminal closed, the machine slept, a folder turned out to be read-only), run the same command again, or `csaw unmount`. csaw records a file before it writes it and forgets a path before it puts your original back there, so a second run finishes the job: it never takes one of your files for its own, and never leaves its own behind.
 
 ## Keep mounted files current
 
@@ -184,7 +184,7 @@ csaw diff AGENTS.md  # see how a mounted file differs from its source
 |---|---|---|
 | `stale` | The source has a newer version; your copy is untouched | `csaw update` |
 | `modified-locally` | You edited the copy | Keep it, or delete it and run `csaw update` |
-| `stale-and-modified` | Both changed | Review with `csaw diff`; delete the copy and `csaw update` to take the source version |
+| `stale-and-modified` | Both changed | Review with `csaw diff`; delete the copy and `csaw update` to take the source version. If both changed to the same content, `csaw update` clears it |
 | `missing-file` | The copy was deleted | `csaw update` |
 | `protected-content-drift` | A protected file was edited | Delete it and `csaw update` |
 | `hooks-missing` | A hook csaw merged was removed | `csaw update` |

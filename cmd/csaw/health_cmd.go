@@ -120,10 +120,14 @@ func newUpdateCommand() *cobra.Command {
 				return err
 			}
 
+			// An update that fails part-way has still refreshed files, and
+			// the lock is brought up to date for those before the error
+			// is reported.
 			result, statuses, err := mount.Repair(projectRoot)
-			if err != nil {
+			if err != nil && result.Linked == 0 {
 				return err
 			}
+			repairErr := err
 			if result.Linked > 0 {
 				// The refreshed files now come from where their sources
 				// stand today, so that is what the lock should say.
@@ -134,6 +138,10 @@ func newUpdateCommand() *cobra.Command {
 						output.Warnf("could not update %s: %v", lock.RelPath, err)
 					}
 				}
+			}
+
+			if repairErr != nil {
+				return repairErr
 			}
 
 			unresolved := 0
