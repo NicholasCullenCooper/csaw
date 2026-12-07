@@ -19,6 +19,8 @@ Against those, csaw makes these promises. A way around any of them is a vulnerab
 - **Audit reports what the policy rules out.** `csaw audit` and `csaw audit --lock` report every source, kind, and path that `.csaw/policy.yml` does not allow, and a lock that is missing, uncommitted, or out of step when the policy requires one.
 - **Credentials are not kept.** csaw has none of its own: your git signs in. It refuses a source or vendor URL that holds a password, refuses a lock that holds one, and writes a URL into a lock, and prints it, without its credentials.
 - **Your work is not lost.** csaw removes only what it placed, keeps a copy you edited, and restores what it displaced.
+- **No network connection of its own.** csaw has no telemetry, no update check, and no account. The binary contains no HTTP or TLS client, and a test keeps it that way. What reaches the network is the `git` csaw runs, against the repositories you named.
+- **Two programs, and no others.** csaw runs `git`, and the scanner command in your own `~/.csaw/config.yml` if you set one. It never runs a hook, a script, or an MCP server from a source; the tools you mount them for do that.
 
 [What csaw protects](docs/guide.md#what-csaw-protects) in the guide says the same at more length, and [Rules](docs/reference.md#rules) in the reference lists each rule.
 
