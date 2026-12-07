@@ -349,3 +349,64 @@ func TestPresentAndWithout(t *testing.T) {
 		t.Fatal("Without() an empty config should return everything")
 	}
 }
+
+// A group the file already holds is the project's to order. Merging moved
+// it to the end of its event, behind every hook that was after it.
+func TestMergeLeavesAGroupTheFileAlreadyHoldsWhereItIs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.local.json")
+	before := `{"hooks":{"PreToolUse":[` +
+		`{"matcher":"Bash","hooks":[{"type":"command","command":"shared.sh"}]},` +
+		`{"matcher":"Bash","hooks":[{"type":"command","command":"mine.sh"}]}]}}`
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := Parse([]byte(`{"hooks":{"PreToolUse":[` +
+		`{"matcher":"Bash","hooks":[{"type":"command","command":"new.sh"}]},` +
+		`{"matcher":"Bash","hooks":[{"type":"command","command":"shared.sh"}]}]}}`))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if _, err := Merge(path, owned); err != nil {
+		t.Fatalf("Merge() error = %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := strings.Index(string(after), "shared.sh")
+	mine := strings.Index(string(after), "mine.sh")
+	added := strings.Index(string(after), "new.sh")
+	if shared < 0 || mine < 0 || added < 0 {
+		t.Fatalf("a hook is missing:\n%s", after)
+	}
+	if !(shared < mine && mine < added) {
+		t.Fatalf("want the shared hook first, the project's second, the new one last:\n%s", after)
+	}
+	if strings.Count(string(after), "shared.sh") != 1 {
+		t.Fatalf("the shared hook is in the file twice:\n%s", after)
+	}
+}
+
+// A file that already holds every hook is left byte for byte as it is.
+func TestMergeDoesNotRewriteAFileThatAlreadyHoldsEveryHook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.local.json")
+	before := "{\n      \"hooks\": {\"Stop\": [ {\"hooks\": [{\"type\": \"command\", \"command\": \"done.sh\"}]} ]},\n  \"model\": \"x\"\n}\n"
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := Parse([]byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"done.sh"}]}]}}`))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	created, err := Merge(path, owned)
+	if err != nil || created {
+		t.Fatalf("Merge() = %v, %v; want nothing created and no error", created, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != before {
+		t.Fatalf("the file was rewritten:\n%s", after)
+	}
+}

@@ -242,23 +242,33 @@ func Count(cfg Config) int {
 	return total
 }
 
-// Merge writes owned groups into the file at path, creating it when absent.
-// An identical group already present is replaced in place rather than
-// duplicated; every other key and group is preserved. created reports
-// whether the file did not exist before.
+// Merge adds owned's matcher groups to the hooks file at path, creating it
+// when it is not there, and reports whether it did create it. A group the
+// file already holds stays exactly where it is: only the missing ones are
+// added, at the end of their event. A file that already holds them all is
+// not rewritten.
 func Merge(path string, owned Config) (created bool, err error) {
 	doc, exists, err := readDoc(path)
 	if err != nil {
 		return false, err
 	}
 	hooksObj := hooksObject(doc)
+	added := false
 	for _, event := range sortedEvents(owned.Hooks) {
-		existing := groupsOf(hooksObj, event)
-		kept := removeOwned(existing, owned.Hooks[event])
+		groups := groupsOf(hooksObj, event)
 		for _, group := range owned.Hooks[event] {
-			kept = append(kept, toAny(group))
+			if containsGroup(groups, group) {
+				continue
+			}
+			groups = append(groups, toAny(group))
+			added = true
 		}
-		hooksObj[event] = kept
+		if groups != nil {
+			hooksObj[event] = groups
+		}
+	}
+	if exists && !added {
+		return false, nil
 	}
 	doc["hooks"] = hooksObj
 	return !exists, writeDoc(path, doc)
