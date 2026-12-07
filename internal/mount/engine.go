@@ -49,6 +49,13 @@ type Result struct {
 	AlreadyLinked int
 	Removed       int
 	Restored      int
+	// SkippedPaths lists the paths left as they were because the resolver
+	// said to skip them. Skipped is their count.
+	SkippedPaths []string
+	// ReplacedHooks lists the hooks files where this run took out the
+	// hooks an earlier mount had merged from another source and put this
+	// one's in. A file holds one source's hooks at a time.
+	ReplacedHooks []HooksReplaced
 	// KeptModified lists files a user edited after csaw placed them; unmount
 	// preserves them under .csaw-stash/modified/ instead of deleting the edits.
 	KeptModified []string
@@ -68,6 +75,13 @@ func recordChanges(prior workspace.MountedStateEntry, next workspace.MountedStat
 		prior.SourcePath != next.SourcePath ||
 		prior.Mode != next.Mode ||
 		prior.ContentSHA256 != next.ContentSHA256
+}
+
+// HooksReplaced says whose hooks made way for whose in one file.
+type HooksReplaced struct {
+	RelativePath string
+	From         string
+	By           string
 }
 
 // Apply places entries using the default mount mode (copy).
@@ -353,6 +367,9 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 			if err != nil {
 				return result, err
 			}
+			if recorded && !prior.Pending && prior.IsMerge() && prior.SourceName != entry.SourceName && prior.Content != entry.Content {
+				result.ReplacedHooks = append(result.ReplacedHooks, HooksReplaced{RelativePath: entry.RelativePath, From: prior.SourceName, By: entry.SourceName})
+			}
 			// The hooks are in: from here the record stays whatever
 			// else fails.
 			delete(ahead, entry.RelativePath)
@@ -458,6 +475,7 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				}
 				if action == ConflictSkip {
 					result.Skipped++
+					result.SkippedPaths = append(result.SkippedPaths, entry.RelativePath)
 					continue
 				}
 

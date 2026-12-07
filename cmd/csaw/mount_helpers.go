@@ -127,18 +127,97 @@ func conflictError(conflict mount.Conflict) error {
 
 // reportNotRestored says which originals an unmount had to leave in the
 // stash because their paths were taken.
-func reportNotRestored(result mount.Result) {
-	for _, warning := range notRestoredWarnings(result) {
+func reportNotRestored(projectRoot string, result mount.Result) {
+	for _, warning := range notRestoredWarnings(projectRoot, result) {
 		output.Warnf("%s", warning)
 	}
 }
 
-func notRestoredWarnings(result mount.Result) []string {
+func notRestoredWarnings(projectRoot string, result mount.Result) []string {
 	var warnings []string
 	for _, path := range result.NotRestored {
-		warnings = append(warnings, fmt.Sprintf("could not put %s back: something csaw did not place is at that path now. Your file is kept at %s. Move what is there, then run csaw unmount", path, runtime.StashDirName+"/"+path))
+		// An original that was a link is on record, not copied: there is
+		// no file in the stash to point at.
+		kept := "What was there before the mount was a link, and csaw has it on record"
+		stashed := filepath.Join(workspace.StashDir(projectRoot), filepath.FromSlash(path))
+		if info, err := os.Lstat(stashed); err == nil && info.Mode().IsRegular() {
+			kept = "Your file is kept at " + runtime.StashDirName + "/" + path
+		}
+		warnings = append(warnings, fmt.Sprintf("could not put %s back: something csaw did not place is at that path now. %s. Move what is there, then run csaw unmount", path, kept))
 	}
 	return warnings
+}
+
+// partWayError adds, to the error of a mount that stopped after the mount
+// before it had been removed to make room, that the earlier mount is gone.
+// The engine's own error already says how many of the new files were
+// placed; nothing said what had become of the old ones.
+func partWayError(err error, result mount.Result, replacedEarlier bool) error {
+	if err == nil || !replacedEarlier {
+		return err
+	}
+	now := ""
+	if result.Linked+result.AlreadyLinked == 0 {
+		now = ", so nothing is mounted now"
+	}
+	return fmt.Errorf("%w\nThe mount that was here before had already been removed to make room for this one%s. Fix what stopped it and run the same command again", err, now)
+}
+
+// reportMountNotes says what a mount did that nobody was asked about: the
+// files it left as they were, and the hooks it took out for another
+// source's.
+func reportMountNotes(result mount.Result) {
+	for _, note := range mountNotes(result) {
+		output.Warnf("%s", note)
+	}
+}
+
+func mountNotes(result mount.Result) []string {
+	var notes []string
+	if len(result.SkippedPaths) > 0 {
+		subject, them := "these paths were left as they are", "them"
+		if len(result.SkippedPaths) == 1 {
+			subject, them = "this path was left as it is", "it"
+		}
+		notes = append(notes, fmt.Sprintf("%s, because something else is there: %s. Run again with --force to mount over %s", subject, summarizePaths(result.SkippedPaths), them))
+	}
+	for _, replaced := range result.ReplacedHooks {
+		notes = append(notes, fmt.Sprintf("the hooks from %s in %s were taken out, and the hooks from %s put in. A hooks file holds one source's hooks at a time; to run both, keep them in one source's hooks/hooks.json",
+			replaced.From, replaced.RelativePath, replaced.By))
+	}
+	return notes
+}
+
+// nothingNewLine is what a mount says when it placed no file. It returns
+// "" when files were placed.
+func nothingNewLine(result mount.Result) string {
+	switch {
+	case result.Linked > 0:
+		return ""
+	case result.Skipped > 0 && result.AlreadyLinked > 0:
+		return fmt.Sprintf("nothing new was mounted: %d %s left as %s, and the rest were already mounted",
+			result.Skipped, pluralize("file", result.Skipped)+wasWere(result.Skipped), itIsTheyAre(result.Skipped))
+	case result.Skipped > 0:
+		return fmt.Sprintf("nothing was mounted: %d %s left as %s",
+			result.Skipped, pluralize("file", result.Skipped)+wasWere(result.Skipped), itIsTheyAre(result.Skipped))
+	case result.AlreadyLinked > 0:
+		return "all requested files were already mounted"
+	}
+	return ""
+}
+
+func wasWere(count int) string {
+	if count == 1 {
+		return " was"
+	}
+	return " were"
+}
+
+func itIsTheyAre(count int) string {
+	if count == 1 {
+		return "it is"
+	}
+	return "they are"
 }
 
 // reportUnrecordedStash says so when the stash folder holds files csaw has

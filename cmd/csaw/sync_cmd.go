@@ -260,6 +260,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		return mount.Result{}, nil, err
 	}
 	var kept []string
+	replacedEarlier := false
 	if len(current.Entries) > 0 {
 		// The old mount goes only once the new one is known to be
 		// placeable.
@@ -267,14 +268,22 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 			return mount.Result{}, nil, err
 		}
 		removed, err := mount.Unmount(projectRoot, mount.Selection{})
-		reportNotRestored(removed)
+		reportNotRestored(projectRoot, removed)
 		if err != nil {
 			return mount.Result{}, nil, err
 		}
 		kept = removed.KeptModified
+		replacedEarlier = true
 	}
 	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force, setAside: setAside}, apply)
-	return result, append(kept, result.KeptModified...), err
+	if err != nil {
+		for _, path := range append(kept, result.KeptModified...) {
+			output.Warnf("kept your edits at %s", path)
+		}
+		return result, nil, partWayError(err, result, replacedEarlier)
+	}
+	reportMountNotes(result)
+	return result, append(kept, result.KeptModified...), nil
 }
 
 // mountMatchesLock reports whether the project already holds exactly what

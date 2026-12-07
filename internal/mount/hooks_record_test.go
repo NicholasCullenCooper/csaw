@@ -337,3 +337,50 @@ func TestAHooksFileCsawWritesAgainAfterItWasDeletedIsCsawsToRemove(t *testing.T)
 		})
 	}
 }
+
+// A hooks file holds one source's hooks at a time. When a later mount's
+// hooks take an earlier one's place, the result says so: for a file the
+// user is asked first, and here nothing asked.
+func TestApplyReportsHooksThatTookAnotherSourcesPlace(t *testing.T) {
+	root, project, paths := hooksProject(t)
+	first := hooksEntry(root, "team", ".claude/settings.local.json", "guard.sh")
+	second := hooksEntry(root, "other", ".claude/settings.local.json", "other.sh")
+
+	result, err := Apply(project, paths, []SourceEntry{first}, staticResolver{action: ConflictSkip})
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if len(result.ReplacedHooks) != 0 {
+		t.Fatalf("a first mount replaced nothing, got %v", result.ReplacedHooks)
+	}
+	// The same source again, with other hooks, is an update and not a
+	// replacement.
+	updated := hooksEntry(root, "team", ".claude/settings.local.json", "guard2.sh")
+	if result, err = Apply(project, paths, []SourceEntry{updated}, staticResolver{action: ConflictSkip}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if len(result.ReplacedHooks) != 0 {
+		t.Fatalf("a source's own newer hooks are not a replacement, got %v", result.ReplacedHooks)
+	}
+
+	if result, err = Apply(project, paths, []SourceEntry{second}, staticResolver{action: ConflictSkip}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	want := HooksReplaced{RelativePath: ".claude/settings.local.json", From: "team", By: "other"}
+	if len(result.ReplacedHooks) != 1 || result.ReplacedHooks[0] != want {
+		t.Fatalf("ReplacedHooks = %v, want %v", result.ReplacedHooks, want)
+	}
+}
+
+// What was skipped is named, so the command can say which files it left.
+func TestApplyNamesThePathsItSkipped(t *testing.T) {
+	project, paths, entry, _ := copyFixture(t)
+	writeProjectFile(t, project, ".claude/rules/go.md", "the project's\n")
+	result, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictSkip})
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if result.Skipped != 1 || len(result.SkippedPaths) != 1 || result.SkippedPaths[0] != ".claude/rules/go.md" {
+		t.Fatalf("Skipped = %d, SkippedPaths = %v", result.Skipped, result.SkippedPaths)
+	}
+}

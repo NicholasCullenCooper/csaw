@@ -271,6 +271,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	// noninteractive conflicts cannot clear the active context before failing.
 	var setAside map[string]bool
 	var keptEdits []string
+	replacedEarlier := false
 	// Records a stopped mount left for files it never wrote are settled
 	// before anything looks at the state.
 	if err := mount.Settle(projectRoot); err != nil {
@@ -294,11 +295,12 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 				return err
 			}
 			removed, err := mount.Unmount(projectRoot, mount.Selection{})
-			reportNotRestored(removed)
+			reportNotRestored(projectRoot, removed)
 			if err != nil {
 				return err
 			}
 			keptEdits = removed.KeptModified
+			replacedEarlier = true
 		}
 	}
 
@@ -320,7 +322,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		output.Warnf("kept your edits at %s", path)
 	}
 	if err != nil {
-		return err
+		// A mount that stops after it began has changed the project,
+		// and the error alone does not say so.
+		return partWayError(err, result, replacedEarlier)
 	}
 
 	displayState, err := recordProvenance(manager, paths, projectRoot, result.Sources)
@@ -329,8 +333,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 	writeLock(manager, paths, projectRoot, displayState)
 
-	if result.Linked == 0 && result.AlreadyLinked > 0 {
-		output.Infof("all requested files were already mounted")
+	if line := nothingNewLine(result); line != "" {
+		output.Infof("%s", line)
+		reportMountNotes(result)
 		noteGitTrackedMounts(cmd, projectRoot, displayState)
 		return nil
 	}
@@ -358,6 +363,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	if result.Stashed > 0 {
 		stats += fmt.Sprintf(" · %d stashed", result.Stashed)
 	}
+	if result.Skipped > 0 {
+		stats += fmt.Sprintf(" · %d left as %s", result.Skipped, itIsTheyAre(result.Skipped))
+	}
 	if toolDirCount := mountedToolDirCount(mountedFiles); toolDirCount > 0 {
 		stats += fmt.Sprintf(" · %d tool dirs", toolDirCount)
 	}
@@ -368,6 +376,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 
 	fmt.Println(tui.MountPanel(displayFiles, sourceNames, stats, hints))
+	reportMountNotes(result)
 	noteGitTrackedMounts(cmd, projectRoot, displayState)
 	// An interactive run asks which tools to write for. An unattended one
 	// falls back to the neutral layout, and should say so: a Claude Code
