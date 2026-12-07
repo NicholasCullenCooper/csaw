@@ -312,7 +312,7 @@ func mountedEntryIntact(lm linkmode.Mode, targetPath string, entry workspace.Mou
 	if entry.IsMerge() {
 		return true // user groups may coexist; Apply re-merges what is missing
 	}
-	if !entry.IsCopy() && linkmode.IsLink(lm, targetPath, entry.SourcePath) {
+	if !entry.IsCopy() && mount.IsMountedLink(lm, targetPath, entry.SourcePath) {
 		return true
 	}
 	// A plain file is csaw's copy, edited or not, or what an editor left

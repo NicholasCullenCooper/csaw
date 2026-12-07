@@ -92,6 +92,9 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 		return err
 	}
 
+	if err := mount.Settle(projectRoot); err != nil {
+		return err
+	}
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return err
@@ -206,6 +209,9 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 		return fmt.Errorf("this worktree has no %s, and the main checkout (%s) has nothing mounted to copy. Mount a profile with csaw use <profile>", lock.RelPath, mainRoot)
 	}
 
+	if err := mount.Settle(projectRoot); err != nil {
+		return err
+	}
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return err

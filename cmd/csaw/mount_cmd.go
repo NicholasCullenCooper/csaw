@@ -271,6 +271,11 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	// noninteractive conflicts cannot clear the active context before failing.
 	var setAside map[string]bool
 	var keptEdits []string
+	// Records a stopped mount left for files it never wrote are settled
+	// before anything looks at the state.
+	if err := mount.Settle(projectRoot); err != nil {
+		return err
+	}
 	if !options.keep {
 		currentState, err := workspace.ReadMountState(projectRoot)
 		if err != nil {

@@ -204,7 +204,7 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 			entry.SourcePath = newSourcePath
 		default:
 			if _, err := os.Lstat(targetPath); err == nil {
-				if !linkmode.IsLink(lm, targetPath, entry.SourcePath) {
+				if !mount.IsMountedLink(lm, targetPath, entry.SourcePath) {
 					return updated, fmt.Errorf("cannot update %s after unpin: target is no longer the expected csaw link", entry.RelativePath)
 				}
 				if err := os.Remove(targetPath); err != nil {

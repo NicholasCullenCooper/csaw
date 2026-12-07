@@ -25,6 +25,11 @@ type ManifestEntry struct {
 	// executable and a read-only file read-only. Zero in a manifest
 	// written before this was recorded, which restores as 0644.
 	Mode uint32 `json:"mode,omitempty"`
+	// Name is the original's own name on disk when it differs from the
+	// mounted path in case alone, which a disk that ignores case allows:
+	// the project's Agents.md under a mounted AGENTS.md. The original
+	// comes back under this name.
+	Name string `json:"name,omitempty"`
 }
 
 type Manifest map[string]ManifestEntry
@@ -123,7 +128,7 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 	// does not record, is not csaw's to overwrite: it may be the only copy
 	// of an original whose record was lost. It is moved to a name of its
 	// own first.
-	if err := moveUnrecordedCopyAside(store, projectRoot, relativePath, stashPath); err != nil {
+	if err := moveUnrecordedCopyAside(store, projectRoot, relativePath, stashPath, absolutePath); err != nil {
 		return err
 	}
 
@@ -148,6 +153,7 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 			SourcePath: sourcePath,
 			StashedAt:  time.Now().UTC().Format(time.RFC3339),
 			LinkTarget: linkTarget,
+			Name:       otherSpelling(absolutePath),
 		}
 		return store.WriteManifest(projectRoot, manifest)
 	}
@@ -177,8 +183,40 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 		StashedAt:  time.Now().UTC().Format(time.RFC3339),
 		Size:       info.Size(),
 		Mode:       uint32(info.Mode().Perm()),
+		Name:       otherSpelling(absolutePath),
 	}
 	return store.WriteManifest(projectRoot, manifest)
+}
+
+// otherSpelling returns the name the file at path has on disk when that is
+// not the name path gives it, and "" when the two agree.
+func otherSpelling(path string) string {
+	base := filepath.Base(path)
+	names, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return ""
+	}
+	found := ""
+	for _, name := range names {
+		if name.Name() == base {
+			return ""
+		}
+		if strings.EqualFold(name.Name(), base) {
+			found = name.Name()
+		}
+	}
+	return found
+}
+
+// restorePath returns where an original goes back: its mounted path, under
+// the name it had when that differs in case alone. The name comes from the
+// manifest, which is a file in the project like any other, so nothing but
+// another spelling of the same name is taken from it.
+func restorePath(absolutePath string, entry ManifestEntry) string {
+	if entry.Name == "" || entry.Name == filepath.Base(absolutePath) || !strings.EqualFold(entry.Name, filepath.Base(absolutePath)) {
+		return absolutePath
+	}
+	return filepath.Join(filepath.Dir(absolutePath), entry.Name)
 }
 
 // checkStashName refuses to set aside a project path whose copy would land
@@ -223,7 +261,7 @@ func ownStashName(relativePath string) bool {
 // moveUnrecordedCopyAside renames whatever sits at stashPath to a free
 // numbered name beside it, unless the manifest records it as the original
 // for relativePath, in which case it is csaw's to replace.
-func moveUnrecordedCopyAside(store StateStore, projectRoot string, relativePath string, stashPath string) error {
+func moveUnrecordedCopyAside(store StateStore, projectRoot string, relativePath string, stashPath string, absolutePath string) error {
 	if _, err := os.Lstat(stashPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -235,6 +273,12 @@ func moveUnrecordedCopyAside(store StateStore, projectRoot string, relativePath 
 		return err
 	}
 	if _, recorded := manifestKey(manifest, relativePath); recorded {
+		return nil
+	}
+	// A copy with the very bytes of the file about to be set aside is
+	// what a run leaves when it is stopped between the copy and its
+	// record. Writing the same bytes over it loses nothing.
+	if sameBytes(stashPath, absolutePath) {
 		return nil
 	}
 	free, err := freeName(stashPath)
@@ -287,6 +331,7 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 	if err != nil {
 		return false, err
 	}
+	absolutePath = restorePath(absolutePath, entry)
 
 	// A link that was set aside comes back as the link it was.
 	if entry.LinkTarget != "" {
@@ -495,7 +540,7 @@ func UnrecordedStashFiles(store StateStore, projectRoot string) ([]string, error
 		if ownStashName(rel) || recorded[rel] {
 			return nil
 		}
-		if strings.Contains(filepath.Base(path), ".csaw-tmp-") {
+		if runtime.IsTempName(filepath.Base(path)) {
 			return nil // a write that was cut short; never held the only copy
 		}
 		found = append(found, rel)
@@ -534,12 +579,58 @@ func CleanupStash(store StateStore, projectRoot string) error {
 		switch entry.Name() {
 		case runtime.ManifestName, mountStateFileName:
 			continue
-		default:
+		}
+		// Empty folders and the temporary files of a write that was cut
+		// short are what a stopped run leaves. Neither ever held the
+		// only copy of anything, so neither keeps the stash alive.
+		if !onlyLeftovers(filepath.Join(StashDir(projectRoot), entry.Name())) {
 			return nil
 		}
 	}
 
 	return os.RemoveAll(StashDir(projectRoot))
+}
+
+// SweepStashTemps removes the temporary files a stopped csaw left anywhere
+// in the stash. Only csaw writes there, and each such file was to be
+// renamed over a file that is still in its place.
+func SweepStashTemps(projectRoot string) {
+	stashDir := StashDir(projectRoot)
+	if info, err := os.Lstat(stashDir); err != nil || !info.IsDir() {
+		return
+	}
+	_ = filepath.WalkDir(stashDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			runtime.RemoveStaleTempsIn(path)
+		}
+		return nil
+	})
+}
+
+// onlyLeftovers reports whether path is nothing but what a stopped csaw
+// leaves in the stash: one of its temporary files, or a folder that holds
+// only those and other such folders.
+func onlyLeftovers(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() {
+		return info.Mode().IsRegular() && runtime.IsTempName(filepath.Base(path))
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !onlyLeftovers(filepath.Join(path, entry.Name())) {
+			return false
+		}
+	}
+	return true
 }
 
 func ReadExclude(projectRoot string) ([]string, error) {
@@ -722,17 +813,49 @@ func FindMountedLinks(root string, csawRoot string) ([]MountedLink, error) {
 	return links, err
 }
 
-// DropStashedIfSame forgets the original set aside for relativePath when
-// the project already holds that same file: the record and the stashed copy
-// go, and the project file is left as it is. It reports whether it did.
-// Anything else at the path, or an original that was a link, is left alone.
-func DropStashedIfSame(store StateStore, projectRoot string, relativePath string) (bool, error) {
+// sameBytes reports whether two paths are both plain files with the same
+// content.
+func sameBytes(left string, right string) bool {
+	for _, path := range []string{left, right} {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	have, err := FileSHA256(left)
+	if err != nil {
+		return false
+	}
+	other, err := FileSHA256(right)
+	return err == nil && have == other
+}
+
+// holdsOriginal reports whether what is at absolutePath is the original
+// the manifest entry records: the link it describes, or a plain file with
+// the bytes of the stashed copy.
+func holdsOriginal(absolutePath string, stashPath string, entry ManifestEntry) bool {
+	if entry.LinkTarget != "" {
+		info, err := os.Lstat(absolutePath)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+		target, err := os.Readlink(absolutePath)
+		return err == nil && target == entry.LinkTarget
+	}
+	return sameBytes(absolutePath, stashPath)
+}
+
+// HoldsStashedOriginal reports whether the project still has, at
+// relativePath, the very original csaw has set aside for that path. A
+// mount stopped between recording a file and removing it leaves that. What
+// is there is then not something new to keep: it is the original, and its
+// copy or record is already safe.
+func HoldsStashedOriginal(store StateStore, projectRoot string, relativePath string) (bool, error) {
 	manifest, err := store.ReadManifest(projectRoot)
 	if err != nil {
 		return false, err
 	}
 	key, ok := manifestKey(manifest, relativePath)
-	if !ok || manifest[key].LinkTarget != "" {
+	if !ok {
 		return false, nil
 	}
 	absolutePath, err := ProjectPath(projectRoot, relativePath)
@@ -743,25 +866,73 @@ func DropStashedIfSame(store StateStore, projectRoot string, relativePath string
 	if err != nil {
 		return false, err
 	}
-	for _, path := range []string{absolutePath, stashPath} {
-		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-			return false, nil
+	return holdsOriginal(absolutePath, stashPath, manifest[key]), nil
+}
+
+// DropCopiesOfFilesInPlace removes from the stash each copy the manifest
+// does not record whose bytes are those of the project's file at the same
+// path. A run stopped between restoring an original and deleting its copy,
+// or between copying a file aside and recording it, leaves one. A copy
+// that differs from the file in place, or has no file in place, stays: it
+// may be the only copy of something. So does one whose path is mounted:
+// the file in place is then csaw's, which goes on unmount, and the copy
+// may be all that is left of the project's own.
+func DropCopiesOfFilesInPlace(store StateStore, projectRoot string, mounted func(relativePath string) bool) error {
+	unrecorded, err := UnrecordedStashFiles(store, projectRoot)
+	if err != nil {
+		return err
+	}
+	for _, rel := range unrecorded {
+		if mounted != nil && mounted(rel) {
+			continue
 		}
+		absolutePath, err := ProjectPath(projectRoot, rel)
+		if err != nil {
+			continue
+		}
+		stashPath, err := stashedPath(projectRoot, rel)
+		if err != nil || !sameBytes(absolutePath, stashPath) {
+			continue
+		}
+		if err := os.Remove(stashPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		removeEmptyStashDirs(projectRoot, filepath.Dir(stashPath))
 	}
-	have, err := FileSHA256(absolutePath)
+	return nil
+}
+
+// DropStashedIfSame forgets the original set aside for relativePath when
+// the project already holds that same file: the record and the stashed copy
+// go, and the project file is left as it is. It reports whether it did.
+// Anything else at the path, or an original that was a link, is left alone.
+func DropStashedIfSame(store StateStore, projectRoot string, relativePath string) (bool, error) {
+	manifest, err := store.ReadManifest(projectRoot)
 	if err != nil {
 		return false, err
 	}
-	kept, err := FileSHA256(stashPath)
-	if err != nil {
-		return false, err
-	}
-	if have != kept {
+	key, ok := manifestKey(manifest, relativePath)
+	if !ok {
 		return false, nil
 	}
+	absolutePath, err := ProjectPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
+	stashPath, err := stashedPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
+	if !holdsOriginal(absolutePath, stashPath, manifest[key]) {
+		return false, nil
+	}
+	linked := manifest[key].LinkTarget != ""
 	delete(manifest, key)
 	if err := store.WriteManifest(projectRoot, manifest); err != nil {
 		return false, err
+	}
+	if linked {
+		return true, nil // a link is recorded, not copied: nothing to remove
 	}
 	if err := os.Remove(stashPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return true, err

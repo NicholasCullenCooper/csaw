@@ -466,3 +466,71 @@ func TestSourceInfosRecordsOriginURLForALocalGitSource(t *testing.T) {
 		t.Fatalf("notes URL = %q, want empty", got)
 	}
 }
+
+// An unmount stopped right after it deleted the lock left the lock's line
+// in the exclude file and the empty .csaw folder, and no later unmount took
+// them out: with no lock, there was nothing it thought it had to do.
+func TestRemoveUntrackedFinishesWhatAStoppedUnmountLeft(t *testing.T) {
+	project := newGitProject(t)
+	ctx := context.Background()
+
+	if err := Save(ctx, git.ExecGit{}, project, sampleLock()); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	// Stopped here: the lock is gone, its line and folder are not.
+	if err := Remove(project); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if !excludeHasLock(t, project) {
+		t.Fatal("setup: the exclude entry should still be there")
+	}
+
+	removed, err := RemoveUntracked(ctx, git.ExecGit{}, project)
+	if err != nil || removed {
+		t.Fatalf("RemoveUntracked() = %v, %v; want no lock removed and no error", removed, err)
+	}
+	if excludeHasLock(t, project) {
+		t.Fatal("the exclude entry hides a lock that is not there")
+	}
+	if _, err := os.Lstat(filepath.Join(project, DirName)); !os.IsNotExist(err) {
+		t.Fatalf(".csaw should be gone, stat err = %v", err)
+	}
+}
+
+// With no lock, a .csaw folder that holds something else stays, and so does
+// one that is a link.
+func TestRemoveUntrackedWithNoLockKeepsWhatIsNotItsOwn(t *testing.T) {
+	t.Run("a policy", func(t *testing.T) {
+		project := newGitProject(t)
+		policy := filepath.Join(project, DirName, "policy.yml")
+		if err := os.MkdirAll(filepath.Dir(policy), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(policy, []byte("require_lock: false\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RemoveUntracked(context.Background(), git.ExecGit{}, project); err != nil {
+			t.Fatalf("RemoveUntracked() error = %v", err)
+		}
+		if _, err := os.Stat(policy); err != nil {
+			t.Fatalf("policy.yml should survive, stat err = %v", err)
+		}
+	})
+	t.Run("a link", func(t *testing.T) {
+		project := newGitProject(t)
+		elsewhere := filepath.Join(project, "shared")
+		if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(project, DirName)
+		if err := os.Symlink("shared", link); err != nil {
+			t.Skipf("cannot make a symlink here: %v", err)
+		}
+		if _, err := RemoveUntracked(context.Background(), git.ExecGit{}, project); err != nil {
+			t.Fatalf("RemoveUntracked() error = %v", err)
+		}
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the .csaw link should be left alone, stat err = %v", err)
+		}
+	})
+}

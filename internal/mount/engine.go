@@ -61,6 +61,15 @@ type Result struct {
 	Sources []string
 }
 
+// recordChanges reports whether placing next where prior is recorded puts
+// other content there, or the same content from somewhere else.
+func recordChanges(prior workspace.MountedStateEntry, next workspace.MountedStateEntry) bool {
+	return prior.SourceName != next.SourceName ||
+		prior.SourcePath != next.SourcePath ||
+		prior.Mode != next.Mode ||
+		prior.ContentSHA256 != next.ContentSHA256
+}
+
 // Apply places entries using the default mount mode (copy).
 func Apply(projectRoot string, paths runtime.Paths, entries []SourceEntry, resolver ConflictResolver) (Result, error) {
 	return ApplyWithOptions(projectRoot, paths, entries, resolver, ApplyOptions{Mode: DefaultMountMode})
@@ -89,6 +98,10 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 
 	currentState, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
+		return Result{}, err
+	}
+	currentState, _ = settlePending(projectRoot, linkmode.Detect(), currentState)
+	if err := checkSpellings(projectRoot, entries, currentState.Entries); err != nil {
 		return Result{}, err
 	}
 	currentState.Tools = workspace.AddUnique(currentState.Tools, options.Tools...)
@@ -156,7 +169,55 @@ func ValidateTargets(projectRoot string, entries []SourceEntry) error {
 			return err
 		}
 	}
-	return nil
+	return checkSpellings(projectRoot, entries, nil)
+}
+
+// ignoresCase reports whether the project's disk takes names that differ
+// only in case for the same file, as the usual macOS and Windows disks do.
+// Every project has a .git at its root, so that is what it asks about.
+func ignoresCase(projectRoot string) bool {
+	lower, err := os.Lstat(filepath.Join(projectRoot, ".git"))
+	if err != nil {
+		return false
+	}
+	upper, err := os.Lstat(filepath.Join(projectRoot, ".GIT"))
+	return err == nil && os.SameFile(lower, upper)
+}
+
+// checkSpellings refuses a mount in which two paths differ only by case on
+// a disk that ignores case: two entries of the mount, or an entry and a
+// file that is already mounted. They would be one file, and csaw keeps its
+// records by name: it would take its own first copy for the project's file
+// and lose track of the real original.
+func checkSpellings(projectRoot string, entries []SourceEntry, mounted []workspace.MountedStateEntry) error {
+	type owner struct{ path, from string }
+	seen := map[string]owner{}
+	var first *[2]owner
+	note := func(path string, from string) {
+		if path == "" {
+			return
+		}
+		path = runtime.NormalizeRegistryPath(path)
+		key := strings.ToLower(path)
+		if earlier, ok := seen[key]; ok {
+			if earlier.path != path && first == nil {
+				first = &[2]owner{earlier, {path, from}}
+			}
+			return
+		}
+		seen[key] = owner{path, from}
+	}
+	for _, entry := range mounted {
+		note(entry.RelativePath, "already mounted from "+entry.SourceName)
+	}
+	for _, entry := range entries {
+		note(entry.RelativePath, "from "+entry.SourceName)
+	}
+	if first == nil || !ignoresCase(projectRoot) {
+		return nil
+	}
+	return fmt.Errorf("%s (%s) and %s (%s) are the same file on this disk, which does not tell upper case from lower. csaw cannot mount both. Leave one out with the profile or .csawignore, or, if one of them is already mounted, unmount it first",
+		first[0].path, first[0].from, first[1].path, first[1].from)
 }
 
 // persistMountState writes the mount state after an apply. The restore
@@ -238,13 +299,17 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 		if _, err := os.Lstat(targetPath); !os.IsNotExist(err) {
 			continue
 		}
-		if _, recorded := mountedEntryAt(currentState, entry.RelativePath); recorded {
+		// A record a stopped run made ahead for this path is made again:
+		// the source may have moved on since, and the record has to say
+		// what this run will write.
+		if prior, recorded := mountedEntryAt(currentState, entry.RelativePath); recorded && !prior.Pending {
 			continue
 		}
 		stateEntry, err := toMountedStateEntry(entry, mode)
 		if err != nil {
 			return result, err
 		}
+		stateEntry.Pending = true
 		currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
 		ahead[entry.RelativePath] = true
 	}
@@ -276,7 +341,9 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				return result, err
 			}
 			if changed {
-				currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
+				notYet := stateEntry
+				notYet.Pending = true
+				currentState = workspace.UpsertMountedEntry(currentState, notYet)
 				ahead[entry.RelativePath] = true
 				if err := workspace.WriteMountState(projectRoot, currentState); err != nil {
 					return result, err
@@ -323,6 +390,16 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 			mine := placed && untouchedPlacement(lm, targetPath, placedEntry)
 			edited := placed && !mine && editedPlacement(targetPath, placedEntry)
 			sameSource := placed && placedEntry.SourceName == entry.SourceName
+			// stillOriginal: the original for this path is aside and
+			// the path still holds that very original. A mount stopped
+			// between recording a file and removing it leaves that.
+			stillOriginal := false
+			if aside && !mine {
+				stillOriginal, err = workspace.HoldsStashedOriginal(store, projectRoot, entry.RelativePath)
+				if err != nil {
+					return result, err
+				}
+			}
 
 			switch {
 			case same && (placed || aside):
@@ -369,7 +446,7 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 						SourceName:   entry.SourceName,
 						SourcePath:   entry.FullPath,
 						TargetPath:   targetPath,
-						KeptAsEdit:   !mine && (edited || aside),
+						KeptAsEdit:   !mine && !stillOriginal && (edited || aside),
 					}
 					if mine {
 						conflict.MountedFrom = placedEntry.SourceName
@@ -393,6 +470,13 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				case mine:
 					// A file csaw mounted from another source. Nothing
 					// of the user's is in it.
+					if err := os.Remove(targetPath); err != nil {
+						return result, err
+					}
+				case stillOriginal:
+					// The original itself, already safe aside. It only
+					// has to make room; keeping it as an edit would
+					// duplicate it.
 					if err := os.Remove(targetPath); err != nil {
 						return result, err
 					}
@@ -432,11 +516,21 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 		}
 
 		// The path is clear. A path csaw has no record for is recorded
-		// now, before the file goes in.
+		// now, before the file goes in. So is one whose record is about
+		// to say something else: another source's file, or a newer one.
+		// Stopped after the write, the old record would call the new
+		// file an edited copy of the old one.
 		stateEntry, err := toMountedStateEntry(entry, mode)
-		if err == nil && !recorded {
-			currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
-			ahead[entry.RelativePath] = true
+		if err == nil && (!recorded || recordChanges(prior, stateEntry)) {
+			notYet := stateEntry
+			notYet.Pending = true
+			currentState = workspace.UpsertMountedEntry(currentState, notYet)
+			if !recorded {
+				// A record that replaces an earlier one stays if the
+				// file cannot be placed: the path's exclude line and
+				// its original, if one is aside, still hang on it.
+				ahead[entry.RelativePath] = true
+			}
 			err = workspace.WriteMountState(projectRoot, currentState)
 		}
 		if err == nil {
@@ -602,10 +696,96 @@ func alreadyMounted(lm linkmode.Mode, mode MountMode, targetPath string, entry S
 		sourceHash, err := workspace.FileSHA256(entry.FullPath)
 		return err == nil && actualHash == sourceHash
 	}
-	if !linkmode.IsLink(lm, targetPath, entry.FullPath) {
+	return IsMountedLink(lm, targetPath, entry.FullPath)
+}
+
+// settlePending decides what each record made ahead of its file stands
+// for now. csaw writes a record before the file it describes, so a run
+// stopped in between leaves records for paths it never wrote to. Such a
+// record still holds while its path is empty: csaw meant to fill it. Once
+// something is there, the record is right only if that something is what it
+// describes, the same bytes or the same link; csaw writes a file whole or
+// not at all. Anything else was put there since by the user, the record is
+// dropped, and the file is the project's from then on.
+//
+// The one case this cannot tell apart is a file the user made at such a
+// path with exactly the bytes csaw would have written. It is taken for
+// csaw's; the same bytes are still in the source.
+func settlePending(projectRoot string, lm linkmode.Mode, state workspace.MountState) (workspace.MountState, bool) {
+	changed := false
+	var void []string
+	for index := range state.Entries {
+		entry := &state.Entries[index]
+		if !entry.Pending {
+			continue
+		}
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Lstat(targetPath); err != nil {
+			continue
+		}
+		if entry.IsMerge() {
+			own, err := ownHooks(*entry)
+			if err != nil {
+				continue
+			}
+			present, _, err := hooks.Inspect(targetPath, own)
+			if err != nil {
+				continue
+			}
+			if present == 0 {
+				// The hooks never went in. The file is someone else's.
+				void = append(void, entry.RelativePath)
+			} else {
+				entry.Pending = false
+			}
+			changed = true
+			continue
+		}
+		if untouchedPlacement(lm, targetPath, *entry) {
+			entry.Pending = false
+		} else {
+			void = append(void, entry.RelativePath)
+		}
+		changed = true
+	}
+	for _, relativePath := range void {
+		// The line that hides the path from git goes while the record
+		// still names it.
+		_, _ = workspace.ReleaseExclusion(projectRoot, relativePath)
+	}
+	if len(void) > 0 {
+		state = workspace.RemoveMountedEntries(state, void)
+	}
+	return state, changed
+}
+
+// Settle applies settlePending to the project's mount state on disk.
+// Commands that look at the state before they mount call it first, so what
+// they see is what the mount will act on.
+func Settle(projectRoot string) error {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return err
+	}
+	settled, changed := settlePending(projectRoot, linkmode.Detect(), state)
+	if !changed {
+		return nil
+	}
+	return workspace.WriteMountState(projectRoot, settled)
+}
+
+// IsMountedLink reports whether targetPath holds the link csaw makes for
+// sourcePath. A link that points anywhere else is not csaw's, whatever the
+// mount state says about the path: the user put it there, and it is theirs
+// to keep.
+func IsMountedLink(lm linkmode.Mode, targetPath string, sourcePath string) bool {
+	if !linkmode.IsLink(lm, targetPath, sourcePath) {
 		return false
 	}
-	healthy, _ := linkmode.Verify(lm, targetPath, entry.FullPath, runtime.PathsEqual)
+	healthy, _ := linkmode.Verify(lm, targetPath, sourcePath, runtime.PathsEqual)
 	return healthy
 }
 
@@ -639,7 +819,7 @@ func untouchedPlacement(lm linkmode.Mode, targetPath string, placed workspace.Mo
 		return false
 	}
 	if !placed.IsCopy() {
-		return linkmode.IsLink(lm, targetPath, placed.SourcePath)
+		return IsMountedLink(lm, targetPath, placed.SourcePath)
 	}
 	info, err := os.Lstat(targetPath)
 	if err != nil || !info.Mode().IsRegular() {
@@ -703,6 +883,16 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 	if err != nil {
 		return Result{}, err
 	}
+	lm := linkmode.Detect()
+	// A record a stopped mount made ahead of its file is settled first:
+	// what is at such a path now may be the user's, and then it is not
+	// csaw's to remove.
+	if settled, changed := settlePending(projectRoot, lm, state); changed {
+		state = settled
+		if err := workspace.WriteMountState(projectRoot, state); err != nil {
+			return Result{}, err
+		}
+	}
 
 	selected, err := filterMountedStateEntries(state.Entries, selection)
 	if err != nil {
@@ -711,7 +901,6 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 	// Its own copy: state.Entries is rewritten as paths are dropped below.
 	selected = append([]workspace.MountedStateEntry(nil), selected...)
 
-	lm := linkmode.Detect()
 	store := workspace.FileStateStore{}
 
 	// What can be known to fail is settled before anything is removed.
@@ -747,6 +936,7 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 		}
 		state = workspace.RemoveMountedEntries(state, removedPaths)
 		_ = workspace.WriteMountState(projectRoot, state)
+		removeTempsBeside(projectRoot, removedPaths)
 		cleanupEmptyDirs(projectRoot, removedPaths)
 	}()
 
@@ -794,7 +984,7 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 					result.KeptModified = append(result.KeptModified, kept)
 				}
 				result.Removed++
-			case !entry.IsCopy() && linkmode.IsLink(lm, targetPath, entry.SourcePath):
+			case !entry.IsCopy() && IsMountedLink(lm, targetPath, entry.SourcePath):
 				if err := os.Remove(targetPath); err != nil {
 					return result, err
 				}
@@ -870,6 +1060,16 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 		return result, err
 	}
 
+	// A copy the manifest does not record, with the bytes of the file
+	// in place, is what a stopped run leaves. It has nothing to add.
+	stillMounted := func(relativePath string) bool {
+		_, mounted := mountedEntryAt(state, relativePath)
+		return mounted
+	}
+	if err := workspace.DropCopiesOfFilesInPlace(store, projectRoot, stillMounted); err != nil {
+		return result, err
+	}
+	workspace.SweepStashTemps(projectRoot)
 	if err := workspace.CleanupStash(store, projectRoot); err != nil {
 		return result, err
 	}
@@ -879,9 +1079,26 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 		}
 	}
 
+	removeTempsBeside(projectRoot, removedPaths)
+	// The exclude file is rewritten on most runs, which clears what a
+	// stopped write of it left. An unmount with no line to take out does
+	// not rewrite it, so it looks here.
+	if excludePath, err := workspace.ExcludePath(projectRoot); err == nil {
+		runtime.RemoveStaleTemps(excludePath)
+	}
 	cleanupEmptyDirs(projectRoot, removedPaths)
 
 	return result, nil
+}
+
+// removeTempsBeside removes, beside each path that is no longer mounted,
+// the temporary files a stopped csaw left while writing it.
+func removeTempsBeside(projectRoot string, relativePaths []string) {
+	for _, relativePath := range relativePaths {
+		if targetPath, err := workspace.ProjectPath(projectRoot, relativePath); err == nil {
+			runtime.RemoveStaleTemps(targetPath)
+		}
+	}
 }
 
 // sameAsSource reports whether hash is that of the entry's source file as
@@ -1018,6 +1235,7 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 	}
 
 	lm := linkmode.Detect()
+	state, stateChanged := settlePending(projectRoot, lm, state)
 
 	statuses = drift.InspectMountState(projectRoot, state, lm)
 
@@ -1025,7 +1243,6 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 	for i, entry := range state.Entries {
 		entryIndex[entry.RelativePath] = i
 	}
-	stateChanged := false
 	refreshed := make(map[string]bool)
 	// However this ends, the state on disk says what was refreshed. A
 	// copy written here and left with its old hash on record would look
@@ -1127,6 +1344,11 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 			if err := linkmode.Create(lm, entry.SourcePath, targetPath); err != nil {
 				return result, statuses, err
 			}
+		}
+		if entry.Pending {
+			// A record a stopped mount made ahead: its file is in now.
+			entry.Pending = false
+			stateChanged = true
 		}
 		if _, err := workspace.AddExclusion(projectRoot, status.RelativePath); err != nil {
 			return result, statuses, err

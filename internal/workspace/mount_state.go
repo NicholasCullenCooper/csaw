@@ -46,6 +46,12 @@ type MountedStateEntry struct {
 	// file had before csaw merged into it, encoded like Content. They are
 	// the project's own, and unmount leaves them where they are.
 	AlreadyThere string `json:"already_there,omitempty"`
+	// Pending marks a record that was written before its file, which is
+	// how every record starts. It is cleared once the file is in place. A
+	// run stopped in between leaves it set, and then the record counts as
+	// csaw's only while the path is empty or holds exactly what the record
+	// says: anything else at the path was put there by someone else.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // ModeMergeHooks marks an entry whose Content is an owned hooks fragment

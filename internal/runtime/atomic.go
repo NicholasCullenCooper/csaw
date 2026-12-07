@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -81,8 +83,10 @@ func WriteFileAtomicThroughLink(path string, data []byte, perm os.FileMode) erro
 // know ahead of time and that is created only if nothing is there, so a
 // link planted at a guessable temporary name is never written through.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	// A csaw that was stopped mid-write left its temporary file here.
+	RemoveStaleTemps(path)
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".csaw-tmp-*")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+tempMark+strconv.Itoa(os.Getpid())+"-*")
 	if err != nil {
 		return err
 	}
@@ -125,4 +129,74 @@ func renameOver(from string, to string) error {
 		}
 	}
 	return err
+}
+
+// tempMark is what every temporary file csaw writes has in its name:
+// .<name>.csaw-tmp-<pid>-<random>, beside the file it will become.
+const tempMark = ".csaw-tmp-"
+
+// staleTempAge is how old a temporary file has to be before csaw removes
+// it without knowing whether the process that made it is still running.
+// No write of csaw's takes anywhere near this long.
+const staleTempAge = time.Hour
+
+// IsTempName reports whether name is that of a temporary file csaw wrote.
+func IsTempName(name string) bool {
+	return strings.HasPrefix(name, ".") && strings.Contains(name, tempMark)
+}
+
+// RemoveStaleTemps removes the temporary files a stopped csaw left beside
+// path: those named for path whose process is no longer running, or that
+// are older than any write could be. One a running csaw is still writing
+// is left alone. Such a file never held the only copy of anything; it is
+// written first and renamed into place after.
+func RemoveStaleTemps(path string) {
+	removeStaleTemps(filepath.Dir(path), "."+filepath.Base(path)+tempMark)
+}
+
+// RemoveStaleTempsIn is RemoveStaleTemps for every file of a folder that
+// only csaw writes into.
+func RemoveStaleTempsIn(dir string) {
+	removeStaleTemps(dir, "")
+}
+
+// removeStaleTemps removes the stale temporary files in dir whose names
+// start with prefix; with no prefix, all of them.
+func removeStaleTemps(dir string, prefix string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !IsTempName(name) || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		suffix := name[strings.LastIndex(name, tempMark)+len(tempMark):]
+		if !staleTemp(suffix, info.ModTime()) {
+			continue
+		}
+		os.Remove(filepath.Join(dir, name))
+	}
+}
+
+// staleTemp decides from the end of a temporary file's name, <pid>-<random>
+// or, for one an older csaw wrote, <random> alone, and from its age.
+func staleTemp(suffix string, modified time.Time) bool {
+	if time.Since(modified) > staleTempAge {
+		return true
+	}
+	owner, _, found := strings.Cut(suffix, "-")
+	if !found {
+		return false
+	}
+	pid, err := strconv.Atoi(owner)
+	if err != nil || pid <= 0 {
+		return false
+	}
+	return pid != os.Getpid() && !processRunning(pid)
 }

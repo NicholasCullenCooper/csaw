@@ -176,12 +176,20 @@ func SetVisibility(ctx context.Context, g git.Git, projectRoot string) error {
 // its exclude entry and the .csaw directory if that leaves it empty. A
 // tracked lock is left alone, and so is any lock when git can't say whether
 // it is tracked. It reports whether it removed the lock.
+//
+// With no lock there, it still takes out the exclude entry and the empty
+// directory: an unmount stopped right after deleting the lock leaves both,
+// and the entry would go on hiding a path that holds nothing.
 func RemoveUntracked(ctx context.Context, g git.Git, projectRoot string) (bool, error) {
-	if _, err := os.Stat(Path(projectRoot)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+	if _, err := os.Lstat(Path(projectRoot)); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
 		}
-		return false, err
+		if _, err := workspace.ReleaseExclusion(projectRoot, RelPath); err != nil {
+			return false, err
+		}
+		removeEmptyDir(projectRoot)
+		return false, nil
 	}
 	tracked, err := Tracked(ctx, g, projectRoot)
 	if err != nil {
@@ -196,9 +204,21 @@ func RemoveUntracked(ctx context.Context, g git.Git, projectRoot string) (bool, 
 	if _, err := workspace.ReleaseExclusion(projectRoot, RelPath); err != nil {
 		return true, err
 	}
-	// Fails harmlessly when .csaw still holds other files, such as policy.yml.
-	_ = os.Remove(filepath.Join(projectRoot, DirName))
+	removeEmptyDir(projectRoot)
 	return true, nil
+}
+
+// removeEmptyDir removes the .csaw directory when nothing is left in it
+// but what a stopped write of the lock left. It fails harmlessly when the
+// directory still holds other files, such as policy.yml, and leaves a
+// .csaw that is a link alone.
+func removeEmptyDir(projectRoot string) {
+	dir := filepath.Join(projectRoot, DirName)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return
+	}
+	runtime.RemoveStaleTemps(Path(projectRoot))
+	_ = os.Remove(dir)
 }
 
 // keepURLSpelling writes each source's URL the way the existing lock spells

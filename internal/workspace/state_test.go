@@ -3,8 +3,10 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
@@ -158,5 +160,107 @@ func TestRemoveExclusionCleansUpAccumulatedBlankLines(t *testing.T) {
 	got, _ := os.ReadFile(excludePath)
 	if string(got) != "# *~\n" {
 		t.Fatalf("exclude = %q, want the blank run removed", got)
+	}
+}
+
+// The manifest is a file in the project like any other. A name in it is
+// used only when it is another spelling of the path's own name.
+func TestRestorePathTakesOnlyAnotherSpellingOfTheSameName(t *testing.T) {
+	dir := filepath.Join("project", ".claude")
+	mounted := filepath.Join(dir, "CLAUDE.md")
+	for name, want := range map[string]string{
+		"":                   mounted,
+		"CLAUDE.md":          mounted,
+		"Claude.md":          filepath.Join(dir, "Claude.md"),
+		"claude.MD":          filepath.Join(dir, "claude.MD"),
+		"other.md":           mounted,
+		"../CLAUDE.md":       mounted,
+		"../../.git/config":  mounted,
+		"sub/Claude.md":      mounted,
+		"/etc/passwd":        mounted,
+		"Claude.md/../../x":  mounted,
+		"CLAUDE.md ":         mounted,
+		"C:\\Users\\x\\a.md": mounted,
+	} {
+		if got := restorePath(mounted, ManifestEntry{Name: name}); got != want {
+			t.Errorf("restorePath with name %q = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A stash that holds only what a stopped run leaves, empty folders and
+// csaw's own temporary files, is removed. One real file in it keeps it.
+func TestCleanupStashSeesThroughWhatAStoppedRunLeaves(t *testing.T) {
+	project := t.TempDir()
+	stashDir := StashDir(project)
+	for _, dir := range []string{"modified", filepath.Join(".claude", "rules")} {
+		if err := os.MkdirAll(filepath.Join(stashDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	temps := []string{
+		".mount-state.json.csaw-tmp-1-2",
+		".manifest.json.csaw-tmp-12345",
+		filepath.Join(".claude", "rules", ".go.md.csaw-tmp-3-4"),
+	}
+	for _, name := range temps {
+		if err := os.WriteFile(filepath.Join(stashDir, name), []byte("half"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := filepath.Join(stashDir, ".claude", "rules", "mine.md")
+	if err := os.WriteFile(kept, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CleanupStash(FileStateStore{}, project); err != nil {
+		t.Fatalf("CleanupStash() error = %v", err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a real file in the stash should keep it, got %v", err)
+	}
+
+	if err := os.Remove(kept); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanupStash(FileStateStore{}, project); err != nil {
+		t.Fatalf("CleanupStash() error = %v", err)
+	}
+	if _, err := os.Lstat(stashDir); !os.IsNotExist(err) {
+		t.Fatalf("the stash should be gone, stat err = %v", err)
+	}
+}
+
+// A stash that stays, because it holds edits the user has not collected,
+// still loses the temporary files a stopped csaw left in it.
+func TestSweepStashTempsRemovesWhatAStoppedCsawLeftAndNothingElse(t *testing.T) {
+	project := t.TempDir()
+	stashDir := StashDir(project)
+	kept := filepath.Join(stashDir, ModifiedDirName, ".claude", "rules", "go.md")
+	original := filepath.Join(stashDir, ".claude", "rules", ".hidden.md")
+	left := filepath.Join(stashDir, ".claude", "rules", ".go.md.csaw-tmp-12345")
+	fresh := filepath.Join(stashDir, ".mount-state.json.csaw-tmp-"+strconv.Itoa(os.Getpid())+"-77")
+	for _, path := range []string{kept, original, left, fresh} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(left, long, long); err != nil {
+		t.Fatal(err)
+	}
+
+	SweepStashTemps(project)
+
+	if _, err := os.Lstat(left); !os.IsNotExist(err) {
+		t.Fatalf("the temporary file a stopped csaw left should be gone, stat err = %v", err)
+	}
+	for _, path := range []string{kept, original, fresh} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("%s should be left alone: %v", path, err)
+		}
 	}
 }
