@@ -126,6 +126,12 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		return err
 	}
 
+	release, err := holdMounts(cmd, projectRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	paths, err := runtime.ResolvePaths()
 	if err != nil {
 		return err

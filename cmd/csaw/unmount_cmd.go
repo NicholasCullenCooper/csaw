@@ -27,6 +27,12 @@ func newUnmountCommand() *cobra.Command {
 				return err
 			}
 
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
+
 			result, err := mount.Unmount(projectRoot, mount.Selection{IncludePatterns: append([]string(nil), args...)})
 			if err != nil {
 				return err

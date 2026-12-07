@@ -136,6 +136,7 @@ source (a git repo you control)            project (any git repo)
 - **Projection** puts each file where each tool looks for it. Claude Code reads `CLAUDE.md` in preference to `AGENTS.md`, so csaw generates a `CLAUDE.md` that imports it, as Claude Code's own docs recommend, and both tools get the same text.
 - **Copies tracked by hash.** Mounted files are plain copies listed in `.git/info/exclude`, so git ignores them. The hashes tell csaw when a source has a newer version (`csaw update` takes it) and when you edited a copy (csaw never overwrites your edit).
 - **The lock** records each source's URL and commit, the tools written for, and every file's hash. Private until you commit it; once committed, it is what `csaw sync` reproduces and what `csaw audit` checks against.
+- **One command at a time.** Commands that change a mount take turns within a repository, its worktrees included, so agents that each work in their own worktree can run `csaw sync` at the same moment.
 
 ## Everyday commands
 

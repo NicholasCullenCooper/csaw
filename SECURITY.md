@@ -13,7 +13,7 @@ csaw treats all of the following as input it cannot trust:
 
 Against those, csaw makes these promises. A way around any of them is a vulnerability, and we want to hear about it.
 
-- **Writes stay where you pointed csaw.** It writes, replaces, deletes, and restores files only inside the project, source, or output folder it is working in. It does not follow a link out of that folder, and it never writes into a `.git` directory.
+- **Writes stay where you pointed csaw.** It writes, replaces, deletes, and restores files only inside the project, source, or output folder it is working in. It does not follow a link out of that folder. In a `.git` directory it writes two files of its own and nothing else: git's `info/exclude`, to hide what it mounts, and `info/csaw.lock` while a command runs. No mounted file, and no path named by a lock or a source, can land there.
 - **Files come from where they claim to.** csaw copies a file into a project, a source, or a plugin only from inside the source it belongs to. A link can't make csaw carry a file from elsewhere on your machine into something you commit or push.
 - **A lock is checked before it is obeyed.** `csaw sync` validates the lock before it fetches anything, clones a repository it hasn't seen only after you agree or pass `--yes`, checks every file against the hash in the lock, and refuses a lock the project's policy forbids.
 - **Audit reports what the policy rules out.** `csaw audit` and `csaw audit --lock` report every source, kind, and path that `.csaw/policy.yml` does not allow, and a lock that is missing, uncommitted, or out of step when the policy requires one.

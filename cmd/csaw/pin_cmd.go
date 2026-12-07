@@ -50,6 +50,12 @@ func newPinCommand() *cobra.Command {
 				return err
 			}
 
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
+
 			if _, err := manager.WorktreeCheckout(context.Background(), source, ref, projectRoot); err != nil {
 				return err
 			}
@@ -91,6 +97,12 @@ func newUnpinCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
 
 			state, err := pinning.Read(projectRoot)
 			if err != nil {

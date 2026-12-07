@@ -18,6 +18,12 @@ func newShowCommand() *cobra.Command {
 				return err
 			}
 
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
+
 			for _, path := range args {
 				removed, err := workspace.RemoveExclusion(projectRoot, path)
 				if err != nil {
@@ -56,6 +62,12 @@ func newHideCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
 
 			for _, path := range args {
 				if workspace.IsGitIgnored(projectRoot, path) {

@@ -508,6 +508,18 @@ func targetProjectRoot() (string, error) {
 	return os.Getwd()
 }
 
+// holdMounts makes this the only csaw command changing mounts in the
+// project's repository, in this checkout and its other worktrees, until
+// the returned function is called. Every command that writes the mount
+// state, the pins, the lock, or git's exclude file calls it first and
+// keeps it to the end; a command that only reads does not. One that finds
+// another at work waits for it and says so.
+func holdMounts(cmd *cobra.Command, projectRoot string) (func(), error) {
+	return workspace.HoldRepository(projectRoot, func() {
+		fmt.Fprintln(cmd.ErrOrStderr(), "waiting for another csaw command in this repository to finish")
+	})
+}
+
 // guardProjectState runs before every command that could act on the
 // project in the current directory.
 func guardProjectState(cmd *cobra.Command) error {

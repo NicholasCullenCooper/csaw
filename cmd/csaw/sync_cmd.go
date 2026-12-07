@@ -67,6 +67,12 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 	if err != nil {
 		return err
 	}
+
+	release, err := holdMounts(cmd, projectRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
 	manager, err := newSourcesManager()
 	if err != nil {
 		return err

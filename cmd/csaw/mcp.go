@@ -83,6 +83,16 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 			if err != nil {
 				return err
 			}
+			// A mount merges into the same file, so a run that writes
+			// takes its turn with the commands that change mounts. A dry
+			// run only reads.
+			if apply || remove {
+				release, err := holdMounts(cmd, projectRoot)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			stateDir := filepath.Join(paths.State, "mcpmerge")
 
 			// --remove path: no source required, no fragment read.
