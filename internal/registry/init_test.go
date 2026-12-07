@@ -625,3 +625,47 @@ func TestInitWithAdoptKeepsAScriptExecutable(t *testing.T) {
 		t.Fatalf("a plain file should stay plain: %v, %v", plain, err)
 	}
 }
+
+// A project that keeps the same skill under two tools' folders, edited in
+// one, has two files for one place in the source. One was adopted and the
+// other dropped without a word.
+func TestInitWithAdoptSaysWhichCopyItLeftOutWhenTwoDiffer(t *testing.T) {
+	project := t.TempDir()
+	files := map[string]string{
+		".claude/skills/review/SKILL.md": "---\nname: review\ndescription: the newer text\n---\n",
+		".agents/skills/review/SKILL.md": "---\nname: review\ndescription: the older text\n---\n",
+		".claude/skills/same/SKILL.md":   "---\nname: same\ndescription: one text\n---\n",
+		".agents/skills/same/SKILL.md":   "---\nname: same\ndescription: one text\n---\n",
+	}
+	for rel, content := range files {
+		path := filepath.Join(project, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := filepath.Join(t.TempDir(), "source")
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, dir, "team", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	if len(result.PassedOver) != 1 {
+		t.Fatalf("PassedOver = %v, want the one skill whose copies differ", result.PassedOver)
+	}
+	adopted, err := os.ReadFile(filepath.Join(dir, "skills", "review", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("the skill was not adopted: %v", err)
+	}
+	// Whichever copy was taken, the note names the other one and says
+	// which was adopted.
+	taken, left := ".claude/skills/review/SKILL.md", ".agents/skills/review/SKILL.md"
+	if string(adopted) == files[left] {
+		taken, left = left, taken
+	}
+	if want := left + " (adopted: " + taken + ")"; result.PassedOver[0] != want {
+		t.Fatalf("PassedOver = %q, want %q", result.PassedOver[0], want)
+	}
+}

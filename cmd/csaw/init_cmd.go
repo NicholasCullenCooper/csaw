@@ -90,6 +90,9 @@ Then register it and mount it in a project:
 					}
 					output.Warnf("%d %s not adopted because %s already has a file in that place: %s. csaw init never overwrites a file", len(alreadyThere), were, dir, summarizePaths(alreadyThere))
 				}
+				if warning := passedOverWarning(adoptResult.PassedOver); warning != "" {
+					output.Warnf("%s", warning)
+				}
 				if len(adoptResult.SkippedLinks) > 0 {
 					output.Warnf("%d file(s) were not adopted because they are links to something outside this project: %s. Copy them into the new source yourself if they belong there", len(adoptResult.SkippedLinks), summarizePaths(adoptResult.SkippedLinks))
 				}
@@ -193,4 +196,19 @@ func useHintFor(result registry.InitResult) string {
 		}
 	}
 	return "csaw profile list  shows what this source offers;  csaw use " + result.Name + "/<profile>  mounts it"
+}
+
+// passedOverWarning says so when a project keeps the same file under two
+// tools' folders with different content. A source has one place for it, so
+// only one was adopted, and nothing else would tell the user which.
+func passedOverWarning(passedOver []string) string {
+	if len(passedOver) == 0 {
+		return ""
+	}
+	subject, each := "files are", "one copy of each"
+	if len(passedOver) == 1 {
+		subject, each = "file is", "one copy"
+	}
+	return fmt.Sprintf("%d %s in this project twice, under two tools' folders, with different content. csaw adopted %s and left out the other: %s. Compare them and put what you want to keep into the source",
+		len(passedOver), subject, each, summarizePaths(passedOver))
 }

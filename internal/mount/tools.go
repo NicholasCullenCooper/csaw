@@ -3,6 +3,7 @@ package mount
 //go:generate go run github.com/NicholasCullenCooper/csaw/cmd/tools-gen
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
@@ -1013,6 +1014,21 @@ func expandMCPTargets(entries []SourceEntry) []SourceEntry {
 type AdoptableFile struct {
 	ProjectPath  string // relative path in project (e.g., ".claude/skills/foo/SKILL.md")
 	RegistryPath string // where it should go in the registry (e.g., "skills/foo/SKILL.md")
+	// Differing lists other project paths that would go to the same place
+	// in the registry and hold something else: the same skill kept under
+	// two tools' folders, edited in one. Only ProjectPath is adopted.
+	Differing []string
+}
+
+// sameContent reports whether two project files hold the same bytes. Two
+// that cannot both be read are not called the same.
+func sameContent(projectRoot string, left string, right string) bool {
+	a, err := os.ReadFile(filepath.Join(projectRoot, filepath.FromSlash(left)))
+	if err != nil {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(projectRoot, filepath.FromSlash(right)))
+	return err == nil && bytes.Equal(a, b)
 }
 
 // ScanAdoptableFiles scans a project directory for AI config files that can be
@@ -1021,14 +1037,22 @@ type AdoptableFile struct {
 // a supported tool reads is scanned.
 func ScanAdoptableFiles(projectRoot string) []AdoptableFile {
 	var files []AdoptableFile
-	seen := make(map[string]bool) // registry path → already found
+	seen := make(map[string]int) // registry path → its place in files
 
 	add := func(projectPath, registryPath string) {
-		if seen[registryPath] {
+		projectPath = filepath.ToSlash(projectPath)
+		if index, found := seen[registryPath]; found {
+			// The first one found is the one adopted. Another that
+			// holds something else is passed over, and the caller
+			// has to be able to say so.
+			first := files[index].ProjectPath
+			if first != projectPath && !sameContent(projectRoot, first, projectPath) {
+				files[index].Differing = append(files[index].Differing, projectPath)
+			}
 			return
 		}
-		seen[registryPath] = true
-		files = append(files, AdoptableFile{ProjectPath: filepath.ToSlash(projectPath), RegistryPath: registryPath})
+		seen[registryPath] = len(files)
+		files = append(files, AdoptableFile{ProjectPath: projectPath, RegistryPath: registryPath})
 	}
 
 	// Root-level instruction files

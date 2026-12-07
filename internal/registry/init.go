@@ -256,6 +256,10 @@ type AdoptResult struct {
 	// already holds a file at the place theirs would go. Init never
 	// overwrites a file.
 	AlreadyThere []string
+	// PassedOver are project paths left out because another copy of the
+	// same file, under another tool's folder, was adopted instead and the
+	// two differ. Each is "left-out (adopted: the-one-taken)".
+	PassedOver []string
 	// ProfileKept is true when the directory already had a csaw.yml. Init
 	// never overwrites a file, so the adopted files were not added to a
 	// profile and the user has to list them in one.
@@ -277,7 +281,11 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	var toAdopt []mount.AdoptableFile
 	var skippedLinks []string
 	var alreadyThere []string
+	var passedOver []string
 	for _, file := range mount.ScanAdoptableFiles(projectRoot) {
+		for _, other := range file.Differing {
+			passedOver = append(passedOver, fmt.Sprintf("%s (adopted: %s)", other, file.ProjectPath))
+		}
 		destPath := filepath.Join(absDir, filepath.FromSlash(file.RegistryPath))
 		// Lstat: a link to nothing is still something that is already
 		// there, and writing the file would replace it.
@@ -361,7 +369,7 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	if created {
 		commitScaffold(ctx, g, &initResult)
 	}
-	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks, AlreadyThere: alreadyThere, ProfileKept: profileKept}, nil
+	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks, AlreadyThere: alreadyThere, PassedOver: passedOver, ProfileKept: profileKept}, nil
 }
 
 func generateAdoptProfile(files []string) string {
