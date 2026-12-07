@@ -53,17 +53,16 @@ type Manager struct {
 
 func NewSource(name string, location string) (Source, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return Source{}, errors.New("source name is required")
-	}
-
-	if strings.ContainsAny(name, `/\ `) {
-		return Source{}, fmt.Errorf("invalid source name %q", name)
+	if err := ValidName(name); err != nil {
+		return Source{}, err
 	}
 
 	location = strings.TrimSpace(location)
 	if location == "" {
 		return Source{}, errors.New("source location is required")
+	}
+	if strings.HasPrefix(location, "-") {
+		return Source{}, fmt.Errorf("invalid source location %q", location)
 	}
 
 	if isLocalPath(location) {
@@ -182,6 +181,16 @@ func (m Manager) Save(cfg Config) error {
 }
 
 func (m Manager) Add(source Source) error {
+	// Checked here as well as where names are typed: a name decides the
+	// directory a source is cloned into, whoever supplied it.
+	if err := ValidName(source.Name); err != nil {
+		return err
+	}
+	if source.Kind == KindRemote {
+		if err := ValidCloneURL(source.URL); err != nil {
+			return err
+		}
+	}
 	cfg, err := m.Load()
 	if err != nil {
 		return err

@@ -80,6 +80,7 @@ Optional fields are omitted when empty.
 | `lock.match` | `ok` | The mounted files, the tools they were written for, and the source commits they came from match `.csaw/lock.yml`. |
 | `lock.mismatch` | `error` | The mounted context differs from `.csaw/lock.yml`; `detail` lists each difference. |
 | `lock.loaded` | `ok` | With `--lock`: the lock was read. The message gives its file and source counts. |
+| `lock.invalid` | `error` | The lock holds a value `csaw sync` refuses to act on: a source name that is not a plain name, a `ref_resolved` that is not a full commit id, a URL or ref that begins with a dash, a password in a URL, a path that leaves its directory, or a source no file comes from. `detail` says which. csaw never writes such a lock, so this means it was edited by hand. |
 | `lock.tools_missing` | `warn` | A committed lock does not record which tools it was written for, so `csaw sync` cannot reproduce it. It was written by an earlier csaw. |
 | `lock.source.no_url` | `warn` | A committed lock uses a source with no remote URL, which other machines cannot fetch. |
 | `lock.source.local_url` | `warn` | A committed lock uses a source whose URL is a path or `file://` URL, which only works on machines that share that filesystem. |

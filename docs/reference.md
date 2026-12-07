@@ -285,7 +285,8 @@ A file that is `stale`, or `missing-source` with its copy intact, is exactly wha
 
 - **Tools.** `--tools`, else the tools named in a committed lock, else `tools` from config plus any tool whose folder (`.claude/`, `.codex/`) exists in the project and holds something csaw didn't mount. `csaw sync` always uses the lock's tools.
 - **Who writes the lock.** `use`, `mount`, `update`, and a partial `unmount` rewrite it to describe the mount. `sync` never does.
-- **Line endings.** Sources and vendored repositories csaw clones are checked out with git's line-ending conversion off, so a file has the same bytes and the same hash on Windows, macOS, and Linux. A source that is your own directory is read as it is on disk.
+- **Line endings.** Sources and vendored repositories csaw clones are checked out with git's line-ending conversion off, so a file has the same bytes and the same hash on Windows, macOS, and Linux. A source that is your own directory is read as it is on disk; when git checked its files out with converted line endings and the lock is committed, csaw warns that other machines will not get the same content.
+- **What a lock records about a source.** A remote source, or your own clone registered by path, is recorded by its origin URL and commit. Credentials in a URL are left out: an HTTPS URL loses its user part, any other URL its password. A directory that is not a git repository, or that is a folder inside a larger repository, is recorded by name only, because there is no URL and commit that describe it.
 - **Repositories.** Wherever csaw compares source URLs (the lock, `required_sources`, `allowed_sources`, sync), it compares host and path: scheme, user, port, and a trailing `.git` are ignored.
 - **Mode.** `--mode`, else `mount_mode` from config, else `copy`.
 - **Conflicts between sources.** A protected file wins. Otherwise the higher priority wins. Equal priorities, or two sources protecting the same path, are errors.
@@ -305,8 +306,10 @@ For each source the lock names, `csaw sync` does the first of these that applies
 | Registered for a different repository | Stops and names both repositories. |
 | A local directory | Reads it as it is and never moves it. |
 | The lock follows a ref this machine's source doesn't track | Sets a project pin to that ref, at the locked commit, in a worktree for this project. |
-| Checkout is at the locked commit | Reads the checkout. |
-| Checkout is behind the locked commit | Fast-forwards the checkout to the locked commit. |
-| Checkout is ahead, has diverged, or has uncommitted changes | Leaves the checkout alone and reads the locked commit from a temporary checkout beside it. In symlink mode this is an error, because links point into the checkout. |
+| Checkout is at the locked commit, with no uncommitted changes | Reads the checkout. |
+| Checkout is behind the locked commit on the branch it tracks, and that branch has the commit on the remote | Fast-forwards the checkout to the locked commit: the move `git pull` would make, stopped at that commit. |
+| Checkout is ahead, has diverged, has uncommitted changes, or sits on another ref (a tag, another branch) | Leaves the checkout alone and reads the locked commit from a temporary checkout beside it. In symlink mode a checkout at another commit is an error, because links point into the checkout. |
+
+Before any of that, sync checks the lock itself and stops if it holds a value csaw will not act on: a source name that is not a plain name, a `ref_resolved` that is not a full commit id, a URL or ref that begins with a dash, a URL that runs a command instead of naming a repository (`ext::...`), a password in a URL, a path that leaves its directory, or a source no file comes from. Nothing is fetched for such a lock, and `csaw audit` reports it as `lock.invalid`.
 
 Sync then plans the mount from those files and compares it with the lock entry by entry. Any missing file or different hash stops it before the project is touched. In a linked git worktree with no lock, sync mounts what the main checkout has mounted instead.

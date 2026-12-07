@@ -485,6 +485,7 @@ Context files steer an agent that can read your code and run commands, so where 
 **What csaw gives you**
 
 - **Known origin.** Every mounted file is recorded with the repository and commit it came from, and the lock carries its hash. `csaw sync` verifies each file against the lock before it touches the project.
+- **A lock is checked before it is obeyed.** A lock arrives with the project, perhaps on a branch someone else wrote, and it tells csaw what to clone and where. Before fetching anything, `csaw sync` refuses a lock whose source names, commits, URLs, or paths are not what csaw itself writes, and `csaw audit --lock` reports the same as `lock.invalid`. csaw also keeps credentials out of the lock: a token in a clone URL is not recorded.
 - **No silent change.** Mounted files are copies. A change in a source reaches a project only through `csaw update`, `csaw use`, or `csaw sync` to a lock that changed, and with a committed lock it appears as a diff in review.
 - **A policy that travels with the project.** `.csaw/policy.yml` is committed, so the project decides which repositories and kinds of context are acceptable. `csaw sync` refuses a lock the policy forbids, and `csaw audit --lock` checks every proposed change in CI.
 - **Asking before fetching.** `csaw sync` registers and clones a source it hasn't seen only after you agree, or when you pass `--yes`.
@@ -513,6 +514,9 @@ Context files steer an agent that can read your code and run commands, so where 
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |
 | `csaw sync` says the lock uses a source not registered on this machine | Run the `csaw source add` line it prints, or `csaw sync --yes` |
 | `csaw sync` says a source name is registered for a different repository | Two repositories share a name on your machine. `csaw source remove <name>` and sync again, or ask the lock's author which repository is meant |
+| `csaw sync` says the lock holds a value csaw will not act on, or `csaw audit` reports `lock.invalid` | The lock was edited by hand, or is not one csaw wrote. Restore it from git, or have its author run `csaw use <profile>` and commit the result. Treat an unexpected one as you would any suspicious change in review |
+| `csaw sync` says a source has uncommitted changes on this machine | Your edits in that source's directory are in the way of reading the locked files. Commit them or set them aside with `git stash` there, then sync again. In copy mode a csaw-managed checkout is worked around for you, and this is only a note |
+| csaw warns that a source is checked out with Windows line endings | Git converted line endings in a directory you registered by path, so the lock records content other machines won't get. In that directory run `git config core.autocrlf false` and check the files out again, or register the source by URL so csaw makes its own clone |
 | `csaw sync` says the lock was written from files that were not committed | The author mounted from a source checkout with uncommitted edits. They should `csaw push` the source, run `csaw update`, and commit the lock |
 | `csaw audit` reports `lock.untracked` | The policy requires a committed lock: `git add -f .csaw/lock.yml` and commit |
 | `csaw audit` reports `lock.tracking_unknown` | The policy requires a committed lock and git couldn't be asked. Run the audit in a git checkout of the project, with git installed |

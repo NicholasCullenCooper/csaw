@@ -52,7 +52,7 @@ func lockFor(t *testing.T, name string, root string, tools []string, keep func(r
 		t.Fatal(err)
 	}
 	planned.Tools = tools
-	file, err := lock.FromState(planned, map[string]lock.SourceInfo{name: {Kind: "remote", URL: "git@example.com:org/" + name + ".git", RefResolved: "abc"}})
+	file, err := lock.FromState(planned, map[string]lock.SourceInfo{name: {Kind: "remote", URL: "git@example.com:org/" + name + ".git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
 	if err != nil {
 		t.Fatal(err)
 	}

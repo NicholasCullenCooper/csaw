@@ -78,11 +78,14 @@ func Mode(locked lock.File) (mount.MountMode, error) {
 	}
 }
 
-// Validate checks that a lock says enough to be reproduced, before any
-// source is fetched for it.
+// Validate checks that a lock is safe to act on and says enough to be
+// reproduced, before any source is fetched for it.
 func Validate(locked lock.File) error {
 	if len(locked.Entries) == 0 {
 		return fmt.Errorf("the lock lists no files, so there is nothing to mount")
+	}
+	if err := lock.Validate(locked); err != nil {
+		return fmt.Errorf("the lock holds a value csaw will not act on: %w. Nothing was fetched or mounted", err)
 	}
 	if len(locked.Tools) == 0 {
 		return fmt.Errorf("the lock does not record which tools it was written for (an earlier csaw wrote it); run csaw use <profile> once to rewrite it")

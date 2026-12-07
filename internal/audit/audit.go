@@ -282,6 +282,7 @@ func RunLock(projectRoot string) (Report, error) {
 		Message:  fmt.Sprintf("lock loaded: %d file(s) from %d source(s)", len(locked.Entries), len(locked.Sources)),
 		Path:     lock.RelPath,
 	})
+	report.checkLockValid(locked)
 	report.checkLockTracked(projectRoot, policy.RequireLock)
 	report.checkLockShareable(locked)
 
@@ -729,6 +730,8 @@ func (r *Report) checkLock(projectRoot string, state workspace.MountState, infos
 		return false, nil
 	}
 
+	r.checkLockValid(locked)
+
 	// Only a lock that others will read needs sources they can fetch.
 	tracked := r.checkLockTracked(projectRoot, required)
 	if tracked {
@@ -805,6 +808,24 @@ func (r *Report) checkLockTracked(projectRoot string, required bool) bool {
 		})
 	}
 	return tracked
+}
+
+// checkLockValid reports a lock holding a value csaw sync refuses to act
+// on: a source name that is not a name, a commit that is not a commit id,
+// a URL or ref git would read as an option, a password in a URL, a path
+// that leaves its directory, or a source no file comes from. In review,
+// this is what catches a lock edited by hand to make csaw do something
+// else.
+func (r *Report) checkLockValid(locked lock.File) {
+	if err := lock.Validate(locked); err != nil {
+		r.add(Finding{
+			ID:       "lock.invalid",
+			Severity: SeverityError,
+			Message:  "the lock holds a value csaw will not act on",
+			Path:     lock.RelPath,
+			Detail:   err.Error(),
+		})
+	}
 }
 
 // checkLockShareable warns about what would stop another machine from

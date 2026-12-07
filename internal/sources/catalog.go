@@ -84,6 +84,9 @@ func (m Manager) Push(ctx context.Context, name string, message string) error {
 // WorktreeCheckout creates or updates a git worktree for a pinned source ref.
 // It returns the worktree path which should be used as the source root.
 func (m Manager) WorktreeCheckout(ctx context.Context, source Source, ref string, projectRoot string) (string, error) {
+	if err := ValidRef(ref); err != nil {
+		return "", err
+	}
 	mainCheckout := source.CheckoutPath(m.Paths)
 	worktreePath := m.WorktreePath(source, projectRoot)
 
@@ -166,6 +169,9 @@ func ignoreWorktreesIfPresent(checkout string) {
 // which must already be in the checkout. WorktreeCheckout follows a ref to
 // wherever it points now; this reproduces a recorded commit.
 func (m Manager) WorktreeAt(ctx context.Context, source Source, commit string, projectRoot string) (string, error) {
+	if !IsCommitID(commit) {
+		return "", fmt.Errorf("%q is not a commit id", commit)
+	}
 	mainCheckout := source.CheckoutPath(m.Paths)
 	worktreePath := m.WorktreePath(source, projectRoot)
 
@@ -203,6 +209,9 @@ func (m Manager) Head(ctx context.Context, dir string) string {
 // not. It fetches everything the remote advertises first, then asks for the
 // commit by name, which hosts allow for commits no branch or tag points at.
 func (m Manager) EnsureCommit(ctx context.Context, checkout string, commit string) error {
+	if !IsCommitID(commit) {
+		return fmt.Errorf("%q is not a commit id", commit)
+	}
 	has := func() bool {
 		_, err := m.Git.Run(ctx, checkout, "cat-file", "-e", commit+"^{commit}")
 		return err == nil
@@ -273,10 +282,16 @@ func (m Manager) ExistingCatalog() ([]CatalogSource, error) {
 }
 
 // FastForwardTo moves a clean checkout forward to commit when the checkout
-// is strictly behind it, and reports whether the checkout is at commit
-// afterwards. It never moves a checkout that has local changes, is ahead,
-// or has diverged.
+// is strictly behind it on the branch it tracks, and reports whether the
+// checkout is at commit afterwards. It is the move `git pull` would make,
+// stopped at commit. It never moves a checkout that has local changes, is
+// ahead, has diverged, is detached (at a tag, say), or whose upstream
+// branch does not contain commit: any of those would leave the checkout
+// somewhere a pull could not have put it.
 func (m Manager) FastForwardTo(ctx context.Context, checkout string, commit string) bool {
+	if !IsCommitID(commit) {
+		return false
+	}
 	head := m.Head(ctx, checkout)
 	if head == "" {
 		return false
@@ -285,6 +300,9 @@ func (m Manager) FastForwardTo(ctx context.Context, checkout string, commit stri
 		return true
 	}
 	if _, err := m.Git.Run(ctx, checkout, "merge-base", "--is-ancestor", head, commit); err != nil {
+		return false
+	}
+	if _, err := m.Git.Run(ctx, checkout, "merge-base", "--is-ancestor", commit, "@{upstream}"); err != nil {
 		return false
 	}
 	ignoreWorktreesIfPresent(checkout)
@@ -304,11 +322,32 @@ func (m Manager) RemoteURL(ctx context.Context, source Source) string {
 	if source.Kind != KindLocal {
 		return source.URL
 	}
-	out, err := m.Git.Run(ctx, source.CheckoutPath(m.Paths), "remote", "get-url", "origin")
+	checkout := source.CheckoutPath(m.Paths)
+	if !m.IsRepoRoot(ctx, checkout) {
+		return ""
+	}
+	out, err := m.Git.Run(ctx, checkout, "remote", "get-url", "origin")
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(out)
+}
+
+// IsRepoRoot reports whether dir is the top of a git work tree. A source
+// that is a folder inside a larger repository is not: that repository's
+// origin and commits describe the larger repository, at paths the source
+// does not use, so they must not be recorded as the source's own.
+func (m Manager) IsRepoRoot(ctx context.Context, dir string) bool {
+	out, err := m.Git.Run(ctx, dir, "rev-parse", "--show-prefix")
+	return err == nil && strings.TrimSpace(out) == ""
+}
+
+// HasLocalChanges reports whether a checkout has uncommitted changes or
+// untracked files. It is false when git cannot say.
+func (m Manager) HasLocalChanges(ctx context.Context, checkout string) bool {
+	ignoreWorktreesIfPresent(checkout)
+	status, err := m.Git.Run(ctx, checkout, "status", "--porcelain")
+	return err == nil && strings.TrimSpace(status) != ""
 }
 
 // CommitPublished reports whether a commit in dir is known to be on a

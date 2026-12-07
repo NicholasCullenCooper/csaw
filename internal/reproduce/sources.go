@@ -74,6 +74,9 @@ type Resolved struct {
 	// commit. A mismatch in one of those means the lock is wrong, not
 	// this machine.
 	Exact map[string]bool
+	// Dirty marks sources read from a directory that has uncommitted
+	// changes on this machine.
+	Dirty map[string]bool
 	// Notes are things worth telling the user.
 	Notes []string
 
@@ -137,6 +140,7 @@ func (r Resolver) Resolve(ctx context.Context, locked lock.File) (*Resolved, err
 		Stable: make(map[string]string),
 		Pins:   make(map[string]string),
 		Exact:  make(map[string]bool),
+		Dirty:  make(map[string]bool),
 	}
 	if len(missing) > 0 {
 		agreed := false
@@ -194,7 +198,10 @@ func (r Resolver) rootFor(ctx context.Context, resolved *Resolved, source source
 		head := r.Manager.Head(ctx, checkout)
 		switch {
 		case commit == "" || head == commit:
-			resolved.Exact[source.Name] = commit != ""
+			// Uncommitted edits make the directory something other than
+			// the locked commit, even with that commit checked out.
+			resolved.Dirty[source.Name] = r.Manager.HasLocalChanges(ctx, checkout)
+			resolved.Exact[source.Name] = commit != "" && !resolved.Dirty[source.Name]
 		case head != "":
 			resolved.Notes = append(resolved.Notes, fmt.Sprintf("source %s is your own directory, at commit %s; the lock was written at %s", source.Name, short(head), short(commit)))
 		}
@@ -233,12 +240,32 @@ func (r Resolver) rootFor(ctx context.Context, resolved *Resolved, source source
 	}
 	resolved.Exact[source.Name] = true
 	if head == commit {
-		return checkout, nil
+		if !r.Manager.HasLocalChanges(ctx, checkout) {
+			return checkout, nil
+		}
+		// The right commit is checked out, but with edits on top. Those
+		// are this machine's, not the lock's.
+		if r.Symlink {
+			resolved.Exact[source.Name] = false
+			resolved.Dirty[source.Name] = true
+			resolved.Notes = append(resolved.Notes, fmt.Sprintf("source %s has uncommitted changes on this machine; a symlink-mode lock links into that checkout as it is", source.Name))
+			return checkout, nil
+		}
+		temp, err := r.temporaryCheckout(ctx, resolved, checkout, commit)
+		if err != nil {
+			return "", fmt.Errorf("source %s: %w", source.Name, err)
+		}
+		resolved.Stable[temp] = checkout
+		resolved.Notes = append(resolved.Notes, fmt.Sprintf("source %s has uncommitted changes on this machine; mounted the locked commit %s without them", source.Name, short(commit)))
+		return temp, nil
 	}
-	// A checkout that is merely behind is brought up to the locked commit.
-	// Leaving it behind would make the mounted files look newer than their
-	// source, and `csaw update` would then take them backwards.
-	if r.Manager.FastForwardTo(ctx, checkout, commit) {
+	// A checkout that is merely behind on the branch it tracks is brought
+	// up to the locked commit. Leaving it behind would make the mounted
+	// files look newer than their source, and `csaw update` would then
+	// take them backwards. A checkout this machine keeps on another ref
+	// (the lock follows the default branch, this source is set to a tag)
+	// is not moved: every other project reads it where it is.
+	if want.RefRequested == source.Ref && r.Manager.FastForwardTo(ctx, checkout, commit) {
 		resolved.Notes = append(resolved.Notes, fmt.Sprintf("moved source %s forward from %s to the locked commit %s", source.Name, short(head), short(commit)))
 		return checkout, nil
 	}
@@ -246,9 +273,10 @@ func (r Resolver) rootFor(ctx context.Context, resolved *Resolved, source source
 		return "", fmt.Errorf("source %s is at commit %s on this machine and the lock is at %s. This lock is in symlink mode, which links into the source checkout, so the checkout itself has to be at the locked commit. Mount in copy mode and commit that lock, or pin the source to a tag (csaw pin %s@<tag>) so every machine links to the same commit",
 			source.Name, short(head), short(commit), source.Name)
 	}
-	// The checkout is ahead of the lock, has diverged, or has local
-	// changes. It is shared with other projects, so it stays where it is
-	// and the locked commit is read from a temporary checkout.
+	// The checkout is ahead of the lock, has diverged, has local changes,
+	// or follows another ref. It is shared with other projects, so it
+	// stays where it is and the locked commit is read from a temporary
+	// checkout.
 	temp, err := r.temporaryCheckout(ctx, resolved, checkout, commit)
 	if err != nil {
 		return "", fmt.Errorf("source %s: %w", source.Name, err)

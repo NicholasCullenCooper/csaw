@@ -12,8 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/inspect"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 )
 
 // These tests cover what a team needs from csaw: mounting in every kind of
@@ -983,5 +986,236 @@ func TestE2ESyncExplainsACommitThatWasNeverPushed(t *testing.T) {
 	}
 	if env.fileExists("AGENTS.md") {
 		t.Fatal("a sync that cannot reach the locked commit must not mount anything")
+	}
+}
+
+// A teammate may keep a source on a tag or on another branch for their
+// other projects. The lock follows the default branch at a later commit.
+// Sync must mount that commit without moving the checkout off its ref:
+// every other project on the machine reads that checkout.
+func TestE2ESyncLeavesACheckoutOnAnotherRefWhereItIs(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	env.seedProject()
+	work, url := env.remoteSource("team", map[string]string{
+		"csaw.yml":    "backend:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "team instructions",
+		"rules/go.md": "rule v1",
+	})
+	runGit(t, work, "tag", "v1.0")
+	runGit(t, work, "push", "-q", "origin", "v1.0")
+	runGit(t, work, "branch", "stable")
+	runGit(t, work, "push", "-q", "origin", "stable")
+	tagged := gitOutput(t, work, "rev-parse", "HEAD")
+
+	env.teammate("teammate", authorProject)
+	teammateHome, teammateProject := env.csawHome, env.projectDir
+	env.run("source", "add", "team", url)
+	checkout := filepath.Join(teammateHome, "sources", "team")
+
+	// The author locks a later commit on main.
+	authorHome := filepath.Join(filepath.Dir(authorProject), ".csaw")
+	os.Setenv("CSAW_HOME", authorHome)
+	env.csawHome = authorHome
+	env.chdir(authorProject)
+	lockedCommit := env.pushSource(work, map[string]string{"rules/go.md": "rule v2"}, "newer rule")
+	env.run("source", "add", "team", url)
+	env.run("use", "team/backend", "--tools", "claude")
+	env.commitLock()
+
+	os.Setenv("CSAW_HOME", teammateHome)
+	env.csawHome = teammateHome
+	env.chdir(teammateProject)
+	runGit(t, teammateProject, "pull", "-q")
+
+	// On the tag.
+	runGit(t, checkout, "checkout", "-q", "v1.0")
+	env.run("sync")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v2" {
+		t.Fatalf("sync should mount the locked rule, got %q", got)
+	}
+	if got := gitOutput(t, checkout, "rev-parse", "HEAD"); got != tagged {
+		t.Fatalf("sync moved a checkout that sits on tag v1.0 from %s to %s", tagged, got)
+	}
+	env.run("unmount")
+
+	// On branch stable, which the source is set to follow.
+	runGit(t, checkout, "checkout", "-q", "stable")
+	manager := sources.Manager{Paths: runtime.BuildPaths(teammateHome), Git: git.ExecGit{}}
+	cfg, err := manager.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range cfg.Sources {
+		if cfg.Sources[index].Name == "team" {
+			cfg.Sources[index].Ref = "stable"
+		}
+	}
+	if err := manager.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	env.run("sync")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v2" {
+		t.Fatalf("sync should mount the locked rule, got %q", got)
+	}
+	if got := gitOutput(t, checkout, "rev-parse", "stable"); got != tagged {
+		t.Fatalf("sync moved branch stable from %s to %s, a commit that is only on main", tagged, got)
+	}
+	if got := gitOutput(t, checkout, "rev-list", "--count", "origin/stable..stable"); got != "0" {
+		t.Fatalf("stable is %s commit(s) ahead of origin/stable after sync, want 0", got)
+	}
+	if !strings.Contains(env.readFile(".csaw/lock.yml"), "ref_resolved: "+lockedCommit) {
+		t.Fatal("the lock must be untouched")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(teammateHome, "state", "sync")); len(entries) != 0 {
+		t.Fatalf("sync left %d temporary directories behind", len(entries))
+	}
+}
+
+// The right commit is checked out, but the teammate has edits on top of it.
+// Those edits are theirs, not the lock's: sync mounts the locked content
+// and leaves the edits where they are.
+func TestE2ESyncMountsTheLockedCommitWhenTheCheckoutHasEdits(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	_, url, lockedCommit := env.teamProject()
+
+	env.teammate("teammate", authorProject)
+	env.run("source", "add", "team", url)
+	checkout := filepath.Join(env.csawHome, "sources", "team")
+	if got := gitOutput(t, checkout, "rev-parse", "HEAD"); got != lockedCommit {
+		t.Fatalf("fixture: checkout HEAD = %s, want the locked commit %s", got, lockedCommit)
+	}
+	edited := filepath.Join(checkout, "rules", "go.md")
+	if err := os.WriteFile(edited, []byte("my half-finished edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := env.run("sync")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v1" {
+		t.Fatalf("sync should mount the locked rule, got %q", got)
+	}
+	if !strings.Contains(out, "uncommitted changes") {
+		t.Fatalf("sync should say the checkout has uncommitted changes:\n%s", out)
+	}
+	if content, _ := os.ReadFile(edited); string(content) != "my half-finished edit" {
+		t.Fatalf("sync touched the teammate's edit: %q", content)
+	}
+	if worktrees := gitOutput(t, checkout, "worktree", "list", "--porcelain"); strings.Count(worktrees, "worktree ") != 1 {
+		t.Fatalf("sync left a temporary worktree behind:\n%s", worktrees)
+	}
+	env.run("audit")
+}
+
+// A lock arrives with the project, possibly on a branch someone else
+// wrote. Its source names decide where csaw clones to, and its commits and
+// URLs are handed to git, so a lock edited to abuse that must be refused
+// before anything is fetched, and flagged by the audit that reviews lock
+// changes.
+func TestE2ESyncRefusesALockEditedToMisdirectIt(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	_, _, lockedCommit := env.teamProject()
+
+	env.teammate("teammate", authorProject)
+	original := env.readFile(".csaw/lock.yml")
+	lockPath := filepath.Join(env.projectDir, ".csaw", "lock.yml")
+	outside := filepath.Join(filepath.Dir(env.csawHome), "outside-clone")
+	marker := filepath.Join(env.projectDir, "pwned")
+
+	cases := map[string]string{
+		"a commit that is an option to git": strings.Replace(original, "ref_resolved: "+lockedCommit, `ref_resolved: "--upload-pack=touch `+filepath.ToSlash(marker)+`;"`, 1),
+		"a source name that leaves the sources folder": strings.NewReplacer(
+			"name: team", `name: "../../outside-clone"`,
+			"source: team", `source: "../../outside-clone"`,
+		).Replace(original),
+		"a source no file comes from": strings.Replace(original, "entries:", "    - name: extra\n      kind: remote\n      url: "+strings.TrimSpace(urlFromLock(t, original))+"\n      ref_resolved: "+lockedCommit+"\nentries:", 1),
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			if text == original {
+				t.Fatal("fixture: the lock was not changed")
+			}
+			if err := os.WriteFile(lockPath, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := env.runAllowError("sync", "--yes")
+			if err == nil || !strings.Contains(err.Error(), "will not act on") {
+				t.Fatalf("sync should refuse the lock, got %v", err)
+			}
+			if entries, _ := os.ReadDir(filepath.Join(env.csawHome, "sources")); len(entries) != 0 {
+				t.Fatalf("sync cloned %d source(s) for a lock it refused", len(entries))
+			}
+			for _, path := range []string{outside, marker} {
+				if _, statErr := os.Stat(path); statErr == nil {
+					t.Fatalf("%s exists: the lock made csaw write outside its sources folder or run a command", path)
+				}
+			}
+			if env.fileExists("AGENTS.md") {
+				t.Fatal("nothing should be mounted from a refused lock")
+			}
+			stdout, auditErr := env.runAllowError("audit", "--lock", "--json")
+			if auditErr == nil || !strings.Contains(stdout, `"id": "lock.invalid"`) {
+				t.Fatalf("the lock-only audit should fail with lock.invalid: err %v\n%s", auditErr, stdout)
+			}
+		})
+	}
+
+	// The lock as written still syncs.
+	if err := os.WriteFile(lockPath, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.run("sync", "--yes")
+	if got := env.readFile("AGENTS.md"); got != "team instructions" {
+		t.Fatalf("AGENTS.md = %q after syncing the original lock", got)
+	}
+}
+
+// urlFromLock returns the first source URL written in a lock.
+func urlFromLock(t *testing.T, text string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "url:"); ok {
+			return rest
+		}
+	}
+	t.Fatal("the lock records no URL")
+	return ""
+}
+
+// A source registered as the author's own working copy is read as it is on
+// disk. If git checked it out with converted line endings, the lock records
+// bytes no other machine gets from that commit, and the author has to be
+// told before teammates find out by failing to sync.
+func TestE2ECommittedLockWarnsAboutConvertedLineEndings(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, _ := env.remoteSource("team", map[string]string{
+		"csaw.yml":  "backend:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": "one\ntwo\n",
+	})
+	env.run("source", "add", "team", work)
+	env.run("use", "team/backend", "--tools", "claude")
+	env.commitLock()
+	if warnings := sharedLockWarningsFor(t, env); len(warnings) != 0 {
+		t.Fatalf("a working copy with the repository's own line endings should not warn, got %v", warnings)
+	}
+
+	// Check the file out again the way Git for Windows would by default.
+	runGit(t, work, "config", "core.autocrlf", "true")
+	if err := os.Remove(filepath.Join(work, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "checkout", "-q", "--", "AGENTS.md")
+	if content, _ := os.ReadFile(filepath.Join(work, "AGENTS.md")); string(content) != "one\r\ntwo\r\n" {
+		t.Fatalf("fixture: AGENTS.md = %q, want CRLF line endings", content)
+	}
+	env.run("update")
+
+	warnings := strings.Join(sharedLockWarningsFor(t, env), "\n")
+	for _, want := range []string{"team", "Windows line endings", "AGENTS.md", "core.autocrlf"} {
+		if !strings.Contains(warnings, want) {
+			t.Fatalf("the warning should name the source, the problem, the file, and the setting (%q missing):\n%s", want, warnings)
+		}
 	}
 }

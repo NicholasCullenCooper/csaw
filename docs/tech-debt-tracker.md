@@ -7,8 +7,10 @@ Debt that should not block the current change. Backlog-sized work belongs in Git
 - Collisions between equal-priority sources fail fast; there's no interactive way to resolve them.
 - Test coverage is low in `internal/runtime` and `internal/workspace`.
 - Release artifacts are not signed and carry no SBOM or provenance attestation; `csaw` asks users to trust its own binary more than it lets them verify it.
-- Everything csaw clones (sources and the vendor cache) has line-ending conversion turned off, so files hash the same on every platform. Two cases are not covered: a source that is the user's own directory, and a checkout or cache cloned by v0.10.0 or earlier. On Windows with `core.autocrlf` set, each can produce hashes that don't match elsewhere.
-- `csaw sync --yes` clones whatever URLs the lock names. A project policy with `allowed_sources` limits that; a machine has no allowlist of its own.
+- Everything csaw clones (sources and the vendor cache) has line-ending conversion turned off, so files hash the same on every platform. A source that is the user's own directory, or a checkout cloned by v0.10.0 or earlier, can still hold converted files on Windows with `core.autocrlf` set. csaw warns when a committed lock is written from such files, but it does not hash the committed content instead, so the lock is still wrong until the checkout is fixed. The vendor cache has no such warning.
+- `csaw sync --yes` clones whatever URLs the lock names, once the lock passes validation. A project policy with `allowed_sources` limits that; a machine has no allowlist of its own.
+- `lock.Validate` checks refs and URLs only for what would make git read them as something else (a leading dash, whitespace, git's `ext::` and `fd::` helpers). It does not apply git's full ref rules or restrict URL schemes.
+- A project pin worktree that the user edited by hand is read as it is by `csaw sync`; only the shared checkout is worked around when it has uncommitted changes.
 - `csaw mcp sync codex` is outside the lock: MCP servers merged into `.codex/config.toml` are not recorded, reproduced by `csaw sync`, or seen by `csaw audit`.
 - `csaw source add <name> <path-to-a-bare-repo>` registers a local directory, and mounting then fails with an unknown profile; it should say the path is a bare repository and suggest a `file://` URL.
 - `csaw update` refreshes files already mounted but doesn't notice files added to or removed from the profile; that takes `csaw use <profile>`.

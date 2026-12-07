@@ -544,7 +544,7 @@ func TestRunReportsALockWithNothingMounted(t *testing.T) {
 	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
 	writeLock(t, project, lock.File{
 		Tools:   []string{"claude"},
-		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: "abc"}},
+		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 		Entries: []lock.EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h"}},
 	})
 
@@ -576,6 +576,66 @@ func TestRunRequiresALockEvenWithNothingMounted(t *testing.T) {
 	assertFinding(t, report, "lock.missing", SeverityError)
 }
 
+// A lock edited by hand to make csaw sync do something else (clone outside
+// its sources folder, pass an option to git, fetch a repository no policy
+// check looks at) has to fail the check that reviews lock changes.
+func TestRunFlagsALockCsawWillNotActOn(t *testing.T) {
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	base := func() lock.File {
+		return lock.File{
+			Tools:   []string{"claude"},
+			Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: commit}},
+			Entries: []lock.EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h"}},
+		}
+	}
+	cases := map[string]func(*lock.File){
+		"option-like commit": func(f *lock.File) { f.Sources[0].RefResolved = "--upload-pack=touch x;" },
+		"name that climbs":   func(f *lock.File) { f.Sources[0].Name = "../../outside"; f.Entries[0].Source = "../../outside" },
+		"unused source": func(f *lock.File) {
+			f.Sources = append(f.Sources, lock.SourceLock{Name: "extra", Kind: "remote", URL: "git@example.com:other/repo.git", RefResolved: commit})
+		},
+		"password in URL": func(f *lock.File) { f.Sources[0].URL = "https://alice:s3cret@example.com/org/ai-team.git" },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+			file := base()
+			change(&file)
+			writeLock(t, project, file)
+			writePolicy(t, project, "allowed_sources:\n  - example.com/org/*\n")
+
+			lockOnly, err := RunLock(project)
+			if err != nil {
+				t.Fatalf("RunLock() error = %v", err)
+			}
+			assertFinding(t, lockOnly, "lock.invalid", SeverityError)
+			if !lockOnly.Failed(false) {
+				t.Fatal("a lock csaw will not act on must fail the lock-only audit")
+			}
+
+			mounted, err := Run(project, paths)
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			assertFinding(t, mounted, "lock.invalid", SeverityError)
+		})
+	}
+
+	// The lock csaw writes is not flagged.
+	project := t.TempDir()
+	writeLock(t, project, base())
+	report, err := RunLock(project)
+	if err != nil {
+		t.Fatalf("RunLock() error = %v", err)
+	}
+	for _, finding := range report.Findings {
+		if finding.ID == "lock.invalid" {
+			t.Fatalf("a well-formed lock was flagged: %+v", finding)
+		}
+	}
+}
+
 func TestRunSaysWhenItCannotCheckThatARequiredLockIsCommitted(t *testing.T) {
 	// The project is not a git checkout, so nothing can say whether the
 	// lock is committed. A policy that requires the lock must not pass
@@ -586,7 +646,7 @@ func TestRunSaysWhenItCannotCheckThatARequiredLockIsCommitted(t *testing.T) {
 	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
 	writeLock(t, project, lock.File{
 		Tools:   []string{"claude"},
-		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: "abc"}},
+		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 		Entries: []lock.EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h"}},
 	})
 
@@ -629,7 +689,7 @@ func TestRunLockChecksTheLockAgainstPolicyWithoutAMount(t *testing.T) {
 	writeLock(t, project, lock.File{
 		Tools: []string{"claude"},
 		Sources: []lock.SourceLock{
-			{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefRequested: "v2", RefResolved: "abc"},
+			{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefRequested: "v2", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 			{Name: "personal", Kind: "local"},
 		},
 		Entries: []lock.EntryLock{
@@ -698,7 +758,7 @@ func TestRunLockPassesACleanLock(t *testing.T) {
 	project := t.TempDir()
 	writeLock(t, project, lock.File{
 		Tools:   []string{"claude", "codex"},
-		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: "abc"}},
+		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/ai-team.git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 		Entries: []lock.EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h"}},
 	})
 	writePolicy(t, project, "allowed_sources:\n  - example.com/org/*\nrequired_kinds:\n  - instructions\n")
@@ -736,7 +796,7 @@ func TestRunLockWarnsAboutASourceFetchedFromAPath(t *testing.T) {
 	project := t.TempDir()
 	writeLock(t, project, lock.File{
 		Tools:   []string{"claude"},
-		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "file:///srv/git/team.git", RefResolved: "abc"}},
+		Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "file:///srv/git/team.git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 		Entries: []lock.EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h"}},
 	})
 	report, err := RunLock(project)

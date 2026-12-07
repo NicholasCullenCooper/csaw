@@ -233,7 +233,8 @@ func comparable(file File) File {
 // the commit currently checked out. A local source's path is not recorded:
 // it differs on every machine and would leak a local path into a committed
 // lock. If a local source is a git clone, its origin URL is recorded
-// instead, so another machine can fetch the same repository.
+// instead, so another machine can fetch the same repository. URLs are
+// recorded without credentials: the lock is meant to be committed.
 func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoot string) (map[string]SourceInfo, error) {
 	manager := sources.Manager{Paths: paths, Git: g}
 	cfg, err := manager.Load()
@@ -253,11 +254,15 @@ func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoo
 	infos := make(map[string]SourceInfo, len(cfg.Sources))
 	for _, source := range cfg.Sources {
 		info := SourceInfo{Kind: source.Kind, RefRequested: source.Ref, Root: roots[source.Name]}
+		// A local source that is a folder inside a larger repository has
+		// no remote or commit of its own: that repository's would send a
+		// teammate to the wrong place, at paths the source does not use.
+		ownRepo := source.Kind != sources.KindLocal || (info.Root != "" && manager.IsRepoRoot(ctx, info.Root))
 		if source.Kind != sources.KindLocal {
-			info.URL = source.URL
-		} else if info.Root != "" {
+			info.URL = sources.ShareableURL(source.URL)
+		} else if ownRepo {
 			if origin, err := g.Run(ctx, info.Root, "remote", "get-url", "origin"); err == nil {
-				info.URL = strings.TrimSpace(origin)
+				info.URL = sources.ShareableURL(strings.TrimSpace(origin))
 			}
 		}
 		if ref, ok := pinning.Get(pinState, source.Name); ok && source.Kind == sources.KindRemote {
@@ -267,7 +272,7 @@ func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoo
 				info.Root = worktree
 			}
 		}
-		if info.Root != "" {
+		if info.Root != "" && ownRepo {
 			if sha, err := g.Run(ctx, info.Root, "rev-parse", "HEAD"); err == nil {
 				info.RefResolved = strings.TrimSpace(sha)
 			}

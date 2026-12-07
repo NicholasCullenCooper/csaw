@@ -1,6 +1,11 @@
 package sources
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+)
 
 // NormalizeRepoURL reduces a git remote URL to "host/path", so the SSH and
 // HTTPS forms of one repository compare equal:
@@ -98,4 +103,116 @@ func IsLocalURL(raw string) bool {
 	// with no scheme is a relative path.
 	colon := strings.Index(url, ":")
 	return colon <= 0 || strings.ContainsAny(url[:colon], `/\`)
+}
+
+// ValidName checks a source name. A name becomes a directory under csaw's
+// sources folder and an argument on command lines, so it may not hold a
+// path separator or a space, be "." or "..", or begin with a dash. Names
+// read from a lock are checked with this too: a lock is someone else's
+// file, and its names decide where csaw clones to.
+func ValidName(name string) error {
+	if name == "" {
+		return errors.New("source name is required")
+	}
+	if strings.ContainsAny(name, `/\ `) || name == "." || name == ".." || strings.HasPrefix(name, "-") || hasControl(name) {
+		return fmt.Errorf("invalid source name %q", name)
+	}
+	return nil
+}
+
+// IsCommitID reports whether value is a full git commit id: 40 hex digits,
+// or 64 in a SHA-256 repository. csaw only ever records full ids, so
+// anything else in a lock is not one csaw wrote and must not reach git,
+// where a value beginning with a dash would be read as an option.
+func IsCommitID(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidRef checks a branch or tag name before it is passed to git. It is
+// not git's full rule, only what keeps a ref from being read as something
+// else: no leading dash, no whitespace, no control characters.
+func ValidRef(ref string) error {
+	if strings.HasPrefix(ref, "-") || hasControl(ref) || strings.ContainsFunc(ref, unicode.IsSpace) {
+		return fmt.Errorf("invalid ref %q", ref)
+	}
+	return nil
+}
+
+// ValidCloneURL checks a URL before it is passed to git clone: it may not
+// be empty, begin with a dash (git would read it as an option), hold
+// whitespace or control characters, or name one of git's built-in helpers
+// that do not fetch from a repository at all: "ext::" runs any command
+// and "fd::" talks over inherited file descriptors. Other helpers
+// ("codecommit::...") are programs the user installed and are left alone.
+func ValidCloneURL(url string) error {
+	if url == "" {
+		return errors.New("source URL is required")
+	}
+	if strings.HasPrefix(url, "-") || hasControl(url) || strings.ContainsFunc(url, unicode.IsSpace) {
+		return fmt.Errorf("invalid source URL %q", url)
+	}
+	// Compared without regard to case: on a case-insensitive filesystem
+	// "EXT::" finds the same helper program.
+	if helper, _, ok := strings.Cut(url, "::"); ok {
+		switch strings.ToLower(helper) {
+		case "ext", "fd":
+			return fmt.Errorf("invalid source URL %q: %s:: does not name a repository", url, strings.ToLower(helper))
+		}
+	}
+	return nil
+}
+
+func hasControl(value string) bool {
+	return strings.ContainsFunc(value, unicode.IsControl)
+}
+
+// ShareableURL returns a remote URL as it may be written into a lock or a
+// message: without credentials. An HTTP or HTTPS URL loses its whole user
+// part, because a token is as often put there as a name; other schemes
+// keep the user (ssh://git@host needs it) and lose only a password.
+func ShareableURL(raw string) string {
+	url := strings.TrimSpace(raw)
+	scheme, rest, ok := strings.Cut(url, "://")
+	if !ok || scheme == "" || strings.EqualFold(scheme, "file") {
+		return url
+	}
+	authority, path, hasPath := strings.Cut(rest, "/")
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return url
+	}
+	user, host := authority[:at], authority[at+1:]
+	switch strings.ToLower(scheme) {
+	case "http", "https":
+		user = ""
+	default:
+		user, _, _ = strings.Cut(user, ":")
+	}
+	if user != "" {
+		host = user + "@" + host
+	}
+	if hasPath {
+		host += "/" + path
+	}
+	return scheme + "://" + host
+}
+
+// URLHasPassword reports whether a URL carries a password in its user
+// part, as in https://name:secret@host/path.
+func URLHasPassword(raw string) bool {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(raw), "://")
+	if !ok || scheme == "" {
+		return false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	at := strings.LastIndex(authority, "@")
+	return at >= 0 && strings.Contains(authority[:at], ":")
 }

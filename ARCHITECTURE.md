@@ -47,8 +47,8 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 
 `use` goes from a selection to a lock. `sync` goes the other way, from a lock to a mount, and changes nothing unless the result is exactly the lock.
 
-1. **Read and vet the lock.** `reproduce.Validate` rejects a lock that can't be reproduced (no tools, mixed modes, entries without a source path). `audit.RunLock` applies the project policy to the lock, and a lock the policy forbids is refused before any source is fetched.
-2. **Resolve sources.** `reproduce.Resolver` registers and clones sources the lock names, after consent, and finds a directory holding each source at its locked commit: the checkout itself, the checkout fast-forwarded, a project pin worktree, or a temporary detached worktree when the shared checkout is ahead or dirty.
+1. **Read and vet the lock.** `reproduce.Validate` rejects a lock csaw must not act on (`lock.Validate`: a source name that is not a plain name, a commit that is not a full id, an option-like URL or ref, a password in a URL, a path that leaves its directory, a source no file comes from) and one that can't be reproduced (no tools, mixed modes, entries without a source path). `audit.RunLock` applies the project policy to the lock, and a lock the policy forbids is refused before any source is fetched.
+2. **Resolve sources.** `reproduce.Resolver` registers and clones sources the lock names, after consent, and finds a directory holding each source at its locked commit: the checkout itself when it is clean and at that commit, the checkout fast-forwarded along the branch it tracks, a project pin worktree, or a temporary detached worktree when the shared checkout is ahead, has diverged, has uncommitted changes, or sits on another ref.
 3. **Plan and verify.** `reproduce.Plan` enumerates those directories, keeps the files the lock names, projects them for the lock's tools, and compares the planned state with the lock entry by entry. A difference is a `Mismatch` error, raised before the project is touched.
 4. **Place.** The same `mount.ApplyWithOptions` as `use`. `reproduce.Settle` then rewrites recorded source paths from temporary checkouts to the lasting one and records the lock's commits as provenance.
 
@@ -68,8 +68,10 @@ Three things can disagree: the lock, the mount, and the source checkout.
 - Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact.
 - Copy mode needs no symlink privilege on any platform.
 - Only `use`, `mount`, `update`, and a partial `unmount` rewrite the lock. `sync` never does.
-- `sync` never moves a shared source checkout backwards and never discards local changes in one.
-- A lock never records a path on the machine that wrote it, except a source URL the user gave as a path.
+- `sync` never moves a shared source checkout backwards, never moves it off the ref it tracks, and never discards local changes in one. The only move it makes is the one `git pull` would, stopped at the locked commit.
+- A lock is someone else's file until checked. Nothing in it reaches git or names a directory before `lock.Validate` has passed, and the functions that take a commit or a source name (`EnsureCommit`, `WorktreeAt`, `FastForwardTo`, `Manager.Add`) check again.
+- A lock never records a path on the machine that wrote it, except a source URL the user gave as a path, and never a credential: URLs pass through `sources.ShareableURL` first.
+- A local source is recorded by URL and commit only when its directory is the top of its own git repository.
 - Source URLs are compared by repository (`sources.SameRepo`), never as strings.
 - What csaw generates is part of the lock. The text of the `CLAUDE.md` bridge and the way hook commands are rewritten are hashed into lock entries, so changing either makes locks written by an earlier csaw fail to reproduce. Treat such a change like a lock format change.
 

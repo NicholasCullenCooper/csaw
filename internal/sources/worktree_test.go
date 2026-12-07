@@ -376,3 +376,176 @@ func TestClonedSourceKeepsLineEndingsWhateverTheMachineDefaults(t *testing.T) {
 		t.Fatalf("worktree file = %q, want the repository's bytes %q", got, content)
 	}
 }
+
+// A checkout this machine keeps on a tag, or on a branch other than the
+// one a commit is on, is shared by every project that uses the source.
+// Moving it to that commit would leave it somewhere `git pull` never
+// could, and change what those projects read.
+func TestFastForwardToLeavesACheckoutThatFollowsAnotherRefAlone(t *testing.T) {
+	manager, source, work := remoteFixture(t)
+	ctx := context.Background()
+	checkout := source.CheckoutPath(manager.Paths)
+	first := manager.Head(ctx, checkout)
+
+	realGit(t, work, "tag", "v1.0")
+	realGit(t, work, "push", "-q", "origin", "v1.0")
+	realGit(t, work, "branch", "stable")
+	realGit(t, work, "push", "-q", "origin", "stable")
+	second := commitAndPush(t, work, "v2")
+	if err := manager.EnsureCommit(ctx, checkout, second); err != nil {
+		t.Fatal(err)
+	}
+
+	// Detached at a tag.
+	realGit(t, checkout, "checkout", "-q", "v1.0")
+	if manager.FastForwardTo(ctx, checkout, second) {
+		t.Fatal("FastForwardTo() moved a checkout that sits on a tag")
+	}
+	if got := manager.Head(ctx, checkout); got != first {
+		t.Fatalf("HEAD = %s after a refused move, want the tag's commit %s", got, first)
+	}
+
+	// On a branch whose upstream does not have the commit.
+	realGit(t, checkout, "checkout", "-q", "stable")
+	if manager.FastForwardTo(ctx, checkout, second) {
+		t.Fatal("FastForwardTo() moved branch stable to a commit that is only on main")
+	}
+	if got := realGit(t, checkout, "rev-parse", "stable"); got != first {
+		t.Fatalf("stable = %s, want it left at %s", got, first)
+	}
+	if got := realGit(t, checkout, "rev-list", "--count", "origin/stable..stable"); got != "0" {
+		t.Fatalf("stable is %s commit(s) ahead of origin/stable, want 0", got)
+	}
+
+	// Back on main, behind, the move is the one a pull would make.
+	realGit(t, checkout, "checkout", "-q", "main")
+	if !manager.FastForwardTo(ctx, checkout, second) {
+		t.Fatal("FastForwardTo() should move main forward to a commit on origin/main")
+	}
+
+	// Nothing that is not a commit id reaches git.
+	if manager.FastForwardTo(ctx, checkout, "--upload-pack=x") {
+		t.Fatal("FastForwardTo() accepted something that is not a commit id")
+	}
+	if err := manager.EnsureCommit(ctx, checkout, "--upload-pack=x"); err == nil {
+		t.Fatal("EnsureCommit() accepted something that is not a commit id")
+	}
+	if _, err := manager.WorktreeAt(ctx, source, "main", t.TempDir()); err == nil {
+		t.Fatal("WorktreeAt() accepted a ref where it needs a commit id")
+	}
+	if _, err := manager.WorktreeCheckout(ctx, source, "--detach", t.TempDir()); err == nil {
+		t.Fatal("WorktreeCheckout() accepted a ref git would read as an option")
+	}
+}
+
+// A source that is a folder inside a larger repository (dotfiles/ai, say)
+// has no remote of its own. The larger repository's origin would send a
+// teammate to the wrong place.
+func TestRemoteURLIsEmptyForAFolderInsideALargerRepository(t *testing.T) {
+	manager, _, work := remoteFixture(t)
+	ctx := context.Background()
+	nested := filepath.Join(work, "ai")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if !manager.IsRepoRoot(ctx, work) {
+		t.Fatal("IsRepoRoot(top of a repository) = false")
+	}
+	if manager.IsRepoRoot(ctx, nested) {
+		t.Fatal("IsRepoRoot(folder inside a repository) = true")
+	}
+	if manager.IsRepoRoot(ctx, t.TempDir()) {
+		t.Fatal("IsRepoRoot(plain directory) = true")
+	}
+	if got := manager.RemoteURL(ctx, Source{Name: "ai", Kind: KindLocal, Path: nested}); got != "" {
+		t.Fatalf("RemoteURL(folder inside a repository) = %q, want empty", got)
+	}
+}
+
+func TestHasLocalChanges(t *testing.T) {
+	manager, source, _ := remoteFixture(t)
+	ctx := context.Background()
+	checkout := source.CheckoutPath(manager.Paths)
+
+	if manager.HasLocalChanges(ctx, checkout) {
+		t.Fatal("a fresh clone has no local changes")
+	}
+	// A pin worktree inside the checkout is csaw's own and does not count.
+	if _, err := manager.WorktreeCheckout(ctx, source, "main", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if manager.HasLocalChanges(ctx, checkout) {
+		t.Fatal("a pin worktree should not count as a local change")
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "AGENTS.md"), []byte("edited here"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !manager.HasLocalChanges(ctx, checkout) {
+		t.Fatal("an edited file is a local change")
+	}
+}
+
+// A working copy checked out by a git that converts line endings holds
+// different bytes than the commit does elsewhere. csaw cannot stop that in
+// a directory it did not clone, so it has to be able to see it.
+func TestConvertedLineEndingsFindsFilesGitCheckedOutWithCRLF(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[core]\n\tautocrlf = false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	work := t.TempDir()
+	realGit(t, work, "init", "-q")
+	files := map[string]string{
+		"AGENTS.md":      "one\ntwo\n",
+		"rules/go.md":    "one\ntwo\n",
+		"notes/keep.txt": "one\ntwo\n",
+		".gitattributes": "*.txt text eol=crlf\n",
+	}
+	for rel, content := range files {
+		path := filepath.Join(work, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realGit(t, work, "add", "-A")
+	realGit(t, work, "commit", "-q", "-m", "seed")
+
+	manager := Manager{Git: git.ExecGit{}}
+	ctx := context.Background()
+	all := []string{"AGENTS.md", "rules/go.md", "notes/keep.txt"}
+	if got := manager.ConvertedLineEndings(ctx, work, []string{"AGENTS.md", "rules/go.md"}); len(got) != 0 {
+		t.Fatalf("with conversion off, ConvertedLineEndings() = %v, want none", got)
+	}
+
+	// Check the files out again the way Git for Windows would.
+	realGit(t, work, "config", "core.autocrlf", "true")
+	for _, rel := range all {
+		if err := os.Remove(filepath.Join(work, filepath.FromSlash(rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realGit(t, work, "checkout", "-q", "--", ".")
+	if content, _ := os.ReadFile(filepath.Join(work, "AGENTS.md")); string(content) != "one\r\ntwo\r\n" {
+		t.Fatalf("fixture: AGENTS.md = %q, want CRLF line endings", content)
+	}
+
+	got := manager.ConvertedLineEndings(ctx, work, all)
+	want := []string{"AGENTS.md", "rules/go.md"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ConvertedLineEndings() = %v, want %v (keep.txt is CRLF because .gitattributes says so, on every machine)", got, want)
+	}
+	// Only the files asked about are reported.
+	if got := manager.ConvertedLineEndings(ctx, work, []string{"rules/go.md"}); strings.Join(got, ",") != "rules/go.md" {
+		t.Fatalf("ConvertedLineEndings(one file) = %v", got)
+	}
+}

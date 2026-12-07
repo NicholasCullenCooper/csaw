@@ -350,6 +350,8 @@ func explainMismatch(mismatch *reproduce.Mismatch, resolved *reproduce.Resolved,
 		switch {
 		case resolved.Exact[name]:
 			fmt.Fprintf(&b, "Source %s was read at the locked commit, so the lock itself is off: it was written from files that were not committed. Whoever wrote it should commit and push %s, then run csaw update and commit the lock.", name, name)
+		case resolved.Dirty[name]:
+			fmt.Fprintf(&b, "Source %s has uncommitted changes on this machine, so its files are not the locked commit's. Commit them or set them aside (git stash) in that directory, then run csaw sync again.", name)
 		case commits[name] != "":
 			fmt.Fprintf(&b, "Source %s is a directory of your own, which csaw reads as it is. Check out commit %s there, or run csaw use <profile> to mount what you have and move the lock.", name, commits[name])
 		default:

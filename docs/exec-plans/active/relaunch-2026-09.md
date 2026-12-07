@@ -35,7 +35,7 @@ Evidence the plan rests on:
 | 1 | v0.12.0 | Copy mode becomes the default mount mechanism, with per-file ownership hashes, a project lockfile, and a real `diff`. Symlink stays as opt-in. | 1 to 2 weeks |
 | 2 | v0.13.0 | Hooks become a real kind: one `hooks/hooks.json` merged into Claude Code settings and Codex `.codex/hooks.json`, scripts copied beside them. Generalizes the Codex MCP merge engine to JSON. | 1 week |
 | 3 | v0.14.0 | Export a registry as a Claude Code plugin/marketplace or an Agent Plugins directory. Vendor sync runs cheap content checks and an optional external scanner. Skill validation. | 1 week |
-| 4 | v0.15.0 | The lock becomes something a team can reproduce: `csaw sync` mounts exactly what a committed lock describes, on any machine. Policy gains a repository allowlist and a lock-only audit for CI. `status` and `check` get JSON. **Code complete; verification on Windows, on Linux, and in Codex is open.** | code done |
+| 4 | v0.15.0 | The lock becomes something a team can reproduce: `csaw sync` mounts exactly what a committed lock describes, on any machine. Policy gains a repository allowlist and a lock-only audit for CI. `status` and `check` get JSON. **Code complete and passing CI on Linux, macOS, and Windows; not exercised in Codex, not released.** | code done |
 
 Cross-cutting: retire the stale queue items, reposition the README around the contractor and multi-org persona, split `cmd/csaw/root.go`, and dogfood on this machine before tagging v0.12.0.
 
@@ -83,7 +83,7 @@ Phase 3 (v0.14.0)
 - `csaw vendor sync` records check findings per file in `vendor.lock.yaml`; `csaw vendor promote` refuses files with findings unless `--force`. A configured scanner command runs when present and its exit status and report path are recorded.
 - Skill directories that violate the Agent Skills name rules produce a `skill.invalid` audit finding and are skipped at mount with a warning.
 
-Phase 4 (v0.15.0) — met on macOS; see the verification record under Validation for what has and has not been run
+Phase 4 (v0.15.0) — met, with CI passing on Linux, macOS, and Windows; see the verification record under Validation for what has and has not been run
 
 - On a machine with no csaw configuration, cloning a project with a committed lock and running `csaw sync --yes` registers and clones the lock's sources and mounts the locked files from the locked commits, for the lock's tools. `git status` is clean afterwards and a second `csaw sync` reports nothing to do.
 - When the machine's checkout of a source is ahead of the lock, `csaw sync` mounts the locked commit and leaves the checkout where it was. When it is behind, the checkout is fast-forwarded.
@@ -176,9 +176,9 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 
 **3.4 Docs for Phase 3.** README section "Publishing to Claude Code and Codex plugin channels"; `vendors-design.md` updated with the check list; `audit-json.md` new IDs.
 
-### Phase 4: team sync and policy (v0.15.0) — code complete, not yet verified everywhere
+### Phase 4: team sync and policy (v0.15.0) — code complete, not yet released
 
-**Status (2026-12-06): code complete. Not yet run on Windows, only partly run on Linux, not exercised in Codex, not released.** Product review on 2026-12-06 found the gap between what the lock promised and what it could do: it recorded commits but nothing could reproduce them, it compared against the live checkout so a `csaw pull` read as a mismatch, and audit trusted source names that each machine chooses.
+**Status (2026-12-06): code complete, on a pull request, passing CI on Linux, macOS, and Windows. Not exercised in Codex, not used on real projects yet, not released.** Product review on 2026-12-06 found the gap between what the lock promised and what it could do: it recorded commits but nothing could reproduce them, it compared against the live checkout so a `csaw pull` read as a mismatch, and audit trusted source names that each machine chooses.
 
 **4.1 Provenance.** `internal/workspace/mount_state.go`, `internal/lock`
 
@@ -198,6 +198,17 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 **4.5 Reading state.** `internal/inspect/report.go` builds one report for `csaw status`, `csaw status --json`, `csaw check`, and `csaw check --json`. `csaw --help` groups commands by task.
 
 **4.6 Docs for Phase 4.** README, guide (team, CI, worktrees, what csaw protects), reference (sync, lock and policy formats, JSON report, sync source resolution), `audit-json.md`, `ARCHITECTURE.md`, `AGENTS.md`.
+
+**4.7 Review fixes.** An independent review of the Phase 4 code, run against a binary built from it, reproduced eight defects. All are fixed, each with a test that fails without the fix:
+
+- A lock's fields reached git and the filesystem unchecked: a `ref_resolved` written as a git option ran a command during sync from a path remote, and a source named `../../x` was cloned outside the sources folder. `lock.Validate` now refuses such a lock before anything is fetched, the functions that take a commit or a name check again, clones pass `--` before the URL, and `csaw audit` reports `lock.invalid`.
+- Sync fast-forwarded a checkout that this machine keeps on a tag or another branch. It now moves a checkout only along the branch it tracks, to a commit that branch has on the remote.
+- A lock source with no entries skipped the policy checks and was still cloned. Such a lock is now invalid.
+- Credentials in a clone URL were written into the lock. URLs are recorded without them.
+- A local source that is a folder inside a larger repository was recorded with that repository's URL and commit. It is now recorded by name only.
+- A working copy checked out with converted line endings produced a lock nobody else could reproduce, silently. csaw now warns when a committed lock is written from such files.
+- A shared checkout at the locked commit but with uncommitted edits made sync fail and blame the lock's author. Sync now reads the locked commit from a temporary checkout, or says the edits are this machine's.
+- `WriteFileAtomic` replaced a symlinked config file with a regular one and reset its permissions. It now writes through the link, keeps an existing file's permissions, and retries a rename briefly on Windows.
 
 Changes in behavior to call out in release notes: `require_lock: true` now fails on an uncommitted lock; `stale` is a warning rather than an error in audit; `csaw check` exits zero for files that are only behind when a committed lock matches; with a committed lock, `csaw use` writes for the lock's tools unless `--tools` is passed.
 
@@ -262,10 +273,11 @@ Run and passing:
 - On Linux arm64 (a Debian 12 container with no git and no network), the test binaries cross-compiled from this tree: every test that does not need git passes, including all of `internal/audit`, `internal/mount`, `internal/reproduce`, `internal/hooks`, and `internal/export`. The tests that need git were skipped there, so this is a partial run.
 - The Linux binary in that container, against a project synced earlier: `csaw audit --lock` runs with no git, no sources, and no network. That project's policy sets `require_lock`, and nothing in the container can say whether the lock is committed, so the audit warns `lock.tracking_unknown` (exit 0) and `--strict` fails on it (exit 1). Before this check the audit skipped the question without saying so. In the git checkout on the host the same strict audit passes with nothing to report.
 - `goreleaser check` accepts `.goreleaser.yml`, and `go build` succeeds for linux, darwin, and windows on amd64 and arm64.
+- CI on the pull request: formatting, the whole suite, vet, the docs check, and the generated-docs check on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The Phase 4 commit passed all three (run 47740346994); the checks on the pull request are the record for commits after it. `go test` runs without `-v` there, so tests that skip themselves (no symlink privilege, no `git http-backend`) are not listed.
+- An independent review of the Phase 4 code that built the binary and tried to break it. It reproduced eight defects, listed under 4.7; all are fixed and covered by tests that fail without the fix.
 
 Not run:
 
-- The test suite on Windows, and the tests that need git on Linux. CI runs both on a pull request.
 - Any pass in Codex. No Codex CLI is installed on the machine this was built on.
 - A Claude Code session that talks to a model with the mounted context: whether a skill triggers, an agent is picked, or an MCP tool is called. Loading was observed; use was not.
 - A git host that needs credentials (SSH keys, HTTPS tokens), and a second physical machine.

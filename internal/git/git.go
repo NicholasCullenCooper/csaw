@@ -17,9 +17,10 @@ type Git interface {
 // Windows otherwise checks text files out with CRLF, and a hash recorded on
 // macOS or Linux would never match there. A .gitattributes in the
 // repository that asks for particular line endings still applies, equally
-// everywhere.
+// everywhere. The "--" keeps a URL that begins with a dash from being read
+// as an option.
 func CloneArgs(url string, dir string) []string {
-	return []string{"clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf", url, dir}
+	return []string{"clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "--", url, dir}
 }
 
 type ExecGit struct{}

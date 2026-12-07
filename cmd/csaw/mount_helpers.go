@@ -382,6 +382,12 @@ func sharedLockWarnings(manager sources.Manager, projectRoot string, file lock.F
 	if tracked, err := lock.Tracked(ctx, manager.Git, projectRoot); err != nil || !tracked {
 		return nil
 	}
+	used := make(map[string][]string, len(file.Sources))
+	for _, entry := range file.Entries {
+		if entry.SourcePath != "" {
+			used[entry.Source] = append(used[entry.Source], entry.SourcePath)
+		}
+	}
 	var warnings []string
 	for _, locked := range file.Sources {
 		source, err := manager.Get(locked.Name)
@@ -393,6 +399,10 @@ func sharedLockWarnings(manager sources.Manager, projectRoot string, file lock.F
 			continue
 		}
 		checkout := source.CheckoutPath(manager.Paths)
+		if converted := manager.ConvertedLineEndings(ctx, checkout, used[locked.Name]); len(converted) > 0 {
+			warnings = append(warnings, fmt.Sprintf("source %s is checked out with Windows line endings (%s), so the committed lock records content other machines will not get from the same commit. Turn the conversion off in that checkout (git config core.autocrlf false) and check its files out again, or register the source by URL so csaw makes its own clone; then csaw update and commit the lock", locked.Name, summarizePaths(converted)))
+			continue
+		}
 		if dirty, err := manager.DirtyFiles(ctx, locked.Name); err == nil && len(dirty) > 0 {
 			warnings = append(warnings, fmt.Sprintf("source %s has uncommitted changes, so the committed lock records content its commit does not have; run csaw push %s, then csaw update, before committing the lock", locked.Name, locked.Name))
 			continue
@@ -427,4 +437,12 @@ func checkFrozen(manager sources.Manager, paths runtime.Paths, projectRoot strin
 			filepath.ToSlash(filepath.Join(lock.DirName, lock.FileName)), strings.Join(diffs, "\n  - "))
 	}
 	return nil
+}
+
+// summarizePaths names up to three paths and counts the rest.
+func summarizePaths(paths []string) string {
+	if len(paths) <= 3 {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(paths[:3], ", "), len(paths)-3)
 }
