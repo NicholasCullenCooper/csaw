@@ -364,7 +364,8 @@ func TestAProjectLinkStillInPlaceAfterAStoppedMountIsNotStuck(t *testing.T) {
 			if len(result.NotRestored) != 0 {
 				t.Fatalf("unmount says it could not put back %v", result.NotRestored)
 			}
-			if got, err := os.Readlink(target); err != nil || got != "../../NOTES.md" {
+			// Windows hands a link's target back with its own separators.
+			if got, err := os.Readlink(target); err != nil || filepath.ToSlash(got) != "../../NOTES.md" {
 				t.Fatalf("the project's link = %q, %v", got, err)
 			}
 			mustNotExist(t, workspace.StashDir(project))
