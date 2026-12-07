@@ -282,13 +282,20 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 					return result, err
 				}
 			}
-			merged, err := mergeHooksEntry(projectRoot, targetPath, entry, stateEntry)
+			merged, err := mergeHooksEntry(targetPath, entry)
 			if err != nil {
 				return result, err
 			}
+			// The hooks are in: from here the record stays whatever
+			// else fails.
 			delete(ahead, entry.RelativePath)
 			currentState = workspace.UpsertMountedEntry(currentState, stateEntry)
 			touched[entry.SourceName] = true
+			if stateEntry.CreatedFile && !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
+				if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
+					return result, err
+				}
+			}
 			if merged {
 				result.Linked++
 			} else {
@@ -543,26 +550,19 @@ func ownHooks(entry workspace.MountedStateEntry) (hooks.Config, error) {
 
 // mergeHooksEntry merges an owned hooks fragment into the tool's hooks file.
 // The target existing is normal, not a conflict: user groups stay, csaw's
-// are appended. Git exclusion is added only for a file csaw created.
-// merged is false when the file already held every group.
-func mergeHooksEntry(projectRoot string, targetPath string, entry SourceEntry, record workspace.MountedStateEntry) (bool, error) {
+// are appended. merged is false when the file already held every group.
+func mergeHooksEntry(targetPath string, entry SourceEntry) (bool, error) {
 	owned, err := hooks.Decode(entry.Content)
 	if err != nil {
 		return false, err
 	}
-	merged := false
-	if _, missing, err := hooks.Inspect(targetPath, owned); err != nil || missing != 0 {
-		if _, err := hooks.Merge(targetPath, owned); err != nil {
-			return false, err
-		}
-		merged = true
+	if _, missing, err := hooks.Inspect(targetPath, owned); err == nil && missing == 0 {
+		return false, nil
 	}
-	if record.CreatedFile && !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
-		if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
-			return false, err
-		}
+	if _, err := hooks.Merge(targetPath, owned); err != nil {
+		return false, err
 	}
-	return merged, nil
+	return true, nil
 }
 
 // placeEntry writes a generated file, copies the source, or creates a link,
@@ -826,15 +826,19 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 			} else if !os.IsNotExist(err) {
 				return result, err
 			}
-			// The record that csaw holds this path goes first. Were the
-			// original restored before it, a run stopped in between
+			// The line that hides this path from git goes while the
+			// record still says csaw holds the path: after the record
+			// nothing would remember the line, and it would go on
+			// hiding the user's file.
+			if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
+				return result, err
+			}
+			// Then the record, before the original comes back. Were
+			// the original restored first, a run stopped in between
 			// would leave a record calling the user's file csaw's copy,
 			// and the next unmount would remove it.
 			state = workspace.RemoveMountedEntries(state, []string{entry.RelativePath})
 			if err := workspace.WriteMountState(projectRoot, state); err != nil {
-				return result, err
-			}
-			if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
 				return result, err
 			}
 			restored, err := workspace.RestoreFile(store, projectRoot, entry.RelativePath)

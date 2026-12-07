@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
@@ -552,5 +553,51 @@ func TestARefreshStoppedPartWayIsSetRightByRunningItAgain(t *testing.T) {
 	mustNotExist(t, placed)
 	if got := readOrFail(t, mine); got != "my own\n" {
 		t.Fatalf("the project's own file = %q", got)
+	}
+}
+
+// csaw hides each mounted path from git with a line in .git/info/exclude.
+// Unmount took a path out of the mount state first and its line out of the
+// exclude file second. Stopped in between, nothing remembered the line: it
+// stayed for good, and the user's own file, back at that path, was hidden
+// from git. The line now goes before the record does.
+func TestUnmountStoppedAtTheExcludeFileLeavesNoLineBehind(t *testing.T) {
+	project, paths, _, sourceFile := copyFixture(t)
+	entry := ruleEntry(t, sourceFile, "a.md", "from the source\n")
+	mine := writeProjectFile(t, project, ".claude/rules/a.md", "my own\n")
+	if _, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictOverwrite}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	excludePath := filepath.Join(project, ".git", "info", "exclude")
+	hidden := readOrFail(t, excludePath)
+	if !strings.Contains(hidden, ".claude/rules/a.md") {
+		t.Fatalf("the test needs the mounted path hidden from git:\n%s", hidden)
+	}
+
+	// The exclude file cannot be read: a folder is in its place.
+	if err := os.Remove(excludePath); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if err := os.Mkdir(excludePath, 0o755); err != nil {
+		t.Fatalf("Mkdir() error = %v", err)
+	}
+	if _, err := Unmount(project, Selection{}); err == nil {
+		t.Fatalf("the test needs unmount to fail at the exclude file")
+	}
+
+	if err := os.Remove(excludePath); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if err := os.WriteFile(excludePath, []byte(hidden), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := Unmount(project, Selection{}); err != nil {
+		t.Fatalf("second Unmount() error = %v", err)
+	}
+	if got := readOrFail(t, mine); got != "my own\n" {
+		t.Fatalf("the project's own file = %q", got)
+	}
+	if after := readOrFail(t, excludePath); strings.Contains(after, ".claude/rules/a.md") {
+		t.Fatalf("the user's own file is still hidden from git:\n%s", after)
 	}
 }

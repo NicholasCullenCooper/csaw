@@ -275,6 +275,7 @@ Reading that fix again afterwards found the same faults in the hooks path, which
 - A hook the project already had, the same as one the source brings, was taken for csaw's and removed on unmount: the files fault of 4.8 again, one level down. csaw now records which of the source's hooks the file held before the merge and leaves those.
 - A second mount added with `--keep` replaced the record of the first one's hooks with its own and left the first one's in the file for good. The earlier mount's hooks now come out when a later one's replace them, as an earlier mount's file does.
 - The check that the seventh review's fix added to unmount refused a project whose hooks file had since been replaced by a link, where unmount before had left the link alone and gone ahead. It goes ahead again.
+- Unmount took a path out of the mount state before it took the path's line out of `.git/info/exclude`. Stopped in between, nothing remembered the line, and it went on hiding the user's own file, restored to that path, from git. The line now goes first.
 
 Changes in behavior to call out in release notes: `require_lock: true` now fails on an uncommitted lock; `stale` is a warning rather than an error in audit; `csaw check` exits zero for files that are only behind when a committed lock matches; with a committed lock, `csaw use` writes for the lock's tools unless `--tools` is passed.
 
