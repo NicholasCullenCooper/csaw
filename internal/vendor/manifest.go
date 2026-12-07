@@ -83,7 +83,7 @@ func existingDir(registryRoot string, name string) (string, error) {
 // not explicitly set.
 func LoadDeclarations(registryRoot string) ([]Declaration, error) {
 	path := filepath.Join(registryRoot, ManifestFileName)
-	data, err := os.ReadFile(path)
+	data, err := workspace.ReadFileInside(registryRoot, path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -149,7 +149,7 @@ func AddDeclaration(registryRoot string, decl Declaration) error {
 	path := filepath.Join(registryRoot, ManifestFileName)
 	var content map[string]interface{}
 
-	data, err := os.ReadFile(path)
+	data, err := workspace.ReadFileInside(registryRoot, path)
 	switch {
 	case err == nil:
 		if err := yaml.Unmarshal(data, &content); err != nil {
@@ -215,7 +215,7 @@ func RemoveDeclaration(registryRoot, name string) error {
 		return fmt.Errorf("vendor name is required")
 	}
 	path := filepath.Join(registryRoot, ManifestFileName)
-	data, err := os.ReadFile(path)
+	data, err := workspace.ReadFileInside(registryRoot, path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}

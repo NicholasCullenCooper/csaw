@@ -10,6 +10,7 @@ import (
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 type CatalogResolver struct {
@@ -21,11 +22,16 @@ func NewCatalogResolver(paths runtime.Paths, catalog []sources.CatalogSource) (*
 	definitions := map[string]definition{}
 	policies := map[string]SourcePolicy{}
 
-	if err := loadDefinitionsInto(definitions, policies, filepath.Join(paths.Root, runtime.ProfilesFile), ""); err != nil {
+	// The file in csaw's own home is the user's and may be a link into a
+	// dotfiles repository. A source's is written by whoever can push to
+	// the source, and is read only if it is a file of that source.
+	if err := loadDefinitionsInto(definitions, policies, filepath.Join(paths.Root, runtime.ProfilesFile), "", os.ReadFile); err != nil {
 		return nil, err
 	}
 	for _, source := range catalog {
-		if err := loadDefinitionsInto(definitions, policies, filepath.Join(source.Root, runtime.ProfilesFile), source.Name); err != nil {
+		root := source.Root
+		inSource := func(file string) ([]byte, error) { return workspace.ReadFileInside(root, file) }
+		if err := loadDefinitionsInto(definitions, policies, filepath.Join(root, runtime.ProfilesFile), source.Name, inSource); err != nil {
 			return nil, err
 		}
 	}
@@ -84,8 +90,8 @@ func (r *CatalogResolver) All() (map[string]Profile, error) {
 	return results, nil
 }
 
-func loadDefinitionsInto(target map[string]definition, policies map[string]SourcePolicy, file string, namespace string) error {
-	content, err := os.ReadFile(file)
+func loadDefinitionsInto(target map[string]definition, policies map[string]SourcePolicy, file string, namespace string, read func(string) ([]byte, error)) error {
+	content, err := read(file)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

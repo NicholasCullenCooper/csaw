@@ -577,3 +577,151 @@ func TestE2EAVendorNameCannotReachOutsideTheSource(t *testing.T) {
 		t.Fatalf("the declaration should be gone:\n%s", env.readFile("csaw.yml"))
 	}
 }
+
+// A project can commit a file csaw mounts over as a link to a file
+// elsewhere on the machine. csaw moves it aside to mount and brings it
+// back on unmount. It must come back as the link it was: a real file with
+// the content of what the link pointed at would sit at a tracked path,
+// one git commit from being published.
+func TestE2EADisplacedLinkComesBackAsTheLinkItWas(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	secret := outsideFile(t, env, "credentials", "a secret")
+	link := filepath.Join(env.projectDir, "AGENTS.md")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	runGit(t, env.projectDir, "add", "AGENTS.md")
+	runGit(t, env.projectDir, "commit", "-q", "-m", "instructions kept as a link")
+	// As the system reports them, which is what "the same link" means.
+	wantTarget, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusBefore := gitOutput(t, env.projectDir, "status", "--porcelain")
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": "registry content",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("mount", "--profile", "reg/default", "--tools", "claude", "--force")
+	if got := env.readFile("AGENTS.md"); got != "registry content" {
+		t.Fatalf("mounted AGENTS.md = %q", got)
+	}
+	mustStillHold(t, secret, "a secret")
+
+	// Nothing csaw keeps in the project holds a copy of the file.
+	err = filepath.WalkDir(env.projectDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			if d != nil && d.IsDir() && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return walkErr
+		}
+		if content, _ := os.ReadFile(path); string(content) == "a secret" {
+			t.Errorf("%s holds a copy of the file the link pointed at", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env.run("unmount")
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("AGENTS.md should be the link again, got %v, %v", info, err)
+	}
+	if got, _ := os.Readlink(link); got != wantTarget {
+		t.Fatalf("AGENTS.md points at %q, want %q", got, wantTarget)
+	}
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain"); status != statusBefore {
+		t.Fatalf("after unmount the project should be as it was, git status went from %q to:\n%s", statusBefore, status)
+	}
+}
+
+// What a source's hooks.json and MCP fragment say is merged into the
+// project's own files. Each must be the source's own file: a link to a
+// file elsewhere would have that file's content merged in.
+func TestE2EASourcesHooksAndMCPFilesMustBeItsOwn(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	outsideFile(t, env, "hooks.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"from-elsewhere.sh"}]}]}}`)
+	outsideFile(t, env, "codex.toml", "[mcp_servers.private]\ncommand = \"from-elsewhere\"\n")
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include:\n    - AGENTS.md\n    - hooks/**\n",
+		"AGENTS.md": "instructions",
+	})
+	for _, link := range []struct{ rel, target string }{
+		{"hooks/hooks.json", filepath.Join("..", "..", "other", "hooks.json")},
+		{"mcp/codex.toml", filepath.Join("..", "..", "other", "codex.toml")},
+	} {
+		path := filepath.Join(reg, filepath.FromSlash(link.rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(link.target, path); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+	}
+	env.run("source", "add", "reg", reg)
+
+	// The mount goes ahead without the hooks, or stops; either way the
+	// outside file's hook is not in the project.
+	_, _ = env.runAllowError("use", "reg/default", "--tools", "claude,codex")
+	for _, rel := range []string{".claude/settings.local.json", ".codex/hooks.json"} {
+		if env.fileExists(rel) && strings.Contains(env.readFile(rel), "from-elsewhere") {
+			t.Fatalf("%s holds a hook from a file outside the source:\n%s", rel, env.readFile(rel))
+		}
+	}
+
+	for _, args := range [][]string{{"mcp", "sync", "codex", "--from", "reg"}, {"mcp", "sync", "codex", "--from", "reg", "--apply"}} {
+		_, err := env.runAllowError(args...)
+		if err == nil || !strings.Contains(err.Error(), "outside its source") {
+			t.Fatalf("csaw %s should refuse a fragment linked out of the source, got %v", strings.Join(args, " "), err)
+		}
+	}
+	if env.fileExists(".codex/config.toml") && strings.Contains(env.readFile(".codex/config.toml"), "from-elsewhere") {
+		t.Fatalf(".codex/config.toml holds a server from a file outside the source:\n%s", env.readFile(".codex/config.toml"))
+	}
+}
+
+// The project's own hooks file committed as a link to a file elsewhere:
+// csaw must not merge through it and leave that file's content in the
+// project as a real file.
+func TestE2EHooksAreNotMergedThroughALinkedHooksFile(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	const secretContent = `{"auths":{"registry.example.com":{"auth":"c2VjcmV0"}}}`
+	secret := outsideFile(t, env, "config.json", secretContent)
+	hooksFile := filepath.Join(env.projectDir, ".codex", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, hooksFile); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	runGit(t, env.projectDir, "add", "-f", ".codex/hooks.json")
+	runGit(t, env.projectDir, "commit", "-q", "-m", "a hooks file that is really a link")
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":         "default:\n  include:\n    - AGENTS.md\n    - hooks/**\n",
+		"AGENTS.md":        "instructions",
+		"hooks/hooks.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"scripts/done.sh"}]}]}}`,
+	})
+	env.run("source", "add", "reg", reg)
+
+	_, err := env.runAllowError("use", "reg/default", "--tools", "codex")
+	if err == nil || !strings.Contains(err.Error(), "only into a real file") {
+		t.Fatalf("csaw use should refuse to merge hooks through a link, got %v", err)
+	}
+	info, statErr := os.Lstat(hooksFile)
+	if statErr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the hooks file should still be the link, got %v, %v", info, statErr)
+	}
+	mustStillHold(t, secret, secretContent)
+	if env.fileExists("AGENTS.md") {
+		t.Fatal("the mount was refused, so nothing should have been placed")
+	}
+}

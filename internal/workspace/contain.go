@@ -181,6 +181,23 @@ func RegularFileInside(root string, fullPath string) (resolved string, inside bo
 	return resolved, true, nil
 }
 
+// ReadFileInside reads a file that belongs to root: a plain file there,
+// or a link that leads to one. It is how csaw reads a source's own
+// configuration (csaw.yml, .csawignore, vendor.lock.yaml). Those are
+// parsed, and some are written back, so a link to a file elsewhere would
+// have that file's content read as configuration and, on the next write,
+// saved into the source.
+func ReadFileInside(root string, fullPath string) ([]byte, error) {
+	resolved, inside, err := RegularFileInside(root, fullPath)
+	if err != nil {
+		return nil, err
+	}
+	if !inside {
+		return nil, fmt.Errorf("%s is a link to %s, outside %s. csaw reads a source's own files only; replace the link with a real file", fullPath, resolved, root)
+	}
+	return os.ReadFile(resolved)
+}
+
 func inGitDir(relativePath string) error {
 	return fmt.Errorf("%q is inside git's own directory; csaw does not place, change, or remove anything there", relativePath)
 }

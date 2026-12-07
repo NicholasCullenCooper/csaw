@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
+	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
@@ -105,6 +107,13 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 				return fmt.Errorf("source %q not configured: %w", fromSource, err)
 			}
 			fragPath := filepath.Join(source.CheckoutPath(paths), "mcp", target.FragmentName)
+			// What the fragment says is merged into the project, so it
+			// must be the source's own file, not a link to another.
+			if _, statErr := os.Lstat(fragPath); statErr == nil {
+				if err := mount.CheckSourceFile(fromSource+"/mcp/"+target.FragmentName, fragPath, "mcp/"+target.FragmentName); err != nil {
+					return err
+				}
+			}
 
 			frag, err := mcpmerge.ReadFragment(target, fragPath, fromSource)
 			if err != nil {

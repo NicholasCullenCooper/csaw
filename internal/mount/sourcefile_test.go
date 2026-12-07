@@ -106,3 +106,25 @@ func TestValidateTargetsRefusesASourceLinkThatLeavesItsSource(t *testing.T) {
 		t.Fatalf("ValidateTargets() = %v, want the link refused", err)
 	}
 }
+
+// .csawignore is the source's own file like any other it holds.
+func TestReadIgnorePatternsReadsOnlyTheSourcesOwnFile(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "source")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if patterns, err := ReadIgnorePatterns(root); err != nil || patterns != nil {
+		t.Fatalf("no .csawignore: %v, %v", patterns, err)
+	}
+	outside := filepath.Join(base, "notes.txt")
+	if err := os.WriteFile(outside, []byte("not patterns\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, ".csawignore")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if patterns, err := ReadIgnorePatterns(root); err == nil {
+		t.Fatalf("a .csawignore linked out of the source was read: %v", patterns)
+	}
+}

@@ -233,3 +233,53 @@ func TestMergeDoesNotWriteThroughALinkAtAGuessableTemporaryName(t *testing.T) {
 		t.Fatalf("the hooks were not merged:\n%s", content)
 	}
 }
+
+// A project can commit a tool's hooks file as a link to a file elsewhere
+// on the machine. Merging through it would leave a real file in the
+// project holding that file's content, ready to be committed.
+func TestMergeDoesNotCopyAFileFromElsewhereIntoTheHooksFile(t *testing.T) {
+	root := t.TempDir()
+	secret := filepath.Join(root, "home", "config.json")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const secretContent = `{"auths":{"registry.example.com":{"auth":"c2VjcmV0"}}}`
+	if err := os.WriteFile(secret, []byte(secretContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "project", ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, path); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	cfg, _ := Parse([]byte(registryHooks))
+	owned, _ := Plan(cfg, Targets["claude"])
+
+	stillTheLink := func(step string) {
+		t.Helper()
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s replaced the link with a file: %v", step, err)
+		}
+		if got, _ := os.ReadFile(secret); string(got) != secretContent {
+			t.Fatalf("%s changed the file the link points at: %q", step, got)
+		}
+	}
+
+	if _, _, err := Inspect(path, owned); err == nil || !strings.Contains(err.Error(), "only into a real file") {
+		t.Fatalf("Inspect() = %v, want the link refused", err)
+	}
+	if _, err := Merge(path, owned); err == nil || !strings.Contains(err.Error(), "only into a real file") {
+		t.Fatalf("Merge() = %v, want the link refused", err)
+	}
+	stillTheLink("Merge")
+
+	// On unmount there is nothing of csaw's in a link, and nothing to do.
+	deleted, err := Remove(path, owned)
+	if err != nil || deleted {
+		t.Fatalf("Remove() = %v, %v; want it to leave the link alone", deleted, err)
+	}
+	stillTheLink("Remove")
+}

@@ -16,6 +16,9 @@ type ManifestEntry struct {
 	SourcePath string `json:"source_path,omitempty"`
 	StashedAt  string `json:"stashed_at"`
 	Size       int64  `json:"size"`
+	// LinkTarget is set when the file csaw moved aside was a symlink: it
+	// is what the link pointed at, and nothing is copied into the stash.
+	LinkTarget string `json:"link_target,omitempty"`
 }
 
 type Manifest map[string]ManifestEntry
@@ -89,7 +92,7 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(absolutePath)
+	info, err := os.Lstat(absolutePath)
 	if err != nil {
 		return err
 	}
@@ -98,6 +101,35 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 	if err != nil {
 		return err
 	}
+
+	// A link is set aside as a link: what it points at is recorded and
+	// the link is made again on unmount. Copying the file it points at
+	// would bring that file's content into the project as a real file
+	// when it is restored, and the user would get back something other
+	// than what they had.
+	if info.Mode()&os.ModeSymlink != 0 {
+		linkTarget, err := os.Readlink(absolutePath)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(stashPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		manifest, err := store.ReadManifest(projectRoot)
+		if err != nil {
+			return err
+		}
+		manifest[relativePath] = ManifestEntry{
+			SourcePath: sourcePath,
+			StashedAt:  time.Now().UTC().Format(time.RFC3339),
+			LinkTarget: linkTarget,
+		}
+		return store.WriteManifest(projectRoot, manifest)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a file or a link, so csaw cannot set it aside", relativePath)
+	}
+
 	if err := os.MkdirAll(filepath.Dir(stashPath), 0o755); err != nil {
 		return err
 	}
@@ -127,6 +159,32 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 	stashPath, err := stashedPath(projectRoot, relativePath)
 	if err != nil {
 		return false, err
+	}
+
+	// A link that was set aside comes back as the link it was.
+	recorded, err := store.ReadManifest(projectRoot)
+	if err != nil {
+		return false, err
+	}
+	if entry, ok := recorded[relativePath]; ok && entry.LinkTarget != "" {
+		absolutePath, err := ProjectPath(projectRoot, relativePath)
+		if err != nil {
+			return false, err
+		}
+		if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
+			return false, err
+		}
+		if err := os.Remove(absolutePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		if err := os.Symlink(entry.LinkTarget, absolutePath); err != nil {
+			return false, fmt.Errorf("restore the link %s -> %s: %w", relativePath, entry.LinkTarget, err)
+		}
+		delete(recorded, relativePath)
+		if err := store.WriteManifest(projectRoot, recorded); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	// csaw stashes plain files. A link in the stash is not one it put
 	// there, and reading through it would copy some other file's content

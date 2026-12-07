@@ -3,6 +3,7 @@ package profiles
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -149,5 +150,59 @@ default:
 	}
 	if !resolver.ProtectedPaths()["team/AGENTS.md"] {
 		t.Fatal("protected paths should still be read from the csaw block")
+	}
+}
+
+// A source's csaw.yml is written by whoever can push to the source. One
+// committed as a link to a file elsewhere must not be read as profiles;
+// the user's own csaw.yml in csaw's home may be a link, as dotfiles are.
+func TestCatalogResolverReadsOnlyASourcesOwnProfilesFile(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	teamRoot := filepath.Join(root, "team")
+	dotfiles := filepath.Join(root, "dotfiles")
+	for _, dir := range []string{paths.Root, teamRoot, dotfiles} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(root, "outside.yml")
+	if err := os.WriteFile(outside, []byte("secret-profile:\n  include:\n    - a.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(teamRoot, runtime.ProfilesFile)); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	catalog := []sources.CatalogSource{{Name: "team", Root: teamRoot}}
+
+	if _, err := NewCatalogResolver(paths, catalog); err == nil || !strings.Contains(err.Error(), "csaw reads a source's own files only") {
+		t.Fatalf("NewCatalogResolver() = %v, want the linked csaw.yml refused", err)
+	}
+
+	// A link that stays inside the source is the source's own file.
+	if err := os.Remove(filepath.Join(teamRoot, runtime.ProfilesFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(teamRoot, "profiles.yml"), []byte("backend:\n  include:\n    - rules/go.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("profiles.yml", filepath.Join(teamRoot, runtime.ProfilesFile)); err != nil {
+		t.Fatal(err)
+	}
+	// The user's own file, kept in a dotfiles folder and linked into place.
+	if err := os.WriteFile(filepath.Join(dotfiles, "csaw.yml"), []byte("mine:\n  extends: team/backend\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dotfiles, "csaw.yml"), filepath.Join(paths.Root, runtime.ProfilesFile)); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := NewCatalogResolver(paths, catalog)
+	if err != nil {
+		t.Fatalf("NewCatalogResolver() = %v", err)
+	}
+	for _, name := range []string{"team/backend", "mine"} {
+		if _, err := resolver.Resolve(name); err != nil {
+			t.Fatalf("Resolve(%q) = %v", name, err)
+		}
 	}
 }

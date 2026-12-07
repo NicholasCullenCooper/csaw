@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -33,6 +35,28 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 // applied whether or not a file is already at path.
 func ReplaceFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return writeFileAtomic(path, data, perm)
+}
+
+// ErrNotPlainFile is returned by ReadFileNoLink for a link or a folder.
+var ErrNotPlainFile = errors.New("not a plain file")
+
+// ReadFileNoLink reads a file csaw is about to change and write back: a
+// tool's hooks file, Codex's config. It refuses a link.
+//
+// The writers above replace a link with a real file. Reading through the
+// link first would make that file a copy of whatever the link pointed at,
+// plus csaw's changes: a project that commits its hooks file as a link to
+// a credentials file elsewhere on the machine would get those credentials
+// written into the project, where the next commit picks them up.
+func ReadFileNoLink(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is a link or a folder: %w", path, ErrNotPlainFile)
+	}
+	return os.ReadFile(path)
 }
 
 // WriteFileAtomicThroughLink is WriteFileAtomic for a file in the user's

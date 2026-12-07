@@ -269,6 +269,11 @@ func Merge(path string, owned Config) (created bool, err error) {
 // itself is deleted. deleted reports whether the file was removed.
 func Remove(path string, owned Config) (deleted bool, err error) {
 	doc, exists, err := readDoc(path)
+	if errors.Is(err, runtime.ErrNotPlainFile) {
+		// csaw wrote a real file here. A link is something put in its
+		// place since, and holds nothing of csaw's to take out.
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -320,10 +325,16 @@ func Inspect(path string, owned Config) (present int, missing int, err error) {
 }
 
 func readDoc(path string) (map[string]any, bool, error) {
-	content, err := os.ReadFile(path)
+	// Not through a link: the merged result is written as a real file in
+	// the project, and would carry the content of whatever the link
+	// pointed at.
+	content, err := runtime.ReadFileNoLink(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return map[string]any{}, false, nil
+		}
+		if errors.Is(err, runtime.ErrNotPlainFile) {
+			return nil, false, fmt.Errorf("%w. csaw merges hooks only into a real file: replace the link with the file it points at, or remove it", err)
 		}
 		return nil, false, err
 	}

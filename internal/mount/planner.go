@@ -11,6 +11,7 @@ import (
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 type Selection struct {
@@ -257,7 +258,7 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 
 func ReadIgnorePatterns(root string) ([]string, error) {
 	ignorePath := filepath.Join(root, runtime.IgnoreFile)
-	content, err := os.ReadFile(ignorePath)
+	content, err := workspace.ReadFileInside(root, ignorePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

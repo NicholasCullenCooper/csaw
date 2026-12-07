@@ -517,3 +517,111 @@ func TestSourcePathHoldsASourceToTheProjectRule(t *testing.T) {
 		t.Fatalf("SourcePath() through a link out of the source = %v, want it refused by name", err)
 	}
 }
+
+func TestReadFileInside(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "source")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "csaw.yml"), []byte("own"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "secret.yml"), []byte("someone else's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := ReadFileInside(root, filepath.Join(root, "csaw.yml")); err != nil || string(got) != "own" {
+		t.Fatalf("a plain file: %q, %v", got, err)
+	}
+	if _, err := ReadFileInside(root, filepath.Join(root, "missing.yml")); !os.IsNotExist(err) {
+		t.Fatalf("a missing file should read as not existing, got %v", err)
+	}
+
+	if err := os.Symlink("csaw.yml", filepath.Join(root, "alias.yml")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if got, err := ReadFileInside(root, filepath.Join(root, "alias.yml")); err != nil || string(got) != "own" {
+		t.Fatalf("a link inside the root: %q, %v", got, err)
+	}
+	if err := os.Symlink(filepath.Join("..", "secret.yml"), filepath.Join(root, "out.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFileInside(root, filepath.Join(root, "out.yml")); err == nil || len(got) != 0 {
+		t.Fatalf("a link out of the root was read: %q, %v", got, err)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(root, "dangling.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFileInside(root, filepath.Join(root, "dangling.yml")); !os.IsNotExist(err) {
+		t.Fatalf("a link to nothing should read as not existing, got %v", err)
+	}
+}
+
+// A file csaw moves aside to mount over can be a link: people link
+// CLAUDE.md to AGENTS.md, or to a file kept elsewhere. It is set aside and
+// brought back as that link. Copying what it points at would hand the user
+// back a different thing, and bring a file from elsewhere into the project.
+func TestStashKeepsALinkAsALink(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "notes.md")
+	if err := os.WriteFile(outside, []byte("kept elsewhere"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(project, "AGENTS.md")
+	if err := os.Symlink(outside, target); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	store := FileStateStore{}
+	// As the system reports it, which is what "the same link" means.
+	wantTarget, err := os.Readlink(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := StashFile(store, project, "AGENTS.md", "/source/AGENTS.md"); err != nil {
+		t.Fatalf("StashFile() = %v", err)
+	}
+	manifest, err := store.ReadManifest(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest["AGENTS.md"].LinkTarget; got != wantTarget {
+		t.Fatalf("recorded link target = %q, want %q", got, wantTarget)
+	}
+	err = filepath.WalkDir(StashDir(project), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		if content, _ := os.ReadFile(path); strings.Contains(string(content), "kept elsewhere") {
+			t.Errorf("%s holds a copy of the file the link pointed at", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The mount replaces the link with its own file; unmount removes that.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreFile(store, project, "AGENTS.md")
+	if err != nil || !restored {
+		t.Fatalf("RestoreFile() = %v, %v", restored, err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link came back as something else: %v, %v", info, err)
+	}
+	if got, _ := os.Readlink(target); got != wantTarget {
+		t.Fatalf("restored link points at %q, want %q", got, wantTarget)
+	}
+	if manifest, _ := store.ReadManifest(project); len(manifest) != 0 {
+		t.Fatalf("the manifest still lists it: %v", manifest)
+	}
+}

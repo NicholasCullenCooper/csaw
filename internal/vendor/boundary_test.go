@@ -470,3 +470,69 @@ func TestPromoteStaysInsideTheSource(t *testing.T) {
 		}
 	})
 }
+
+// csaw.yml and vendor.lock.yaml are read, changed, and written back. If
+// the source committed one as a link to a file elsewhere, reading through
+// it would save that file's content into the source as a real file, and
+// the next push would publish it.
+func TestVendorFilesAreNotReadThroughALinkOutOfTheSource(t *testing.T) {
+	root := t.TempDir()
+	registry := filepath.Join(root, "registry")
+	secret := filepath.Join(root, "home", "hosts.yml")
+	for _, dir := range []string{registry, filepath.Dir(secret)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const secretContent = "example.com:\n  oauth_token: a-token\n"
+	if err := os.WriteFile(secret, []byte(secretContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ManifestFileName, LockfileName} {
+		if err := os.Symlink(secret, filepath.Join(registry, name)); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+	}
+	const refusal = "csaw reads a source's own files only"
+
+	if err := AddDeclaration(registry, Declaration{Name: "community", URL: "https://example.com/org/skills"}); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("AddDeclaration() = %v, want the linked csaw.yml refused", err)
+	}
+	if err := RemoveDeclaration(registry, "community"); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("RemoveDeclaration() = %v, want the linked csaw.yml refused", err)
+	}
+	if _, err := LoadDeclarations(registry); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("LoadDeclarations() = %v, want the linked csaw.yml refused", err)
+	}
+	if _, err := LoadLockfile(registry); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("LoadLockfile() = %v, want the linked vendor.lock.yaml refused", err)
+	}
+
+	for _, name := range []string{ManifestFileName, LockfileName} {
+		info, err := os.Lstat(filepath.Join(registry, name))
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s was replaced with a file holding what the link pointed at: %v", name, err)
+		}
+	}
+	if got, _ := os.ReadFile(secret); string(got) != secretContent {
+		t.Fatalf("the file outside the source was changed: %q", got)
+	}
+
+	// A link that stays inside the source is the source's own file.
+	if err := os.Remove(filepath.Join(registry, ManifestFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, "profiles.yml"), []byte("default:\n  include: [AGENTS.md]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("profiles.yml", filepath.Join(registry, ManifestFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddDeclaration(registry, Declaration{Name: "community", URL: "https://example.com/org/skills"}); err != nil {
+		t.Fatalf("AddDeclaration() with csaw.yml linked inside the source = %v", err)
+	}
+	decls, err := LoadDeclarations(registry)
+	if err != nil || len(decls) != 1 || decls[0].Name != "community" {
+		t.Fatalf("LoadDeclarations() = %v, %v", decls, err)
+	}
+}

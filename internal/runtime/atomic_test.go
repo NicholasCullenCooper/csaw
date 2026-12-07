@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -172,5 +173,29 @@ func TestWriteFileAtomicKeepsAnExistingFilesPermissions(t *testing.T) {
 	}
 	if info, err = os.Stat(fresh); err != nil || info.Mode().Perm() != 0o640 {
 		t.Fatalf("new file permissions = %v (%v), want 640", info.Mode().Perm(), err)
+	}
+}
+
+func TestReadFileNoLink(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "plain.json")
+	if err := os.WriteFile(plain, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFileNoLink(plain); err != nil || string(got) != "{}" {
+		t.Fatalf("a plain file: %q, %v", got, err)
+	}
+	if _, err := ReadFileNoLink(filepath.Join(dir, "missing.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if _, err := ReadFileNoLink(dir); !errors.Is(err, ErrNotPlainFile) {
+		t.Fatalf("a folder: %v", err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if got, err := ReadFileNoLink(link); !errors.Is(err, ErrNotPlainFile) || got != nil {
+		t.Fatalf("a link was read: %q, %v", got, err)
 	}
 }

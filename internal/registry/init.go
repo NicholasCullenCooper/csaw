@@ -145,8 +145,27 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, preset st
 		files = p.Files
 	}
 
+	// The directory may be one someone else filled: a clone the user was
+	// asked to turn into a source. A folder in it that is a link (skills,
+	// rules) would carry the starter files out of it, so every path is
+	// checked before anything is written.
+	conventionDirs := []string{"rules", "agents", "skills"}
+	targets := make(map[string]string, len(files))
+	for path := range files {
+		fullPath, err := workspace.SourcePath(absDir, path)
+		if err != nil {
+			return InitResult{}, false, fmt.Errorf("cannot set up a source in %s: %w", absDir, err)
+		}
+		targets[path] = fullPath
+	}
+	for _, sub := range conventionDirs {
+		if _, err := workspace.SourcePath(absDir, sub+"/.keep"); err != nil {
+			return InitResult{}, false, fmt.Errorf("cannot set up a source in %s: %w", absDir, err)
+		}
+	}
+
 	for path, content := range files {
-		fullPath := filepath.Join(absDir, filepath.FromSlash(path))
+		fullPath := targets[path]
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 			return InitResult{}, false, err
 		}
@@ -162,7 +181,7 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, preset st
 	// Always ensure the historical convention dirs exist even if the preset
 	// didn't seed files in them — keeps `csaw inspect` and `--kind` filters
 	// behaving as users expect on a freshly-created source.
-	for _, sub := range []string{"rules", "agents", "skills"} {
+	for _, sub := range conventionDirs {
 		if err := os.MkdirAll(filepath.Join(absDir, sub), 0o755); err != nil {
 			return InitResult{}, false, err
 		}

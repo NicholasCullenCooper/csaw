@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,6 +53,18 @@ type Result struct {
 // vs. which conflict with user entries.
 //
 // Does NOT write anything.
+// readTarget reads the tool's config file csaw merges into. A link is
+// refused: the merged file is written back as a real file in the project,
+// and would carry the content of whatever the link pointed at (the user's
+// own Codex config, say, with its tokens).
+func readTarget(path string) ([]byte, error) {
+	content, err := runtime.ReadFileNoLink(path)
+	if errors.Is(err, runtime.ErrNotPlainFile) {
+		return nil, fmt.Errorf("%w. csaw merges MCP servers only into a real file: replace the link with the file it points at, or remove it", err)
+	}
+	return content, err
+}
+
 func PlanMerge(target MergeTarget, projectRoot string, fragment Fragment) (Plan, error) {
 	targetPath, err := workspace.ProjectPath(projectRoot, filepath.ToSlash(target.ProjectPath))
 	if err != nil {
@@ -63,7 +76,7 @@ func PlanMerge(target MergeTarget, projectRoot string, fragment Fragment) (Plan,
 		Fragment:   fragment,
 	}
 
-	content, err := os.ReadFile(targetPath)
+	content, err := readTarget(targetPath)
 	switch {
 	case err == nil:
 		plan.TargetExists = true
@@ -135,7 +148,7 @@ func Apply(plan Plan, stateDir string) (Result, error) {
 	var existing []byte
 	if plan.TargetExists {
 		var err error
-		existing, err = os.ReadFile(plan.TargetPath)
+		existing, err = readTarget(plan.TargetPath)
 		if err != nil {
 			return res, fmt.Errorf("read %s: %w", plan.TargetPath, err)
 		}
@@ -184,7 +197,7 @@ func Remove(target MergeTarget, projectRoot string, stateDir string) (Result, er
 	}
 	res := Result{TargetPath: targetPath}
 
-	content, err := os.ReadFile(targetPath)
+	content, err := readTarget(targetPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return res, fmt.Errorf("target %s does not exist — nothing to remove", targetPath)

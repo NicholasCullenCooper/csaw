@@ -713,7 +713,13 @@ func invalidSkillNames(entries []SourceEntry) map[string]string {
 // decisions are returned as Notes on the entries. A registry file that does
 // not parse becomes a single note and no merge.
 func planHookMerges(entry SourceEntry, tools []ToolSpec) []SourceEntry {
-	cfg, err := hooks.Load(entry.FullPath)
+	// Checked before it is parsed: what it says is merged into the
+	// project's hooks files, so it must be the source's own file.
+	err := CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel)
+	var cfg hooks.Config
+	if err == nil {
+		cfg, err = hooks.Load(entry.FullPath)
+	}
 	if err != nil {
 		return []SourceEntry{{
 			SourceName:    entry.SourceName,

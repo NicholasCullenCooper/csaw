@@ -352,3 +352,43 @@ func TestInitWithAdoptLeavesOutLinksThatLeaveTheProject(t *testing.T) {
 		t.Fatalf("AGENTS.md = %q, %v", got, err)
 	}
 }
+
+// csaw init can be run in a folder someone else filled. A folder there
+// that is a link out of it must not carry the starter files with it.
+func TestInitDoesNotWriteStarterFilesThroughALinkedFolder(t *testing.T) {
+	for _, linked := range []string{"skills", "rules", "agents"} {
+		t.Run(linked, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "repo")
+			outside := filepath.Join(root, "home", linked)
+			for _, d := range []string{dir, outside} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, linked)); err != nil {
+				t.Skipf("symlinks not available: %v", err)
+			}
+
+			_, err := Init(context.Background(), &recordingGit{}, dir, "", "team-go")
+			if err == nil || !strings.Contains(err.Error(), "outside the source") {
+				t.Fatalf("Init() = %v, want the linked folder refused", err)
+			}
+			if _, err := InitWithAdopt(context.Background(), &recordingGit{}, dir, "", t.TempDir()); err == nil || !strings.Contains(err.Error(), "outside the source") {
+				t.Fatalf("InitWithAdopt() = %v, want the linked folder refused", err)
+			}
+
+			if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+				t.Fatalf("%d starter file(s) were written outside the folder being set up", len(entries))
+			}
+			// Refused before anything was written, not halfway through.
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Name() != linked {
+				t.Fatalf("the folder was changed before the refusal: %v", entries)
+			}
+		})
+	}
+}

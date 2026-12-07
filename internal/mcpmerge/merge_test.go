@@ -356,3 +356,43 @@ func TestApplyDoesNotWriteThroughALinkAtAGuessableTemporaryName(t *testing.T) {
 		t.Fatalf("the servers were not merged:\n%s", content)
 	}
 }
+
+// A project can commit .codex/config.toml as a link to a file elsewhere,
+// such as the user's own Codex config. Merging through it would leave a
+// real file in the project holding that file's content.
+func TestMergeDoesNotCopyAFileFromElsewhereIntoTheConfig(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	stateDir := filepath.Join(root, "state")
+	secret := filepath.Join(root, "home", "config.toml")
+	const secretContent = "[mcp_servers.private]\ncommand = \"private\"\nenv = { API_TOKEN = \"hunter2\" }\n"
+	writeFile(t, secret, secretContent)
+	target := KnownMergeTargets[0]
+	configPath := filepath.Join(project, filepath.FromSlash(target.ProjectPath))
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, configPath); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	frag := codexFragment(t)
+
+	if _, err := PlanMerge(target, project, frag); err == nil || !strings.Contains(err.Error(), "only into a real file") {
+		t.Fatalf("PlanMerge() = %v, want the link refused", err)
+	}
+	// A plan made before the link appeared must not be applied through it.
+	plan := Plan{Target: target, TargetPath: configPath, TargetExists: true, Fragment: frag}
+	if _, err := Apply(plan, stateDir); err == nil || !strings.Contains(err.Error(), "only into a real file") {
+		t.Fatalf("Apply() = %v, want the link refused", err)
+	}
+	if _, err := Remove(target, project, stateDir); err == nil || !strings.Contains(err.Error(), "only into a real file") {
+		t.Fatalf("Remove() = %v, want the link refused", err)
+	}
+
+	if info, err := os.Lstat(configPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced with a file: %v", err)
+	}
+	if got, _ := os.ReadFile(secret); string(got) != secretContent {
+		t.Fatalf("the file the link points at was changed: %q", got)
+	}
+}
