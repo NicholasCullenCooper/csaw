@@ -392,3 +392,49 @@ func TestInitDoesNotWriteStarterFilesThroughALinkedFolder(t *testing.T) {
 		})
 	}
 }
+
+// git init follows a .git that is a link. In a folder someone else filled,
+// one pointing at nothing would have git create a repository there.
+func TestInitDoesNotRunGitInitThroughALinkToNothing(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "repo")
+	outside := filepath.Join(root, "outside")
+	for _, d := range []string{dir, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside, "planted-gitdir"), filepath.Join(dir, ".git")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	g := &recordingGit{}
+
+	_, err := Init(context.Background(), g, dir, "", "")
+	if err == nil || !strings.Contains(err.Error(), ".git there is a link") {
+		t.Fatalf("Init() = %v, want the dangling .git link refused", err)
+	}
+	if len(g.calls) != 0 {
+		t.Fatalf("git ran in a folder whose .git is a link to nothing: %v", g.calls)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("the folder was changed before the refusal: %v", entries)
+	}
+
+	// A .git that links to a repository that exists is left to git, as
+	// before: nothing is initialised and the starter files are written.
+	if err := os.MkdirAll(filepath.Join(outside, "planted-gitdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(context.Background(), g, dir, "", ""); err != nil {
+		t.Fatalf("Init() with .git linked to an existing folder = %v", err)
+	}
+	for _, call := range g.calls {
+		if len(call) > 1 && call[1] == "init" {
+			t.Fatalf("git init ran although .git exists: %v", call)
+		}
+	}
+}

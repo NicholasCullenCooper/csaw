@@ -163,6 +163,14 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, preset st
 			return InitResult{}, false, fmt.Errorf("cannot set up a source in %s: %w", absDir, err)
 		}
 	}
+	// git init follows a .git that is a link, and would create the
+	// repository wherever a link to nothing points.
+	gitDir := filepath.Join(absDir, ".git")
+	if info, err := os.Lstat(gitDir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(gitDir); err != nil {
+			return InitResult{}, false, fmt.Errorf("cannot set up a source in %s: .git there is a link to something that does not exist, and git init would create a repository wherever it points. Remove the link first", absDir)
+		}
+	}
 
 	for path, content := range files {
 		fullPath := targets[path]
@@ -188,7 +196,6 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, preset st
 	}
 
 	created := false
-	gitDir := filepath.Join(absDir, ".git")
 	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
 		if _, err := g.Run(ctx, absDir, "init"); err != nil {
 			return InitResult{}, false, err
