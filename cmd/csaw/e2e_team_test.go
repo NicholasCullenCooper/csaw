@@ -1424,3 +1424,75 @@ func TestE2ESourceAddThatCannotCloneSaysWhatIsLeft(t *testing.T) {
 		t.Fatalf("source remove left the registration:\n%s", content)
 	}
 }
+
+// The lock records the address its author typed. A teammate or a CI job
+// whose git reaches that address another way, through git's own
+// url.<base>.insteadOf, syncs the same lock and leaves it as it is: an SSH
+// address in the lock does not shut out someone who signs in over HTTP.
+func TestE2EALockedSSHAddressSyncsThroughGitsOwnRewrite(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, _ := env.remoteSource("team", map[string]string{
+		"csaw.yml":    "backend:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "team instructions",
+		"rules/go.md": "rule v1",
+	})
+	// Made up for this test, and good only for the server it starts.
+	const user, password = "dev", "made-up-for-this-test"
+	gitSignsInWith(t, user, password)
+	base, _ := serveGitOverHTTPWithSignIn(t, filepath.Dir(work), "team.git", user, password)
+
+	// Nothing answers at this address. Git is told to reach it over HTTP,
+	// and has no ssh to fall back on: if csaw or git went there some other
+	// way, the test would fail and not wait on the network.
+	const address = "git@git.example.com:acme/team.git"
+	runGit(t, env.projectDir, "config", "--file", os.Getenv("GIT_CONFIG_GLOBAL"),
+		"url."+base+"/.insteadOf", "git@git.example.com:acme/")
+	t.Setenv("GIT_SSH_COMMAND", "csaw-test-has-no-ssh")
+
+	// The team lead registers the SSH address.
+	env.run("source", "add", "team", address)
+	env.run("use", "team/backend", "--tools", "claude,codex")
+	policy := "require_lock: true\nallowed_sources:\n  - git.example.com/acme/*\n"
+	if err := os.WriteFile(filepath.Join(env.projectDir, ".csaw", "policy.yml"), []byte(policy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.commitLock()
+	authorProject := env.projectDir
+	locked := env.readFile(".csaw/lock.yml")
+	if !strings.Contains(locked, "url: "+address) {
+		t.Fatalf("the lock should record the address the lead typed, %s:\n%s", address, locked)
+	}
+	if strings.Contains(locked, "127.0.0.1") {
+		t.Fatalf("the lock records where git was sent, not the address the lead typed:\n%s", locked)
+	}
+	if out := env.run("audit", "--strict", "--json"); len(warningIDs(t, out)) != 0 {
+		t.Fatalf("a strict audit on the author's machine should have nothing to report:\n%s", out)
+	}
+
+	// A teammate with the same rewrite and no ssh.
+	env.teammate("newcomer", authorProject)
+	if out := env.run("sync", "--yes"); !strings.Contains(out, "registered and cloned source team") || !strings.Contains(out, "synced to .csaw/lock.yml") {
+		t.Fatalf("sync output = %q", out)
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v1" {
+		t.Fatalf(".claude/rules/go.md = %q, want the locked content", got)
+	}
+	if after := env.readFile(".csaw/lock.yml"); after != locked {
+		t.Fatalf("sync changed the lock:\n%s\nwas:\n%s", after, locked)
+	}
+	if out := env.run("audit", "--strict", "--json"); len(warningIDs(t, out)) != 0 {
+		t.Fatalf("a strict audit after sync should have nothing to report:\n%s", out)
+	}
+
+	// Without the rewrite the address cannot be reached, and sync says so
+	// and mounts nothing.
+	gitSignsInWith(t, user, password)
+	env.teammate("no-rewrite", authorProject)
+	if _, err := env.runAllowError("sync", "--yes"); err == nil || !strings.Contains(err.Error(), "could not clone source team") {
+		t.Fatalf("sync with no way to reach the address: %v", err)
+	}
+	if env.fileExists(".claude/rules/go.md") {
+		t.Fatal("something was mounted by a sync that failed")
+	}
+}

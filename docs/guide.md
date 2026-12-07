@@ -370,6 +370,12 @@ git config --global credential.helper '!f() { echo username=x-access-token; echo
 csaw sync --yes
 ```
 
+The lock records the address its author used. If that is an SSH address (`git@example.com:acme/ai-team.git`) and the job signs in with a token, tell git to reach the host over HTTPS. The lock stays as it is, and the same line serves a teammate who has no SSH key:
+
+```bash
+git config --global url.https://example.com/.insteadOf git@example.com:
+```
+
 **Reading state from a script.** `csaw status --json` and `csaw check --json` print the same report: sources, the commit each mounted file came from, every file and what it needs, and how the mount relates to the lock. `csaw audit --json` prints findings with stable IDs. Field names are listed in the [reference](reference.md#status-and-check-json) and in [audit-json.md](reference/audit-json.md).
 
 | Command | Exits non-zero when |
