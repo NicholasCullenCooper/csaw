@@ -70,6 +70,7 @@ Three things can disagree: the lock, the mount, and the source checkout.
 - Only `use`, `mount`, `update`, and a partial `unmount` rewrite the lock. `sync` never does.
 - `sync` never moves a shared source checkout backwards, never moves it off the ref it tracks, and never discards local changes in one. The only move it makes is the one `git pull` would, stopped at the locked commit.
 - A lock is someone else's file until checked. Nothing in it reaches git or names a directory before `lock.Validate` has passed, and the functions that take a commit or a source name (`EnsureCommit`, `WorktreeAt`, `FastForwardTo`, `Manager.Add`) check again.
+- Everything in a project is input until checked, including `.csaw-stash/`. Paths recorded there or in the lock become file operations only through `workspace.ProjectPath`, which refuses `..`, absolute paths, and a directory that is a symlink out of the project. `runtime.WriteFileAtomic` replaces a symlink at its path; only `WriteFileAtomicThroughLink`, used for the user's config under the csaw home, follows one. Commands refuse to run where git tracks `.csaw-stash/`.
 - A lock never records a path on the machine that wrote it, except a source URL the user gave as a path, and never a credential: URLs pass through `sources.ShareableURL` first.
 - A local source is recorded by URL and commit only when its directory is the top of its own git repository.
 - Source URLs are compared by repository (`sources.SameRepo`), never as strings.

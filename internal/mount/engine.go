@@ -105,7 +105,10 @@ func ValidateTargets(projectRoot string, entries []SourceEntry) error {
 		if entry.RelativePath == "" {
 			continue
 		}
-		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return err
+		}
 		if entry.MergeHooks {
 			if entry.Content == "" {
 				continue
@@ -165,7 +168,10 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 	}()
 
 	for _, entry := range entries {
-		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return result, err
+		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return result, err
 		}
@@ -309,7 +315,9 @@ func mergeHooksEntry(projectRoot string, targetPath string, entry SourceEntry) (
 // depending on the entry and mode.
 func placeEntry(lm linkmode.Mode, mode MountMode, entry SourceEntry, targetPath string) error {
 	if entry.Generated {
-		return os.WriteFile(targetPath, []byte(entry.Content), 0o644)
+		// Through a temporary file and a rename, so a link sitting at
+		// the path is replaced rather than written through.
+		return runtime.WriteFileAtomic(targetPath, []byte(entry.Content), 0o644)
 	}
 	if _, err := os.Stat(entry.FullPath); err != nil {
 		return err
@@ -365,7 +373,10 @@ func Unmount(projectRoot string, selection Selection) (Result, error) {
 	var removedPaths []string
 
 	for _, entry := range selected {
-		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return result, err
+		}
 		if entry.IsMerge() {
 			owned, err := hooks.Decode(entry.Content)
 			if err != nil {
@@ -470,6 +481,11 @@ func cleanupEmptyDirs(projectRoot string, removedPaths []string) {
 
 	for _, dir := range sorted {
 		absDir := filepath.Join(projectRoot, dir)
+		// A directory that is a link is the user's, and removing it
+		// would remove the link whatever it points at.
+		if info, err := os.Lstat(absDir); err != nil || !info.IsDir() {
+			continue
+		}
 		entries, err := os.ReadDir(absDir)
 		if err != nil || len(entries) > 0 {
 			continue
@@ -527,7 +543,10 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 			continue
 		}
 		entry := &state.Entries[index]
-		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return result, statuses, err
+		}
 
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return result, statuses, err
@@ -551,7 +570,7 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 			result.Linked++
 			continue
 		case entry.Generated:
-			if err := os.WriteFile(targetPath, []byte(entry.Content), 0o644); err != nil {
+			if err := runtime.WriteFileAtomic(targetPath, []byte(entry.Content), 0o644); err != nil {
 				return result, statuses, err
 			}
 		case entry.Mode == "copy":

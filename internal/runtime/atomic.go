@@ -13,10 +13,25 @@ import (
 // as state: config, mount state, locks, pins, and git's exclude file.
 //
 // A file that already exists keeps its permissions, so one a user has
-// tightened stays tightened; perm is for a file being created. When path is
-// a symlink (a config file kept in a dotfiles repository, say) the file it
-// points at is rewritten and the link is left in place.
+// tightened stays tightened; perm is for a file being created.
+//
+// A symlink at path is replaced by the new file, not written through. Most
+// of these files live in a project, and a project can arrive with a link
+// planted where csaw writes; following it would let that project overwrite
+// a file anywhere the user can write. For the user's own config, which may
+// rightly be a link into a dotfiles repository, use
+// WriteFileAtomicThroughLink.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		perm = info.Mode().Perm()
+	}
+	return writeFileAtomic(path, data, perm)
+}
+
+// WriteFileAtomicThroughLink is WriteFileAtomic for a file in the user's
+// own csaw home: when path is a symlink, the file it points at is rewritten
+// and the link is left in place. Never use it for a path inside a project.
+func WriteFileAtomicThroughLink(path string, data []byte, perm os.FileMode) error {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
 			path = resolved
@@ -28,10 +43,10 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 			path = target
 		}
 	}
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-		perm = info.Mode().Perm()
-	}
+	return WriteFileAtomic(path, data, perm)
+}
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".csaw-tmp-*")
 	if err != nil {

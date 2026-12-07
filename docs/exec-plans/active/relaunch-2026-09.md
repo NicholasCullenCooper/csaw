@@ -208,7 +208,12 @@ Landed in the working tree on 2026-09-28: `ToolSpec` reads/writes table with `Pl
 - A local source that is a folder inside a larger repository was recorded with that repository's URL and commit. It is now recorded by name only.
 - A working copy checked out with converted line endings produced a lock nobody else could reproduce, silently. csaw now warns when a committed lock is written from such files.
 - A shared checkout at the locked commit but with uncommitted edits made sync fail and blame the lock's author. Sync now reads the locked commit from a temporary checkout, or says the edits are this machine's.
-- `WriteFileAtomic` replaced a symlinked config file with a regular one and reset its permissions. It now writes through the link, keeps an existing file's permissions, and retries a rename briefly on Windows.
+- `WriteFileAtomic` replaced a symlinked config file with a regular one and reset its permissions. The user's config under the csaw home is now written through a link; every file keeps its existing permissions, and a rename is retried briefly on Windows.
+
+A second review, of those fixes and of the code the first had not read, reproduced two more, both about files that arrive with a project being trusted too far:
+
+- `.csaw-stash/mount-state.json` was read without checks. One committed with `git add -f` on a branch, listing `../other/file`, made `csaw unmount` delete that file and `csaw update` write attacker content outside the project. Recorded paths now go through `workspace.ProjectPath`, state files listing a path outside the project are refused, and csaw will not run in a project where git tracks `.csaw-stash/`.
+- The first fix for `WriteFileAtomic` followed symlinks everywhere, so a project that committed `.csaw/lock.yml` as a link had `csaw use` overwrite the file it pointed at. Writes inside a project now replace a link, and refuse a directory that is a link out of the project (a committed `.claude` pointing elsewhere).
 
 Changes in behavior to call out in release notes: `require_lock: true` now fails on an uncommitted lock; `stale` is a warning rather than an error in audit; `csaw check` exits zero for files that are only behind when a committed lock matches; with a committed lock, `csaw use` writes for the lock's tools unless `--tools` is passed.
 
@@ -273,8 +278,8 @@ Run and passing:
 - On Linux arm64 (a Debian 12 container with no git and no network), the test binaries cross-compiled from this tree: every test that does not need git passes, including all of `internal/audit`, `internal/mount`, `internal/reproduce`, `internal/hooks`, and `internal/export`. The tests that need git were skipped there, so this is a partial run.
 - The Linux binary in that container, against a project synced earlier: `csaw audit --lock` runs with no git, no sources, and no network. That project's policy sets `require_lock`, and nothing in the container can say whether the lock is committed, so the audit warns `lock.tracking_unknown` (exit 0) and `--strict` fails on it (exit 1). Before this check the audit skipped the question without saying so. In the git checkout on the host the same strict audit passes with nothing to report.
 - `goreleaser check` accepts `.goreleaser.yml`, and `go build` succeeds for linux, darwin, and windows on amd64 and arm64.
-- CI on the pull request: formatting, the whole suite, vet, the docs check, and the generated-docs check on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The Phase 4 commit passed all three (run 47740346994); the checks on the pull request are the record for commits after it. `go test` runs without `-v` there, so tests that skip themselves (no symlink privilege, no `git http-backend`) are not listed.
-- An independent review of the Phase 4 code that built the binary and tried to break it. It reproduced eight defects, listed under 4.7; all are fixed and covered by tests that fail without the fix.
+- CI on the pull request: formatting, the whole suite, vet, the docs check, and the generated-docs check on `ubuntu-latest`, `macos-latest`, and `windows-latest`. The Phase 4 commit and the first round of review fixes each passed all three (runs 47740346994 and 47743476045); the checks on the pull request are the record for commits after them. `go test` runs without `-v` there, so tests that skip themselves (no symlink privilege, no `git http-backend`) are not listed.
+- Two independent reviews that built the binary and tried to break it: the first of the Phase 4 code, the second of the fixes and of the code the first had not read. They reproduced ten defects, listed under 4.7; all are fixed and covered by tests that fail without the fix. The second review found no way around the lock validation, the fast-forward rule, or the temporary checkout cleanup.
 
 Not run:
 

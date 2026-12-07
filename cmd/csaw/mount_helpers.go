@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
@@ -240,6 +241,40 @@ func targetProjectRoot() (string, error) {
 		return projectRoot, nil
 	}
 	return os.Getwd()
+}
+
+// guardProjectState runs before every command that could act on the
+// project in the current directory.
+func guardProjectState(cmd *cobra.Command) error {
+	switch cmd.Name() {
+	case "version", "help", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+		return nil
+	}
+	projectRoot, err := runtime.FindRepoRoot(".")
+	if err != nil {
+		return nil
+	}
+	return refuseTrackedLocalState(projectRoot)
+}
+
+// refuseTrackedLocalState stops csaw acting on a .csaw-stash directory that
+// git tracks. That directory is csaw's record of what it did on one
+// machine: which files it placed, what it moved aside, where the sources
+// are. csaw removes, rewrites, and restores files by it, so a copy that
+// arrived with a checkout (someone ran git add -f, by mistake or not) must
+// not be obeyed. csaw hides the directory from git; only a deliberate add
+// gets it tracked.
+func refuseTrackedLocalState(projectRoot string) error {
+	out, err := git.ExecGit{}.Run(context.Background(), projectRoot, "ls-files", "--", runtime.StashDirName)
+	if err != nil {
+		return nil // not a git checkout, or no git: nothing arrived through git
+	}
+	tracked := strings.Fields(out)
+	if len(tracked) == 0 {
+		return nil
+	}
+	return fmt.Errorf("git tracks %s in this project (%s). It is csaw's record of one machine's mount, and csaw does not act on one that came with the checkout. If you committed it by mistake, untrack it: git rm -r --cached %s. If it came from someone else's branch, delete the directory, then mount again",
+		runtime.StashDirName, summarizePaths(tracked), runtime.StashDirName)
 }
 
 // recordProvenance stamps the mount state with where each named source

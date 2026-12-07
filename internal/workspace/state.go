@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,12 +55,23 @@ func (FileStateStore) ReadManifest(projectRoot string) (Manifest, error) {
 	if err := json.Unmarshal(content, &manifest); err != nil {
 		return nil, err
 	}
+	// Like the mount state, the manifest travels with the project. Its
+	// keys are paths csaw restores files to.
+	for relativePath := range manifest {
+		if !InsideRel(relativePath) {
+			return nil, fmt.Errorf("%s lists %q, a path outside the project. csaw did not write that; delete %s", ManifestPath(projectRoot), relativePath, runtime.StashDirName)
+		}
+	}
 
 	return manifest, nil
 }
 
 func (store FileStateStore) WriteManifest(projectRoot string, manifest Manifest) error {
-	if err := os.MkdirAll(StashDir(projectRoot), 0o755); err != nil {
+	path, err := ProjectPath(projectRoot, runtime.StashDirName+"/"+runtime.ManifestName)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 
@@ -69,17 +81,23 @@ func (store FileStateStore) WriteManifest(projectRoot string, manifest Manifest)
 	}
 
 	content = append(content, '\n')
-	return runtime.WriteFileAtomic(ManifestPath(projectRoot), content, 0o644)
+	return runtime.WriteFileAtomic(path, content, 0o644)
 }
 
 func StashFile(store StateStore, projectRoot string, relativePath string, sourcePath string) error {
-	absolutePath := filepath.Join(projectRoot, relativePath)
+	absolutePath, err := ProjectPath(projectRoot, relativePath)
+	if err != nil {
+		return err
+	}
 	info, err := os.Stat(absolutePath)
 	if err != nil {
 		return err
 	}
 
-	stashPath := filepath.Join(StashDir(projectRoot), relativePath)
+	stashPath, err := stashedPath(projectRoot, relativePath)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(stashPath), 0o755); err != nil {
 		return err
 	}
@@ -106,7 +124,10 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 }
 
 func RestoreFile(store StateStore, projectRoot string, relativePath string) (bool, error) {
-	stashPath := filepath.Join(StashDir(projectRoot), relativePath)
+	stashPath, err := stashedPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
 	content, err := os.ReadFile(stashPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -115,7 +136,10 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 		return false, err
 	}
 
-	absolutePath := filepath.Join(projectRoot, relativePath)
+	absolutePath, err := ProjectPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
 	if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
 		return false, err
 	}
@@ -135,6 +159,13 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 	return true, nil
 }
 
+// stashedPath returns where a project path's stashed copy lives, refusing a
+// path that would leave the stash or a stash directory that is itself a
+// link out of the project.
+func stashedPath(projectRoot string, relativePath string) (string, error) {
+	return ProjectPath(projectRoot, runtime.StashDirName+"/"+filepath.ToSlash(relativePath))
+}
+
 // ModifiedDirName is the subdirectory of the stash where csaw preserves
 // generated files a user edited before unmount. Nothing csaw removes is ever
 // the user's only copy.
@@ -143,12 +174,18 @@ const ModifiedDirName = "modified"
 // StashModified moves a user-modified generated file out of the project into
 // .csaw-stash/modified/<relativePath> and returns that path.
 func StashModified(projectRoot string, relativePath string) (string, error) {
-	absolutePath := filepath.Join(projectRoot, filepath.FromSlash(relativePath))
+	absolutePath, err := ProjectPath(projectRoot, relativePath)
+	if err != nil {
+		return "", err
+	}
 	content, err := os.ReadFile(absolutePath)
 	if err != nil {
 		return "", err
 	}
-	keptPath := filepath.Join(StashDir(projectRoot), ModifiedDirName, filepath.FromSlash(relativePath))
+	keptPath, err := stashedPath(projectRoot, ModifiedDirName+"/"+filepath.ToSlash(relativePath))
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(keptPath), 0o755); err != nil {
 		return "", err
 	}

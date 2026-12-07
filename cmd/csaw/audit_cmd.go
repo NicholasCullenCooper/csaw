@@ -42,6 +42,10 @@ any finding is a warning.`,
 			if err != nil {
 				return err
 			}
+			// The project audited may not be the one csaw was run in.
+			if err := refuseTrackedLocalState(projectRoot); err != nil {
+				return err
+			}
 
 			if initPolicy {
 				if jsonOut || strict || lockOnly {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 const pinStateFileName = "pins.json"
@@ -41,7 +42,11 @@ func Read(projectRoot string) (PinState, error) {
 }
 
 func Write(projectRoot string, state PinState) error {
-	path := PinStatePath(projectRoot)
+	// Refuses a .csaw-stash directory that is a link out of the project.
+	path, err := workspace.ProjectPath(projectRoot, ".csaw-stash/"+pinStateFileName)
+	if err != nil {
+		return err
+	}
 	if len(state.Pins) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

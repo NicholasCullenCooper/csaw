@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -183,10 +184,14 @@ func WriteMountState(projectRoot string, state MountState) error {
 		}
 		return nil
 	}
-	if err := os.MkdirAll(StashDir(projectRoot), 0o755); err != nil {
+	path, err := ProjectPath(projectRoot, runtime.StashDirName+"/"+mountStateFileName)
+	if err != nil {
 		return err
 	}
-	return writeStateFile(mountStatePath(projectRoot), state)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeStateFile(path, state)
 }
 
 func ReadRestoreState(paths runtime.Paths, projectRoot string) (MountState, error) {
@@ -218,6 +223,14 @@ func readStateFile(path string) (MountState, error) {
 	var state MountState
 	if err := json.Unmarshal(content, &state); err != nil {
 		return MountState{}, err
+	}
+	// The state file sits in the project, so it can arrive with a checkout
+	// or an archive. csaw removes and rewrites the paths it lists; one
+	// that leaves the project is not something csaw wrote.
+	for _, entry := range state.Entries {
+		if !InsideRel(entry.RelativePath) {
+			return MountState{}, fmt.Errorf("%s lists %q, a path outside the project. csaw did not write that; delete the file and mount again with csaw use <profile>", path, entry.RelativePath)
+		}
 	}
 	return state, nil
 }

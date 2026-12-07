@@ -51,11 +51,47 @@ func TestWriteFileAtomicFailsWithoutTouchingTarget(t *testing.T) {
 	}
 }
 
-// A config file kept in a dotfiles repository is a symlink into it. Writing
-// through the link must change the file it points at and leave the link in
-// place; replacing the link with a regular file would quietly detach the
-// two.
-func TestWriteFileAtomicWritesThroughASymlink(t *testing.T) {
+// A project can arrive with a link planted where csaw writes its state
+// (.csaw/lock.yml pointing at a file in the user's home, say). The write
+// must land in the project and leave whatever the link pointed at alone.
+func TestWriteFileAtomicReplacesASymlinkInsteadOfWritingThroughIt(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside", "important.txt")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("the user's file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(dir, "lock.yml")
+	if err := os.Symlink(outside, planted); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	if err := WriteFileAtomic(planted, []byte("csaw state"), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic() error = %v", err)
+	}
+
+	if got, _ := os.ReadFile(outside); string(got) != "the user's file" {
+		t.Fatalf("the file the link pointed at was overwritten: %q", got)
+	}
+	info, err := os.Lstat(planted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("the planted link should have been replaced by a regular file")
+	}
+	if got, _ := os.ReadFile(planted); string(got) != "csaw state" {
+		t.Fatalf("the path holds %q, want what was written", got)
+	}
+}
+
+// The user's own config kept in a dotfiles repository is a symlink into it.
+// Writing through the link must change the file it points at and leave the
+// link in place; replacing the link with a regular file would quietly
+// detach the two.
+func TestWriteFileAtomicThroughLinkWritesToWhatTheLinkPointsAt(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "dotfiles", "config.yml")
 	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
@@ -69,8 +105,8 @@ func TestWriteFileAtomicWritesThroughASymlink(t *testing.T) {
 		t.Skipf("symlinks not available: %v", err)
 	}
 
-	if err := WriteFileAtomic(link, []byte("new"), 0o644); err != nil {
-		t.Fatalf("WriteFileAtomic() error = %v", err)
+	if err := WriteFileAtomicThroughLink(link, []byte("new"), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomicThroughLink() error = %v", err)
 	}
 
 	info, err := os.Lstat(link)
@@ -83,18 +119,23 @@ func TestWriteFileAtomicWritesThroughASymlink(t *testing.T) {
 	if got, _ := os.ReadFile(real); string(got) != "new" {
 		t.Fatalf("the file the link points at holds %q, want %q", got, "new")
 	}
+	if goruntime.GOOS != "windows" {
+		if info, err := os.Stat(real); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("the file should keep its own permissions 600, got %v (%v)", info.Mode().Perm(), err)
+		}
+	}
 }
 
 // A link whose target does not exist yet gets the target created.
-func TestWriteFileAtomicCreatesTheTargetOfADanglingSymlink(t *testing.T) {
+func TestWriteFileAtomicThroughLinkCreatesTheTargetOfADanglingSymlink(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "state.json")
 	link := filepath.Join(dir, "link.json")
 	if err := os.Symlink("state.json", link); err != nil {
 		t.Skipf("symlinks not available: %v", err)
 	}
-	if err := WriteFileAtomic(link, []byte("data"), 0o644); err != nil {
-		t.Fatalf("WriteFileAtomic() error = %v", err)
+	if err := WriteFileAtomicThroughLink(link, []byte("data"), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomicThroughLink() error = %v", err)
 	}
 	if got, _ := os.ReadFile(real); string(got) != "data" {
 		t.Fatalf("target holds %q, want %q", got, "data")

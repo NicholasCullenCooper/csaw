@@ -124,12 +124,12 @@ func TestIsCommitID(t *testing.T) {
 }
 
 func TestValidRefAndCloneURL(t *testing.T) {
-	for _, ref := range []string{"", "main", "v1.2.0", "release/2026-12", "feature_x"} {
+	for _, ref := range []string{"", "main", "v1.2.0", "release/2026-12", "feature_x", "main~2", "0123456789abcdef0123456789abcdef01234567"} {
 		if err := ValidRef(ref); err != nil {
 			t.Errorf("ValidRef(%q) = %v, want nil", ref, err)
 		}
 	}
-	for _, ref := range []string{"-x", "--upload-pack=x", "two words", "new\nline"} {
+	for _, ref := range []string{"-x", "--upload-pack=x", "two words", "new\nline", "main:refs/heads/evil", "+refs/heads/*:refs/heads/*"} {
 		if err := ValidRef(ref); err == nil {
 			t.Errorf("ValidRef(%q) = nil, want an error", ref)
 		}

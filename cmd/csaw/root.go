@@ -49,6 +49,9 @@ git, and records exactly what it mounted in .csaw/lock.yml.
 csaw unmount puts the project back exactly as it was.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return guardProjectState(cmd)
+		},
 	}
 
 	cmd.AddGroup(

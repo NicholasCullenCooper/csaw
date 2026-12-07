@@ -2,9 +2,9 @@ package lock
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // Validate checks that a lock holds nothing csaw should refuse to act on.
@@ -43,7 +43,7 @@ func Validate(file File) error {
 	for _, entry := range file.Entries {
 		used[entry.Source] = true
 		for _, path := range []string{entry.Path, entry.SourcePath} {
-			if !insidePath(path) {
+			if !workspace.InsideRel(path) {
 				return fmt.Errorf("entry path %q leaves the directory it belongs in", path)
 			}
 		}
@@ -56,26 +56,4 @@ func Validate(file File) error {
 		}
 	}
 	return nil
-}
-
-// insidePath reports whether a path recorded in a lock is relative and
-// stays below where it starts. Lock paths are written with forward slashes
-// on every platform; a backslash is treated as a separator too, so the
-// check holds on Windows.
-func insidePath(path string) bool {
-	if path == "" {
-		return true
-	}
-	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) {
-		return false
-	}
-	if len(path) >= 2 && path[1] == ':' {
-		return false
-	}
-	for _, part := range strings.FieldsFunc(path, func(char rune) bool { return char == '/' || char == '\\' }) {
-		if part == ".." {
-			return false
-		}
-	}
-	return true
 }

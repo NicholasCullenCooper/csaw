@@ -136,11 +136,13 @@ func IsCommitID(value string) bool {
 	return true
 }
 
-// ValidRef checks a branch or tag name before it is passed to git. It is
-// not git's full rule, only what keeps a ref from being read as something
-// else: no leading dash, no whitespace, no control characters.
+// ValidRef checks a branch, tag, or revision before it is passed to git.
+// It is not git's full rule, only what keeps the value from being read as
+// something else: no leading dash (an option), no whitespace or control
+// characters, and no colon, which would turn it into a refspec and write a
+// ref in the local checkout.
 func ValidRef(ref string) error {
-	if strings.HasPrefix(ref, "-") || hasControl(ref) || strings.ContainsFunc(ref, unicode.IsSpace) {
+	if strings.HasPrefix(ref, "-") || hasControl(ref) || strings.ContainsFunc(ref, unicode.IsSpace) || strings.Contains(ref, ":") {
 		return fmt.Errorf("invalid ref %q", ref)
 	}
 	return nil

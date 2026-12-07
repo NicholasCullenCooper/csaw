@@ -177,7 +177,9 @@ func (m Manager) Save(cfg Config) error {
 		return err
 	}
 
-	return runtime.WriteFileAtomic(m.Paths.Config, content, 0o644)
+	// The user's own config may be a link into a dotfiles repository;
+	// rewrite what it points at and keep the link.
+	return runtime.WriteFileAtomicThroughLink(m.Paths.Config, content, 0o644)
 }
 
 func (m Manager) Add(source Source) error {

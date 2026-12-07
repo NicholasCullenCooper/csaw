@@ -158,7 +158,10 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 			return updated, fmt.Errorf("cannot update %s after unpin: %w", entry.RelativePath, err)
 		}
 
-		targetPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return updated, err
+		}
 		switch {
 		case entry.Generated:
 			// Generated content does not depend on the checkout; only the

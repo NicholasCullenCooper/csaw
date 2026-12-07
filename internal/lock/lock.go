@@ -99,7 +99,12 @@ func Read(projectRoot string) (File, bool, error) {
 
 // Write stores the lock at .csaw/lock.yml.
 func Write(projectRoot string, file File) error {
-	if err := os.MkdirAll(filepath.Dir(Path(projectRoot)), 0o755); err != nil {
+	// Refuses a .csaw directory that is a link out of the project.
+	path, err := workspace.ProjectPath(projectRoot, RelPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	file.Version = Version
@@ -111,12 +116,16 @@ func Write(projectRoot string, file File) error {
 		return err
 	}
 	header := "# csaw lock: what is mounted in this project. Rewritten whenever csaw changes the mount.\n# To share it, commit it with `git add -f .csaw/lock.yml`; teammates can then reproduce the mount with `csaw sync`.\n"
-	return runtime.WriteFileAtomic(Path(projectRoot), append([]byte(header), content...), 0o644)
+	return runtime.WriteFileAtomic(path, append([]byte(header), content...), 0o644)
 }
 
 // Remove deletes the lock file if present.
 func Remove(projectRoot string) error {
-	if err := os.Remove(Path(projectRoot)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	path, err := workspace.ProjectPath(projectRoot, RelPath)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
