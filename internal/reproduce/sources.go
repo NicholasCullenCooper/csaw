@@ -128,7 +128,9 @@ func (r Resolver) Resolve(ctx context.Context, locked lock.File) (*Resolved, err
 			// A local directory with no remote is taken on trust here and
 			// checked file by file when the mount is planned.
 			if haveURL := r.Manager.RemoteURL(ctx, have); haveURL != "" && !sources.SameRepo(haveURL, want.URL) {
-				return nil, &SourceConflict{Name: want.Name, Registered: haveURL, Locked: want.URL}
+				// Shown without credentials: a config or a clone's
+				// origin may hold a password.
+				return nil, &SourceConflict{Name: want.Name, Registered: sources.ShareableURL(haveURL), Locked: want.URL}
 			}
 		}
 	}

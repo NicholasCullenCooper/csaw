@@ -41,6 +41,11 @@ func (d Declaration) Validate() error {
 	if err := sources.ValidCloneURL(d.URL); err != nil {
 		return fmt.Errorf("vendor %q: %w", d.Name, err)
 	}
+	// csaw.yml and vendor.lock.yaml are committed with the source, and
+	// the URL goes into both. The message does not repeat it.
+	if sources.URLHasPassword(d.URL) {
+		return fmt.Errorf("vendor %q: its URL holds a password, and csaw.yml is committed with the source. Take it out of the URL and let git supply it", d.Name)
+	}
 	if d.Ref != "" {
 		if err := sources.ValidRef(d.Ref); err != nil {
 			return fmt.Errorf("vendor %q: %w", d.Name, err)

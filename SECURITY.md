@@ -17,7 +17,7 @@ Against those, csaw makes these promises. A way around any of them is a vulnerab
 - **Files come from where they claim to.** csaw copies a file into a project, a source, or a plugin only from inside the source it belongs to. A link can't make csaw carry a file from elsewhere on your machine into something you commit or push.
 - **A lock is checked before it is obeyed.** `csaw sync` validates the lock before it fetches anything, clones a repository it hasn't seen only after you agree or pass `--yes`, checks every file against the hash in the lock, and refuses a lock the project's policy forbids.
 - **Audit reports what the policy rules out.** `csaw audit` and `csaw audit --lock` report every source, kind, and path that `.csaw/policy.yml` does not allow, and a lock that is missing, uncommitted, or out of step when the policy requires one.
-- **Credentials stay out of the lock.** A token in a clone URL is not recorded.
+- **Credentials are not kept.** csaw has none of its own: your git signs in. It refuses a source or vendor URL that holds a password, refuses a lock that holds one, and writes a URL into a lock, and prints it, without its credentials.
 - **Your work is not lost.** csaw removes only what it placed, keeps a copy you edited, and restores what it displaced.
 
 [What csaw protects](docs/guide.md#what-csaw-protects) in the guide says the same at more length, and [Rules](docs/reference.md#rules) in the reference lists each rule.

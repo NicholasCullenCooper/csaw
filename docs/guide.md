@@ -333,6 +333,10 @@ When a `drift` line follows saying files are `newer in source`, the project is w
 
 **Local sources and a shared lock.** A source that is a plain directory with no git remote can't be fetched by anyone else, and csaw warns when you commit a lock that uses one. A teammate can sync to such a lock only if they have registered a directory of their own under the same name: csaw reads that directory as it is, never moves it, and checks every file against the lock.
 
+**Private repositories.** csaw runs your own `git` for every clone and fetch, and has no credentials of its own. If `git ls-remote <url>` works in your shell, csaw can use that source: an SSH key, a credential helper, or your git host's command-line tool all do. When the host refuses git, csaw repeats git's message and names the URL to try.
+
+Keep passwords and tokens out of URLs. `csaw source add` refuses a URL that holds one (`https://name:token@...`), because it would be saved in `~/.csaw/config.yml` in plain text; a vendor declaration is refused the same way, and a lock never carries one. A name alone, as in `https://alice@example.com/acme/ai-team.git`, is kept in your config as you typed it and left out of the lock and of what csaw prints.
+
 ## Use csaw in CI and scripts
 
 Two checks cover most needs.
@@ -355,7 +359,14 @@ csaw sync --yes
 csaw audit --strict
 ```
 
-`--yes` registers and clones the sources the lock names without a prompt. The job needs git credentials that can read those repositories. `csaw sync` exits non-zero if it can't reproduce the lock exactly.
+`--yes` registers and clones the sources the lock names without a prompt. `csaw sync` exits non-zero if it can't reproduce the lock exactly.
+
+The job needs git credentials that can read those repositories. Give them to git, not to csaw. Where the token is in an environment variable, a credential helper hands it over without writing it anywhere (the user name depends on your host):
+
+```bash
+git config --global credential.helper '!f() { echo username=x-access-token; echo password=$SOURCE_TOKEN; }; f'
+csaw sync --yes
+```
 
 **Reading state from a script.** `csaw status --json` and `csaw check --json` print the same report: sources, the commit each mounted file came from, every file and what it needs, and how the mount relates to the lock. `csaw audit --json` prints findings with stable IDs. Field names are listed in the [reference](reference.md#status-and-check-json) and in [audit-json.md](reference/audit-json.md).
 
@@ -523,6 +534,7 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Writes into a source stay inside the source.** A source's `csaw.yml` and `vendor.lock.yaml` are files other people can push to. `csaw vendor`, `csaw fork`, `csaw promote`, and `csaw init` refuse a name or path that leaves the source, and don't write through a link committed there. `csaw export` holds the folder it writes into to the same rule.
 - **No file is copied through a link into something you share.** csaw rewrites some files in place: a source's `csaw.yml`, a tool's hooks file, Codex's `config.toml`. If one of those is a link to a file elsewhere, rewriting it would leave a real file holding that other file's content where the next commit or push picks it up. csaw reads a source's own configuration only when it is a file of that source, merges hooks and MCP servers only into a real file, and when it moves a link aside to mount over it, brings back the link, not a copy of what it pointed at.
 - **Asking before fetching.** `csaw sync` registers and clones a source it hasn't seen only after you agree, or when you pass `--yes`.
+- **No credentials kept.** csaw has none of its own and saves none. It refuses a source or vendor URL that holds a password, a lock that holds one is refused before anything is fetched, and a URL is written to a lock and printed without its credentials.
 - **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced. A file that was in the project before a mount is there after unmount, with the permissions it had, whether or not it held the same content as the source, and however many times the mount was replaced in between. This holds when a mount or unmount is cut short and run again. Nothing csaw keeps for you is overwritten by something it keeps later.
 - **A review step for outside content.** `csaw vendor` keeps third-party files out of every mount until you promote them, and flags hidden characters, embedded hooks, and tool grants.
 
@@ -539,6 +551,9 @@ Context files steer an agent that can read your code and run commands, so where 
 | Problem | Fix |
 |---|---|
 | `no sources configured` | `csaw source add <name> <path-or-url>` |
+| `git was not let in to <url>` | The host refused git: no credentials, the wrong ones, or an account that can't see the repository. csaw uses your git's own credentials. Get `git ls-remote <url>` to work in the same shell, then run the command again |
+| `the URL for source ... holds a password` | Leave the password or token out of the URL and let git supply it through a credential helper or an SSH key |
+| A warning on every command that a source's URL in `config.yml` holds a password | An earlier csaw saved it. Edit `~/.csaw/config.yml` and take the password out of the URL; the clone keeps working, since git has its own copy of the URL. Then move to a credential helper and change the password |
 | csaw says a path holds something csaw did not put there | A file of yours is where csaw would write, and it differs from the source's. `--force` moves it into `.csaw-stash/` until `csaw unmount` puts it back; `--skip-conflicts` keeps yours and mounts the rest |
 | `git status` shows a mounted file as modified | Git tracks that path, so csaw can't hide it; `csaw status` lists such paths. If the project now takes the file from a source, `git rm --cached <path>` and commit. Otherwise leave it and keep the change out of your commits; `csaw unmount` puts the committed file back |
 | A `.csaw-stash/` folder is still there after `csaw unmount` | It holds mounted files you edited (`modified/`), or copies an earlier csaw left behind after restoring them. Nothing in it is mounted. Look through it and delete it |

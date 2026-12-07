@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"reflect"
 	goruntime "runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/git"
@@ -1217,5 +1220,207 @@ func TestE2ECommittedLockWarnsAboutConvertedLineEndings(t *testing.T) {
 		if !strings.Contains(warnings, want) {
 			t.Fatalf("the warning should name the source, the problem, the file, and the setting (%q missing):\n%s", want, warnings)
 		}
+	}
+}
+
+// gitSignsInWith points git at a global config whose only credential helper
+// answers with user and password, or that has no helper at all when user is
+// empty. The machine's own configuration is left out, so no helper of the
+// machine's is asked and none stores what the test uses; nothing prompts.
+func gitSignsInWith(t *testing.T, user string, password string) {
+	t.Helper()
+	dir := t.TempDir()
+	config := filepath.Join(dir, "gitconfig")
+	// An empty value clears the helpers named before it.
+	runGit(t, dir, "config", "--file", config, "credential.helper", "")
+	if user != "" {
+		runGit(t, dir, "config", "--file", config, "--add", "credential.helper",
+			"!f() { echo username="+user+"; echo password="+password+"; }; f")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	t.Setenv("GIT_ASKPASS", "")
+	t.Setenv("SSH_ASKPASS", "")
+}
+
+// serveGitOverHTTPWithSignIn is serveGitOverHTTP for a host that lets in
+// only user and password, the way a host with private repositories does.
+// requests counts everything it is asked, let in or not.
+func serveGitOverHTTPWithSignIn(t *testing.T, root string, probe string, user string, password string) (string, *atomic.Int64) {
+	t.Helper()
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Skipf("git --exec-path: %v", err)
+	}
+	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
+	if goruntime.GOOS == "windows" {
+		backend += ".exe"
+	}
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("this git has no http-backend: %v", err)
+	}
+	served := &cgi.Handler{
+		Path: backend,
+		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
+	}
+	requests := &atomic.Int64{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		gotUser, gotPassword, ok := r.BasicAuth()
+		if !ok || subtle.ConstantTimeCompare([]byte(gotUser), []byte(user)) != 1 || subtle.ConstantTimeCompare([]byte(gotPassword), []byte(password)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		served.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	signedIn := strings.Replace(server.URL, "http://", "http://"+user+":"+password+"@", 1)
+	if out, err := exec.Command("git", "ls-remote", signedIn+"/"+probe).CombinedOutput(); err != nil {
+		t.Skipf("this git cannot serve %s over HTTP: %v\n%s", probe, err, out)
+	}
+	return server.URL, requests
+}
+
+// The team flow against a host that wants a sign-in, as a host with private
+// repositories does. csaw has no credentials of its own: git signs in, and
+// the password reaches nothing csaw writes or prints.
+func TestE2ETeamFlowWithASourceThatNeedsASignIn(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, _ := env.remoteSource("team", map[string]string{
+		"csaw.yml":    "backend:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "team instructions",
+		"rules/go.md": "rule v1",
+	})
+	// Made up for this test, and good only for the server it starts.
+	const user, password = "dev", "made-up-for-this-test"
+	gitSignsInWith(t, user, password)
+	base, requests := serveGitOverHTTPWithSignIn(t, filepath.Dir(work), "team.git", user, password)
+	url := base + "/team.git"
+
+	// A URL that carries the password is refused. It would have gone into
+	// config.yml in plain text.
+	_, err := env.runAllowError("source", "add", "team", strings.Replace(url, "http://", "http://"+user+":"+password+"@", 1))
+	if err == nil || !strings.Contains(err.Error(), "holds a password") {
+		t.Fatalf("source add with a password in the URL: %v", err)
+	}
+	if strings.Contains(err.Error(), password) {
+		t.Fatalf("the refusal repeats the password: %v", err)
+	}
+	// registered is what this machine's config says about sources.
+	registered := func() string {
+		content, err := os.ReadFile(filepath.Join(env.csawHome, "config.yml"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read config.yml: %v", err)
+		}
+		return string(content)
+	}
+	if config := registered(); strings.Contains(config, "team") || strings.Contains(config, password) {
+		t.Fatalf("the refused source reached config.yml:\n%s", config)
+	}
+
+	// The team lead: git signs in through its credential helper.
+	env.run("source", "add", "team", url)
+	env.run("use", "team/backend", "--tools", "claude,codex")
+	policy := "require_lock: true\nallowed_sources:\n  - 127.0.0.1/*\n"
+	if err := os.WriteFile(filepath.Join(env.projectDir, ".csaw", "policy.yml"), []byte(policy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.commitLock()
+	authorProject := env.projectDir
+	if locked := env.readFile(".csaw/lock.yml"); !strings.Contains(locked, "url: "+url) {
+		t.Fatalf("the lock should record the host URL %s:\n%s", url, locked)
+	}
+	for _, file := range []string{
+		filepath.Join(env.projectDir, ".csaw", "lock.yml"),
+		filepath.Join(env.projectDir, runtime.StashDirName, "mount-state.json"),
+		filepath.Join(env.csawHome, "config.yml"),
+	} {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if strings.Contains(string(content), password) {
+			t.Fatalf("the password is in %s:\n%s", file, content)
+		}
+	}
+	if out := env.run("audit", "--strict", "--json"); len(warningIDs(t, out)) != 0 {
+		t.Fatalf("a strict audit on the author's machine should have nothing to report:\n%s", out)
+	}
+
+	// A machine that cannot sign in, as a CI job with no credentials. The
+	// committed lock is still checked against the policy, and the host is
+	// not asked anything.
+	gitSignsInWith(t, "", "")
+	env.teammate("newcomer", authorProject)
+	before := requests.Load()
+	if out := env.run("audit", "--lock", "--strict", "--json"); len(warningIDs(t, out)) != 0 {
+		t.Fatalf("the committed lock should pass a strict lock audit:\n%s", out)
+	}
+	if asked := requests.Load() - before; asked != 0 {
+		t.Fatalf("the lock-only audit made %d requests to the host", asked)
+	}
+
+	// Sync cannot clone. It says what git said and what to check, and
+	// leaves no source half registered and nothing mounted.
+	_, err = env.runAllowError("sync", "--yes")
+	if err == nil {
+		t.Fatal("sync succeeded without a way to sign in")
+	}
+	for _, want := range []string{"could not clone source team", "git was not let in", "git ls-remote " + url} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the sync error should contain %q:\n%v", want, err)
+		}
+	}
+	if config := registered(); strings.Contains(config, "team") {
+		t.Fatalf("a source was left registered after the failed clone:\n%s", config)
+	}
+	if env.fileExists(".claude/rules/go.md") {
+		t.Fatal("something was mounted by a sync that failed")
+	}
+
+	// Once git can sign in, the same command works.
+	gitSignsInWith(t, user, password)
+	if out := env.run("sync", "--yes"); !strings.Contains(out, "registered and cloned source team") || !strings.Contains(out, "synced to .csaw/lock.yml") {
+		t.Fatalf("sync output = %q", out)
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v1" {
+		t.Fatalf(".claude/rules/go.md = %q, want the locked content", got)
+	}
+	if out := env.run("audit", "--strict", "--json"); len(warningIDs(t, out)) != 0 {
+		t.Fatalf("a strict audit after sync should have nothing to report:\n%s", out)
+	}
+
+	// The saved password stops working. Pull says so the same way.
+	gitSignsInWith(t, user, "no-longer-good")
+	_, err = env.runAllowError("pull", "team")
+	if err == nil || !strings.Contains(err.Error(), "git was not let in") {
+		t.Fatalf("pull with a password the host refuses: %v", err)
+	}
+	if strings.Contains(err.Error(), "no-longer-good") {
+		t.Fatalf("the error repeats the password: %v", err)
+	}
+}
+
+// A source whose clone fails stays registered: the URL may be right and the
+// host out of reach. The error says so and names the two ways on.
+func TestE2ESourceAddThatCannotCloneSaysWhatIsLeft(t *testing.T) {
+	env := newE2EEnv(t)
+	missing := "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "nothing-here.git"))
+
+	_, err := env.runAllowError("source", "add", "team", missing)
+	if err == nil {
+		t.Fatal("source add succeeded for a repository that is not there")
+	}
+	for _, want := range []string{"registered but not cloned", "csaw pull team", "csaw source remove team"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the error should contain %q:\n%v", want, err)
+		}
+	}
+	env.run("source", "remove", "team")
+	if content, _ := os.ReadFile(filepath.Join(env.csawHome, "config.yml")); strings.Contains(string(content), "name: team") {
+		t.Fatalf("source remove left the registration:\n%s", content)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -126,13 +127,31 @@ func (m Manager) Load() (Config, error) {
 
 	sort.Slice(cfg.Sources, func(i, j int) bool { return cfg.Sources[i].Name < cfg.Sources[j].Name })
 
-	if warnings := ValidateConfig(cfg); len(warnings) > 0 {
-		for _, w := range warnings {
+	// One command reads the config several times; it says each thing once.
+	for _, w := range ValidateConfig(cfg) {
+		if firstTime(w) {
 			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 		}
 	}
 
 	return cfg, nil
+}
+
+var (
+	warnedMu sync.Mutex
+	warned   = map[string]bool{}
+)
+
+// firstTime reports whether this process has not printed warning yet, and
+// remembers it.
+func firstTime(warning string) bool {
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
+	if warned[warning] {
+		return false
+	}
+	warned[warning] = true
+	return true
 }
 
 // ValidateConfig checks a config for structural issues and returns warnings.
@@ -154,6 +173,9 @@ func ValidateConfig(cfg Config) []string {
 
 		if source.Kind == "" {
 			warnings = append(warnings, fmt.Sprintf("source %q has empty kind", source.Name))
+		}
+		if source.Kind == KindRemote && URLHasPassword(source.URL) {
+			warnings = append(warnings, fmt.Sprintf("source %q: its URL in config.yml holds a password in plain text. Take it out of that file and let git supply it (a credential helper, an SSH key, or a token your CI gives git)", source.Name))
 		}
 	}
 
@@ -191,6 +213,12 @@ func (m Manager) Add(source Source) error {
 	if source.Kind == KindRemote {
 		if err := ValidCloneURL(source.URL); err != nil {
 			return err
+		}
+		// The URL is written to config.yml as it is, a file people keep
+		// in a dotfiles repository, and shown from there. The message
+		// does not repeat it.
+		if URLHasPassword(source.URL) {
+			return fmt.Errorf("the URL for source %q holds a password, and csaw would have to keep it in config.yml in plain text. Leave it out of the URL and let git supply it: a credential helper, an SSH key, or a token your CI gives git", source.Name)
 		}
 	}
 	cfg, err := m.Load()
@@ -349,7 +377,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	checkout := source.CheckoutPath(m.Paths)
 	if _, err := os.Stat(checkout); errors.Is(err, os.ErrNotExist) {
 		if _, err := m.Git.Run(ctx, m.Paths.Sources, git.CloneArgs(source.URL, checkout)...); err != nil {
-			return err
+			return explainSignIn(err, source.URL)
 		}
 		// If the source declares a default ref (set via shorthand like
 		// gh:org/repo#v1.2.0), check it out after clone. The clone itself
@@ -385,7 +413,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 
 	// Fetch and check for divergence before pulling
 	if _, err := m.Git.Run(ctx, checkout, "fetch"); err != nil {
-		return err
+		return explainSignIn(err, source.URL)
 	}
 
 	behindStr, _ := m.Git.Run(ctx, checkout, "rev-list", "--count", "HEAD..@{u}")

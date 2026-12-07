@@ -49,6 +49,8 @@ func TestDeclarationsCsawWillNotActOnAreRefused(t *testing.T) {
 		{"a name that is the vendor folder's parent", Declaration{Name: "..", URL: "https://example.com/org/skills"}, "invalid vendor name"},
 		{"a name with a separator", Declaration{Name: "a/b", URL: "https://example.com/org/skills"}, "invalid vendor name"},
 		{"a hidden name", Declaration{Name: ".git", URL: "https://example.com/org/skills"}, "invalid vendor name"},
+		// csaw.yml and vendor.lock.yaml are committed with the source.
+		{"a URL that holds a password", Declaration{Name: "community", URL: "https://dev:s3cret@example.com/org/skills"}, "holds a password"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -93,7 +93,14 @@ func TestSourceInfosRecordsURLsWithoutCredentials(t *testing.T) {
 	if err := manager.Add(sources.Source{Name: "mine", Kind: sources.KindLocal, Path: local}); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Add(sources.Source{Name: "team", Kind: sources.KindRemote, URL: "https://x-access-token:tok123@example.com/org/shared.git"}); err != nil {
+	// csaw no longer takes a URL that holds a password. A config written
+	// by an earlier csaw, or by hand, may still hold one.
+	cfg, err := manager.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Sources = append(cfg.Sources, sources.Source{Name: "team", Kind: sources.KindRemote, URL: "https://x-access-token:tok123@example.com/org/shared.git"})
+	if err := manager.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
 

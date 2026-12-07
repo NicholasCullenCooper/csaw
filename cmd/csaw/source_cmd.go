@@ -62,7 +62,8 @@ Examples:
 			if source.Kind == sources.KindRemote {
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s cloning...\n", output.Faint("→"))
 				if err := manager.Pull(context.Background(), source.Name, false); err != nil {
-					return err
+					// The registration stays, so the fix is one command.
+					return fmt.Errorf("%w\nsource %q is registered but not cloned. Once git can reach it, csaw pull %s clones it; csaw source remove %s takes the registration back", err, source.Name, source.Name, source.Name)
 				}
 				output.Successf("cloned %s", source.Name)
 			}

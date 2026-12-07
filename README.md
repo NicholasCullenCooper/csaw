@@ -91,7 +91,7 @@ A teammate, or a CI job, then needs one command after cloning the project:
 csaw sync
 ```
 
-`csaw sync` reads the lock, offers to register and clone any source it names that this machine doesn't have, and mounts the locked files from the locked commits, for the tools the lock names. It verifies every file against the lock's hashes and never rewrites the lock. If the team's source has moved on since, the project still gets what it committed to.
+`csaw sync` reads the lock, offers to register and clone any source it names that this machine doesn't have, and mounts the locked files from the locked commits, for the tools the lock names. It verifies every file against the lock's hashes and never rewrites the lock. If the team's source has moved on since, the project still gets what it committed to. A private source needs nothing extra: csaw runs your own git, so whatever lets `git clone` reach the repository lets csaw, and csaw keeps no credentials.
 
 Moving forward is a separate, visible step: `csaw pull && csaw update` refreshes the files and rewrites the lock, and that change goes through review like any other dependency bump. See [Share a project's context with a team](docs/guide.md#share-a-projects-context-with-a-team).
 

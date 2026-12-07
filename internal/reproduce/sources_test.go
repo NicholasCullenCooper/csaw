@@ -1,11 +1,15 @@
 package reproduce
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -74,5 +78,33 @@ func TestSourceErrorsSayWhatToDo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The message for a source registered here under the lock's name but for
+// another repository names both. The one registered here comes from this
+// machine's config or from a clone's origin, and either may hold a
+// password; the message goes to the terminal and to CI logs.
+func TestASourceConflictDoesNotPrintAPassword(t *testing.T) {
+	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+	manager := sources.Manager{Paths: paths}
+	// Saved directly, as an earlier csaw would have left it.
+	if err := manager.Save(sources.Config{Sources: []sources.Source{
+		{Name: "team", Kind: sources.KindRemote, URL: "https://dev:s3cret@git.example.com/org/team.git"},
+	}}); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	locked := lock.File{Sources: []lock.SourceLock{{Name: "team", URL: "https://git.example.com/other/team.git"}}}
+
+	_, err := Resolver{Manager: manager}.Resolve(context.Background(), locked)
+	var conflict *SourceConflict
+	if !errors.As(err, &conflict) {
+		t.Fatalf("Resolve() error = %v, want a SourceConflict", err)
+	}
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("the password is printed: %v", err)
+	}
+	if !strings.Contains(err.Error(), "https://git.example.com/org/team.git") {
+		t.Fatalf("the registered repository should still be named: %v", err)
 	}
 }

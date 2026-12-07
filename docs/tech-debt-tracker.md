@@ -41,3 +41,4 @@ Debt that should not block the current change. Backlog-sized work belongs in Git
 - Temporary sync checkouts under `~/.csaw/state/sync/` are removed when sync ends, but a killed process leaves one behind along with its `git worktree` record; nothing prunes them.
 - If a user sets Claude Code's project instructions to load `CLAUDE.md` and `AGENTS.md` together, the generated bridge's `@AGENTS.md` import may load the same text twice. Not checked.
 - A change to generated content (the `CLAUDE.md` bridge text, hook command rewriting) changes lock hashes, so an older lock stops reproducing. Nothing versions generated content yet.
+- A token given as the user part of an HTTPS source URL with no password (`https://<token>@host/...`) is saved in `~/.csaw/config.yml` as typed: csaw cannot tell it from a user name. It is left out of the lock and of what csaw prints. The guide says to use a credential helper.
