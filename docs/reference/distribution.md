@@ -81,7 +81,7 @@ The `attest` job gives `actions/attest` the `checksums.txt` GoReleaser wrote, an
 
 ### Checking the release build before a tag
 
-The release workflow runs only for a tag, so CI builds the release on every pull request without publishing it: the `release-build` job checks the GoReleaser configuration, runs `goreleaser release --snapshot`, and then tests what came out (every archive and SBOM is in `checksums.txt` with the right hash, the archives hold what they should, each SBOM lists csaw's modules). `go test ./internal/docs` also checks, on every run, that the jobs of the release workflow fit together.
+The release workflow runs only for a tag, so CI builds the release on every pull request without publishing it: the `release-build` job checks the GoReleaser configuration, runs `goreleaser release --snapshot`, and then tests what came out (every archive and SBOM is in `checksums.txt` with the right hash, the archives hold what they should, each SBOM lists csaw's modules). It also checks that nothing has changed the checked-out tree before or after the build: a real release refuses a changed tree, and a snapshot does not. `go test ./internal/docs` checks, on every run, that the jobs of the release workflow fit together.
 
 The one step no check can run ahead of a release is the signing itself. To try the rest by hand:
 

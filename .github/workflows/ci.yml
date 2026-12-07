@@ -78,6 +78,12 @@ jobs:
           version: latest
           args: check
 
+      # A snapshot does not mind a changed tree; a real release refuses one.
+      - name: Check nothing so far has changed the tree
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
       - name: Build the release without publishing it
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -89,3 +95,10 @@ jobs:
 
       - name: Check the checksums survive the way the release hands them on
         run: base64 -w0 dist/checksums.txt | base64 -d | cmp - dist/checksums.txt
+
+      # The release's own hooks run the tests; they must leave the tree as
+      # it was too.
+      - name: Check the build left the tree as it was
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
