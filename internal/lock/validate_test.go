@@ -59,6 +59,8 @@ func TestValidateRefusesValuesCsawMustNotActOn(t *testing.T) {
 		{"an absolute project path", func(f *File) { f.Entries[0].Path = "/etc/AGENTS.md" }, "leaves the directory"},
 		{"a drive-letter path", func(f *File) { f.Entries[0].Path = `C:\Users\AGENTS.md` }, "leaves the directory"},
 		{"a source path that leaves the source", func(f *File) { f.Entries[0].SourcePath = `rules\..\..\secrets.md` }, "leaves the directory"},
+		{"a project path inside git's directory", func(f *File) { f.Entries[0].Path = ".git/hooks/pre-commit" }, "git's own directory"},
+		{"git's directory under another spelling", func(f *File) { f.Entries[0].Path = ".GIT/hooks/pre-commit" }, "git's own directory"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

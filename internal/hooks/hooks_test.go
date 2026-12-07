@@ -204,3 +204,32 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 		t.Fatal("round trip changed the config")
 	}
 }
+
+// The merge used to write "<file>.csaw-tmp" first. A link planted under
+// that name sent the merged settings wherever it pointed.
+func TestMergeDoesNotWriteThroughALinkAtAGuessableTemporaryName(t *testing.T) {
+	root := t.TempDir()
+	victim := filepath.Join(root, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "project", ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, path+".csaw-tmp"); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	cfg, _ := Parse([]byte(registryHooks))
+	owned, _ := Plan(cfg, Targets["claude"])
+
+	if _, err := Merge(path, owned); err != nil {
+		t.Fatalf("Merge() = %v", err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep me" {
+		t.Fatalf("the file outside the project was changed to %q", got)
+	}
+	if content, _ := os.ReadFile(path); !strings.Contains(string(content), `"PreToolUse"`) {
+		t.Fatalf("the hooks were not merged:\n%s", content)
+	}
+}

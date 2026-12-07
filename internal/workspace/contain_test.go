@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -159,5 +160,276 @@ func TestStashAndRestoreRefuseToLeaveTheProject(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(other); len(entries) != 1 {
 		t.Fatalf("something was written outside the project: %d entries in the other directory, want only victim.txt", len(entries))
+	}
+}
+
+func TestTouchesGitDir(t *testing.T) {
+	inGit := []string{
+		".git", ".git/hooks/pre-commit", "sub/.git/config", `sub\.git\config`,
+		".GIT/hooks/pre-commit", ".Git/config",
+		".git./hooks/x", ".git /hooks/x", ".git. . /x", // Windows drops trailing dots and spaces
+		".git::$INDEX_ALLOCATION/hooks/x", ".git:stream", // and reads past a colon as a stream
+		"GIT~1/hooks/x", "git~1/config", // the short name of .git
+		".g\u200cit/hooks/x", ".git\u200d/config", "\ufeff.git/config", // characters HFS+ ignores
+	}
+	notGit := []string{
+		"", "AGENTS.md", ".github/workflows/ci.yml", ".gitignore", ".gitattributes", ".gitmodules",
+		"docs/git/hooks.md", "x.git/config", ".git2/config", "my.git", "git/hooks/pre-commit", "GIT~2/x",
+	}
+	for _, path := range inGit {
+		if !TouchesGitDir(path) {
+			t.Errorf("TouchesGitDir(%q) = false, want true", path)
+		}
+	}
+	for _, path := range notGit {
+		if TouchesGitDir(path) {
+			t.Errorf("TouchesGitDir(%q) = true, want false", path)
+		}
+	}
+}
+
+// A file under .git/hooks is a program git runs, so a recorded path there
+// is the difference between placing a file and running someone's code.
+func TestProjectPathRefusesGitsOwnDirectory(t *testing.T) {
+	project := gitRepo(t, filepath.Join(t.TempDir(), "project"))
+
+	for _, rel := range []string{".git/hooks/pre-commit", ".git/config", ".GIT/hooks/pre-commit", ".git", "nested/.git/hooks/pre-commit"} {
+		_, err := ProjectPath(project, rel)
+		if err == nil || !strings.Contains(err.Error(), "git's own directory") {
+			t.Errorf("ProjectPath(%q) = %v, want it refused as inside git's own directory", rel, err)
+		}
+	}
+	for _, rel := range []string{".github/workflows/ci.yml", ".gitignore", "docs/git/notes.md"} {
+		if _, err := ProjectPath(project, rel); err != nil {
+			t.Errorf("ProjectPath(%q) = %v, want it allowed", rel, err)
+		}
+	}
+}
+
+// The spelling is not the only way in. A directory that is a link to .git
+// reaches the same place under any name, and git will commit such a link.
+func TestProjectPathRefusesALinkIntoGitsDirectory(t *testing.T) {
+	project := gitRepo(t, filepath.Join(t.TempDir(), "project"))
+	if err := os.MkdirAll(filepath.Join(project, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", ".git"), filepath.Join(project, ".claude", "skills")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(".git", "hooks"), filepath.Join(project, "tools")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rel := range []string{".claude/skills/hooks/pre-commit", ".claude/skills/config", "tools/pre-commit", "tools/deeper/still/in/git"} {
+		_, err := ProjectPath(project, rel)
+		if err == nil || !strings.Contains(err.Error(), "git's own directory") {
+			t.Errorf("ProjectPath(%q) = %v, want it refused as inside git's own directory", rel, err)
+		}
+	}
+	// The link itself is the user's file; replacing or removing it does
+	// not touch what it points at.
+	if _, err := ProjectPath(project, "tools"); err != nil {
+		t.Errorf("a link at the path itself is not a reason to refuse: %v", err)
+	}
+}
+
+// When .git is a file, the git directory can be anywhere, including
+// somewhere else in the project under a name nobody would guess.
+func TestProjectPathRefusesAGitDirectoryKeptUnderAnotherName(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	writeGitDir(t, filepath.Join(project, "meta", "repo"), "[core]\n\tbare = false\n")
+	if err := os.WriteFile(filepath.Join(project, ".git"), []byte("gitdir: meta/repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rel := range []string{"meta/repo/hooks/pre-commit", "meta/repo/config"} {
+		_, err := ProjectPath(project, rel)
+		if err == nil || !strings.Contains(err.Error(), "git's own directory") {
+			t.Errorf("ProjectPath(%q) = %v, want it refused as inside git's own directory", rel, err)
+		}
+	}
+	if _, err := ProjectPath(project, "meta/notes.md"); err != nil {
+		t.Errorf("a path beside the git directory should be allowed: %v", err)
+	}
+}
+
+func TestStateFilesListingPathsInGitsDirectoryAreRefused(t *testing.T) {
+	project := t.TempDir()
+	stash := StashDir(project)
+	if err := os.MkdirAll(stash, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	state := MountState{Entries: []MountedStateEntry{{RelativePath: ".git/hooks/pre-commit", SourceName: "team", Mode: "copy", ContentSHA256: "h"}}}
+	content, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(stash, mountStateFileName), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadMountState(project); err == nil || !strings.Contains(err.Error(), "git's own directory") {
+		t.Fatalf("ReadMountState() = %v, want a refusal naming the path", err)
+	}
+
+	manifest := Manifest{".git/config": ManifestEntry{}}
+	content, _ = json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(stash, runtime.ManifestName), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (FileStateStore{}).ReadManifest(project); err == nil || !strings.Contains(err.Error(), "git's own directory") {
+		t.Fatalf("ReadManifest() = %v, want a refusal naming the path", err)
+	}
+}
+
+// besideProject makes a project and a file next to it that nothing may
+// change, and returns both paths.
+func besideProject(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	other := filepath.Join(root, "other")
+	for _, dir := range []string{project, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	victim := filepath.Join(other, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return project, victim
+}
+
+func mustBeUntouched(t *testing.T, victim string) {
+	t.Helper()
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep me" {
+		t.Fatalf("the file outside the project was changed: %q, %v", got, err)
+	}
+}
+
+// Restoring a stashed file replaces what is at the path. A link planted
+// there must not turn the restore into a write to the link's target.
+func TestRestoreFileReplacesALinkInsteadOfWritingThroughIt(t *testing.T) {
+	project, victim := besideProject(t)
+	store := FileStateStore{}
+	if err := os.MkdirAll(StashDir(project), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(StashDir(project), "NOTES.md"), []byte("stashed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteManifest(project, Manifest{"NOTES.md": ManifestEntry{}}); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(project, "NOTES.md")
+	if err := os.Symlink(victim, target); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	restored, err := RestoreFile(store, project, "NOTES.md")
+	if err != nil || !restored {
+		t.Fatalf("RestoreFile() = %v, %v", restored, err)
+	}
+	mustBeUntouched(t, victim)
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the restored path should be a plain file now: %v, %v", info, err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "stashed" {
+		t.Fatalf("restored content = %q, want the stashed bytes", got)
+	}
+}
+
+// The stash holds plain files csaw put there. A link in it would have a
+// restore copy some other file's content into the project.
+func TestRestoreFileRefusesALinkInTheStash(t *testing.T) {
+	project, victim := besideProject(t)
+	store := FileStateStore{}
+	if err := os.MkdirAll(StashDir(project), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(StashDir(project), "NOTES.md")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	if _, err := RestoreFile(store, project, "NOTES.md"); err == nil || !strings.Contains(err.Error(), "not a plain file") {
+		t.Fatalf("RestoreFile() = %v, want a refusal", err)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "NOTES.md")); err == nil {
+		t.Fatal("the content behind the link was copied into the project")
+	}
+}
+
+func TestStashingDoesNotWriteThroughALinkInTheStash(t *testing.T) {
+	project, victim := besideProject(t)
+	store := FileStateStore{}
+	for _, dir := range []string{StashDir(project), filepath.Join(StashDir(project), ModifiedDirName)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(victim, filepath.Join(StashDir(project), "AGENTS.md")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if err := os.Symlink(victim, filepath.Join(StashDir(project), ModifiedDirName, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if err := os.WriteFile(filepath.Join(project, name), []byte("the user's own"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := StashFile(store, project, "AGENTS.md", ""); err != nil {
+		t.Fatalf("StashFile() = %v", err)
+	}
+	mustBeUntouched(t, victim)
+	if _, err := StashModified(project, "CLAUDE.md"); err != nil {
+		t.Fatalf("StashModified() = %v", err)
+	}
+	mustBeUntouched(t, victim)
+	for _, kept := range []string{filepath.Join(StashDir(project), "AGENTS.md"), filepath.Join(StashDir(project), ModifiedDirName, "CLAUDE.md")} {
+		if got, _ := os.ReadFile(kept); string(got) != "the user's own" {
+			t.Fatalf("%s = %q, want the stashed bytes", kept, got)
+		}
+	}
+}
+
+// CopyFile used to write "<name>.csaw-tmp" first. A link planted under that
+// name sent the bytes wherever it pointed.
+func TestCopyFileDoesNotWriteThroughALinkAtAGuessableTemporaryName(t *testing.T) {
+	project, victim := besideProject(t)
+	source := filepath.Join(t.TempDir(), "run.sh")
+	if err := os.WriteFile(source, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(project, "run.sh")
+	if err := os.Symlink(victim, target+".csaw-tmp"); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	hash, err := CopyFile(source, target)
+	if err != nil {
+		t.Fatalf("CopyFile() = %v", err)
+	}
+	mustBeUntouched(t, victim)
+	if got, _ := os.ReadFile(target); string(got) != "#!/bin/sh\n" || hash != ContentSHA256(got) {
+		t.Fatalf("copied content = %q, hash %s", got, hash)
+	}
+	if goruntime.GOOS != "windows" {
+		if info, _ := os.Stat(target); info.Mode().Perm()&0o100 == 0 {
+			t.Fatalf("the copy lost its executable bit: %v", info.Mode())
+		}
+	}
+
+	// A copy over an existing file takes the source's permissions again.
+	if err := os.Chmod(source, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyFile(source, target); err != nil {
+		t.Fatal(err)
+	}
+	if goruntime.GOOS != "windows" {
+		if info, _ := os.Stat(target); info.Mode().Perm()&0o111 != 0 {
+			t.Fatalf("the copy kept an executable bit its source no longer has: %v", info.Mode())
+		}
 	}
 }

@@ -70,5 +70,6 @@ func isExcludeFile(projectRoot string, source string) bool {
 	if !filepath.IsAbs(candidate) {
 		candidate = filepath.Join(projectRoot, candidate)
 	}
-	return samePath(candidate, ExcludePath(projectRoot))
+	excludePath, err := ExcludePath(projectRoot)
+	return err == nil && samePath(candidate, excludePath)
 }

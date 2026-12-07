@@ -2,6 +2,8 @@ package workspace
 
 import (
 	"os"
+
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
 
 // CopyFile writes the bytes of src to dst atomically (temp file in the same
@@ -17,18 +19,7 @@ func CopyFile(src string, dst string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	perm := info.Mode().Perm() | 0o600
-
-	tmp := dst + ".csaw-tmp"
-	if err := os.WriteFile(tmp, content, perm); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(tmp, perm); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
+	if err := runtime.ReplaceFileAtomic(dst, content, info.Mode().Perm()|0o600); err != nil {
 		return "", err
 	}
 	return ContentSHA256(content), nil

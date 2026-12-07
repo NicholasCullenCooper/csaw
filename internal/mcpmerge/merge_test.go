@@ -283,3 +283,76 @@ env_vars = ["Z"]
 		t.Errorf("error should mention SHA mismatch; got %q", err.Error())
 	}
 }
+
+// codexFragment reads a small fragment for the Codex target.
+func codexFragment(t *testing.T) Fragment {
+	t.Helper()
+	fragPath := filepath.Join(t.TempDir(), "codex.toml")
+	writeFile(t, fragPath, "[mcp_servers.demo]\ncommand = \"demo\"\n")
+	frag, err := ReadFragment(KnownMergeTargets[0], fragPath, "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return frag
+}
+
+// A project can be committed with .codex as a link to somewhere else. The
+// merge must not create or rewrite a config.toml over there.
+func TestMergeRefusesATargetDirectoryLinkedOutOfTheProject(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	outside := filepath.Join(root, "outside")
+	for _, dir := range []string{project, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := KnownMergeTargets[0]
+	linked := filepath.Join(project, filepath.Dir(target.ProjectPath))
+	if err := os.Symlink(outside, linked); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	if _, err := PlanMerge(target, project, codexFragment(t)); err == nil || !strings.Contains(err.Error(), "outside the project") {
+		t.Fatalf("PlanMerge() = %v, want a refusal", err)
+	}
+	if _, err := Remove(target, project, filepath.Join(root, "state")); err == nil || !strings.Contains(err.Error(), "outside the project") {
+		t.Fatalf("Remove() = %v, want a refusal", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("%d file(s) were written outside the project", len(entries))
+	}
+}
+
+// The merge used to write "<file>.csaw.tmp" first. A link planted under
+// that name sent the merged config wherever it pointed.
+func TestApplyDoesNotWriteThroughALinkAtAGuessableTemporaryName(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	victim := filepath.Join(root, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := KnownMergeTargets[0]
+	targetPath := filepath.Join(project, filepath.FromSlash(target.ProjectPath))
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, targetPath+".csaw.tmp"); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	plan, err := PlanMerge(target, project, codexFragment(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(plan, filepath.Join(root, "state")); err != nil {
+		t.Fatalf("Apply() = %v", err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep me" {
+		t.Fatalf("the file outside the project was changed to %q", got)
+	}
+	if content, _ := os.ReadFile(targetPath); !strings.Contains(string(content), "mcp_servers.demo") {
+		t.Fatalf("the servers were not merged:\n%s", content)
+	}
+}

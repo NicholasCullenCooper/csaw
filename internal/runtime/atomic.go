@@ -28,6 +28,13 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return writeFileAtomic(path, data, perm)
 }
 
+// ReplaceFileAtomic is WriteFileAtomic for a file whose permissions csaw
+// decides, such as a mounted copy that takes them from its source: perm is
+// applied whether or not a file is already at path.
+func ReplaceFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm)
+}
+
 // WriteFileAtomicThroughLink is WriteFileAtomic for a file in the user's
 // own csaw home: when path is a symlink, the file it points at is rewritten
 // and the link is left in place. Never use it for a path inside a project.
@@ -46,6 +53,9 @@ func WriteFileAtomicThroughLink(path string, data []byte, perm os.FileMode) erro
 	return WriteFileAtomic(path, data, perm)
 }
 
+// writeFileAtomic writes through a temporary file whose name nobody can
+// know ahead of time and that is created only if nothing is there, so a
+// link planted at a guessable temporary name is never written through.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".csaw-tmp-*")

@@ -98,9 +98,15 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 }
 
 // ValidateTargets checks, without writing anything, that entries can be
-// placed: every source file exists and every hooks file csaw would merge
-// into is well-formed JSON.
+// placed: csaw may write git's exclude file for this checkout, every target
+// is inside the project, every source file is a file inside its source, and
+// every hooks file csaw would merge into is well-formed JSON.
 func ValidateTargets(projectRoot string, entries []SourceEntry) error {
+	// csaw hides what it mounts through git's exclude file. Whether it may
+	// write that file is settled now, not after files are in place.
+	if _, err := workspace.ExcludePath(projectRoot); err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		if entry.RelativePath == "" {
 			continue
@@ -125,8 +131,8 @@ func ValidateTargets(projectRoot string, entries []SourceEntry) error {
 		if entry.Generated {
 			continue
 		}
-		if _, err := os.Stat(entry.FullPath); err != nil {
-			return fmt.Errorf("%s: source file is not readable: %w", entry.QualifiedPath, err)
+		if err := CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -574,6 +580,11 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 				return result, statuses, err
 			}
 		case entry.Mode == "copy":
+			// The source may have changed since the mount: what was a
+			// file can now be a link to somewhere else.
+			if err := CheckSourceFile(entry.SourceName+"/"+entry.SourceRel, entry.SourcePath, entry.SourceRel); err != nil {
+				return result, statuses, err
+			}
 			// Remove a stale copy first so the rename cannot race a reader.
 			if _, err := os.Lstat(targetPath); err == nil {
 				if err := os.Remove(targetPath); err != nil {
@@ -588,6 +599,9 @@ func Repair(projectRoot string) (Result, []drift.Status, error) {
 			entry.SourceSHA256 = hash
 			stateChanged = true
 		default:
+			if err := CheckSourceFile(entry.SourceName+"/"+entry.SourceRel, entry.SourcePath, entry.SourceRel); err != nil {
+				return result, statuses, err
+			}
 			if _, err := os.Lstat(targetPath); err == nil {
 				if err := os.Remove(targetPath); err != nil {
 					return result, statuses, err

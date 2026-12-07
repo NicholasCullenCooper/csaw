@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
 
 // Config is the shape of a registry hooks/hooks.json, shared by Claude Code
@@ -347,15 +349,7 @@ func writeDoc(path string, doc map[string]any) error {
 		return err
 	}
 	content = append(content, '\n')
-	tmp := path + ".csaw-tmp"
-	if err := os.WriteFile(tmp, content, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return runtime.WriteFileAtomic(path, content, 0o644)
 }
 
 func hooksObject(doc map[string]any) map[string]any {

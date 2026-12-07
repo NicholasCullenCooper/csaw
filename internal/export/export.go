@@ -107,12 +107,17 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		result.Written = append(result.Written, rel)
 		return nil
 	}
-	copyFile := func(rel string, src string) error {
+	copyFile := func(rel string, entry mount.SourceEntry) error {
+		// An export is meant to be handed on, so a link in the source
+		// must not carry a file from elsewhere on this machine into it.
+		if err := mount.CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
+			return err
+		}
 		full := filepath.Join(out, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		if _, err := workspace.CopyFile(src, full); err != nil {
+		if _, err := workspace.CopyFile(entry.FullPath, full); err != nil {
 			return err
 		}
 		result.Written = append(result.Written, rel)
@@ -143,14 +148,25 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 					continue
 				}
 			}
-			if err := copyFile(path.Join("skills", name, rest), entry.FullPath); err != nil {
+			if err := copyFile(path.Join("skills", name, rest), entry); err != nil {
 				return result, err
 			}
 			continue
 		}
 		switch kind := mount.KindOf(entry); {
-		case rel == "hooks/hooks.json":
-			hooksConfig = &in.Entries[i]
+		case rel == "hooks/hooks.json", rel == "mcp/claude-code.json", rel == "mcp/codex.toml":
+			// These are read and rewritten into the export.
+			if err := mount.CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
+				return result, err
+			}
+			switch rel {
+			case "hooks/hooks.json":
+				hooksConfig = &in.Entries[i]
+			case "mcp/claude-code.json":
+				mcpJSON = &in.Entries[i]
+			default:
+				mcpTOML = &in.Entries[i]
+			}
 		case strings.HasPrefix(rel, "hooks/"):
 			if format != FormatClaudeCode {
 				omittedKinds["hooks"]++
@@ -160,7 +176,7 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 			if !strings.HasPrefix(target, "scripts/") {
 				target = "scripts/" + target
 			}
-			if err := copyFile(target, entry.FullPath); err != nil {
+			if err := copyFile(target, entry); err != nil {
 				return result, err
 			}
 		case kind == mount.KindAgent:
@@ -168,13 +184,9 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 				omittedKinds["agents"]++
 				continue
 			}
-			if err := copyFile(path.Join("agents", path.Base(rel)), entry.FullPath); err != nil {
+			if err := copyFile(path.Join("agents", path.Base(rel)), entry); err != nil {
 				return result, err
 			}
-		case rel == "mcp/claude-code.json":
-			mcpJSON = &in.Entries[i]
-		case rel == "mcp/codex.toml":
-			mcpTOML = &in.Entries[i]
 		case kind == mount.KindRule:
 			omittedKinds["rules"]++
 		case kind == mount.KindInstruction:

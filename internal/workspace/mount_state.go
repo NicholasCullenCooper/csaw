@@ -231,6 +231,9 @@ func readStateFile(path string) (MountState, error) {
 		if !InsideRel(entry.RelativePath) {
 			return MountState{}, fmt.Errorf("%s lists %q, a path outside the project. csaw did not write that; delete the file and mount again with csaw use <profile>", path, entry.RelativePath)
 		}
+		if TouchesGitDir(entry.RelativePath) {
+			return MountState{}, fmt.Errorf("%s lists %q, a path inside git's own directory. csaw did not write that; delete the file and mount again with csaw use <profile>", path, entry.RelativePath)
+		}
 	}
 	return state, nil
 }

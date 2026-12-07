@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,16 +76,220 @@ func parseGitDirFile(content string) (string, bool) {
 }
 
 // ExcludePath returns the info/exclude file git reads for this checkout.
-func ExcludePath(projectRoot string) string {
-	return filepath.Join(resolveGitLayout(projectRoot).CommonDir, "info", "exclude")
+//
+// That file is the one thing csaw writes outside a project: a linked
+// worktree, a submodule, and a checkout made with --separate-git-dir keep
+// their git directory elsewhere. The .git file that says where is part of
+// the project, so it is not taken on trust. ExcludePath fails when the
+// directory it names cannot be this checkout's, and when the file would
+// land outside both the project and that directory.
+func ExcludePath(projectRoot string) (string, error) {
+	layout, err := trustedGitLayout(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(layout.CommonDir, "info", "exclude")
+
+	at := resolveExisting(filepath.Dir(path))
+	if !runtime.PathStartsWith(at, resolveExisting(layout.CommonDir)) && !runtime.PathStartsWith(at, resolveExisting(projectRoot)) {
+		return "", fmt.Errorf("git's exclude file for this checkout would be written in %s, which is outside the project and its git directory; csaw will not write there", at)
+	}
+	return path, nil
+}
+
+// trustedGitLayout is resolveGitLayout for callers that go on to read or
+// write in the git directory. A git directory inside the project needs no
+// checking: whatever it is, csaw stays in the project. One outside has to
+// be this checkout's own.
+func trustedGitLayout(projectRoot string) (gitLayout, error) {
+	layout := resolveGitLayout(projectRoot)
+	common := resolveExisting(layout.CommonDir)
+	if runtime.PathStartsWith(common, resolveExisting(projectRoot)) {
+		return layout, nil
+	}
+
+	gitDir := resolveExisting(layout.GitDir)
+	if !runtime.PathsEqual(gitDir, common) {
+		// A linked worktree. Its own git directory sits inside the
+		// shared one and names the worktree back; nothing in the
+		// project can forge either.
+		if !runtime.PathStartsWith(gitDir, common) {
+			return layout, notThisCheckouts(projectRoot, gitDir, fmt.Sprintf("it claims to share %s without being inside it", common))
+		}
+		if back, ok := worktreeNamedBy(gitDir); !ok || !samePath(back, projectRoot) {
+			return layout, notThisCheckouts(projectRoot, gitDir, "it does not name this checkout as its worktree")
+		}
+		return layout, nil
+	}
+	if reason := whyNotOwnGitDir(projectRoot, gitDir); reason != "" {
+		return layout, notThisCheckouts(projectRoot, gitDir, reason)
+	}
+	return layout, nil
+}
+
+func notThisCheckouts(projectRoot string, gitDir string, reason string) error {
+	return fmt.Errorf("%s names %s as its git directory, but %s. csaw hides what it mounts by writing info/exclude in the git directory, and will not write to one that is not this checkout's. If you moved a worktree, run git worktree repair",
+		filepath.Join(projectRoot, ".git"), gitDir, reason)
+}
+
+// whyNotOwnGitDir checks a git directory outside the project against what
+// git records about the checkout it serves, and returns why it cannot be
+// this one's, or "" when it can.
+//
+// A worktree's git directory names its checkout in a "gitdir" file and a
+// submodule's names it in core.worktree; those must match. A directory made
+// with git init --separate-git-dir records nothing, so it is accepted
+// unless it is plainly someone else's: not a git directory at all, a bare
+// repository, or the .git of another checkout.
+func whyNotOwnGitDir(projectRoot string, gitDir string) string {
+	if back, ok := worktreeNamedBy(gitDir); ok {
+		if samePath(back, projectRoot) {
+			return ""
+		}
+		return fmt.Sprintf("it is the git directory of the worktree at %s", back)
+	}
+
+	worktree, bare := readCoreConfig(filepath.Join(gitDir, "config"))
+	if worktree != "" {
+		if !filepath.IsAbs(worktree) {
+			worktree = filepath.Join(gitDir, worktree)
+		}
+		if samePath(worktree, projectRoot) {
+			return ""
+		}
+		return fmt.Sprintf("its core.worktree is %s", filepath.Clean(worktree))
+	}
+
+	if info, err := os.Stat(filepath.Join(gitDir, "HEAD")); err != nil || !info.Mode().IsRegular() {
+		return "it is not a git directory"
+	}
+	if bare {
+		return "it is a bare repository, which has no checkout"
+	}
+	if strings.EqualFold(filepath.Base(gitDir), ".git") {
+		return fmt.Sprintf("it is the git directory of %s", filepath.Dir(gitDir))
+	}
+	return ""
+}
+
+// worktreeNamedBy reads the "gitdir" file git keeps in a linked worktree's
+// git directory. The file holds the path of that worktree's .git file; the
+// worktree is its parent.
+func worktreeNamedBy(gitDir string) (string, bool) {
+	content, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return "", false
+	}
+	dotGit := strings.TrimSpace(runtime.StripBOM(string(content)))
+	if dotGit == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(dotGit) {
+		dotGit = filepath.Join(gitDir, dotGit)
+	}
+	return filepath.Dir(filepath.Clean(dotGit)), true
+}
+
+// readCoreConfig reads core.worktree and core.bare from a git config file.
+// It is not a full parser: it knows sections, comments, and quoted values,
+// which is what git writes for these two keys. Includes are not followed.
+func readCoreConfig(path string) (worktree string, bare bool) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	section := ""
+	for _, line := range strings.Split(runtime.StripBOM(string(content)), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			end := strings.IndexByte(line, ']')
+			if end < 0 {
+				section = ""
+				continue
+			}
+			section = strings.ToLower(strings.TrimSpace(line[1:end]))
+			line = strings.TrimSpace(line[end+1:]) // git allows "[core] bare = true"
+		}
+		if section != "core" || line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		key, value, hasValue := strings.Cut(line, "=")
+		value = gitConfigValue(value)
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "worktree":
+			worktree = value
+		case "bare":
+			// A key with no value is true.
+			switch strings.ToLower(value) {
+			case "true", "yes", "on", "1":
+				bare = true
+			default:
+				bare = !hasValue
+			}
+		}
+	}
+	return worktree, bare
+}
+
+// gitConfigValue undoes git's quoting of a config value: surrounding
+// whitespace and a trailing comment are dropped, double quotes group, and a
+// backslash escapes the next character.
+func gitConfigValue(raw string) string {
+	var value strings.Builder
+	quoted := false
+	kept := 0 // length up to the last character that was not trailing space
+	chars := []rune(strings.TrimSpace(raw))
+	for index := 0; index < len(chars); index++ {
+		char := chars[index]
+		switch {
+		case char == '\\' && index+1 < len(chars):
+			index++
+			switch chars[index] {
+			case 'n':
+				value.WriteRune('\n')
+			case 't':
+				value.WriteRune('\t')
+			default:
+				value.WriteRune(chars[index])
+			}
+			kept = value.Len()
+		case char == '"':
+			quoted = !quoted
+			kept = value.Len()
+		case !quoted && (char == '#' || char == ';'):
+			return value.String()[:kept]
+		default:
+			value.WriteRune(char)
+			if quoted || (char != ' ' && char != '\t') {
+				kept = value.Len()
+			}
+		}
+	}
+	return value.String()[:kept]
+}
+
+// resolveExisting resolves the symlinks in a path that may not exist yet:
+// the part that exists is resolved, and the rest is kept as written.
+func resolveExisting(path string) string {
+	path = filepath.Clean(path)
+	rest := ""
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		if dir == filepath.Dir(dir) {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
 }
 
 // MainWorktree returns the main checkout of the repository projectRoot
 // belongs to, when projectRoot is a linked worktree. ok is false for an
 // ordinary clone, a submodule, and a bare repository's worktree.
 func MainWorktree(projectRoot string) (string, bool) {
-	layout := resolveGitLayout(projectRoot)
-	if layout.GitDir == layout.CommonDir {
+	layout, err := trustedGitLayout(projectRoot)
+	if err != nil || layout.GitDir == layout.CommonDir {
 		return "", false
 	}
 	main, ok := mainWorktreeOf(layout.CommonDir)
@@ -98,7 +303,10 @@ func MainWorktree(projectRoot string) (string, bool) {
 // exclude file: the main checkout and each linked worktree, minus
 // projectRoot itself. Worktrees whose directory is gone are skipped.
 func OtherWorktrees(projectRoot string) []string {
-	layout := resolveGitLayout(projectRoot)
+	layout, err := trustedGitLayout(projectRoot)
+	if err != nil {
+		return nil
+	}
 
 	var roots []string
 	if main, ok := mainWorktreeOf(layout.CommonDir); ok {

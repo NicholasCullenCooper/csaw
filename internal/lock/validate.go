@@ -47,6 +47,9 @@ func Validate(file File) error {
 				return fmt.Errorf("entry path %q leaves the directory it belongs in", path)
 			}
 		}
+		if workspace.TouchesGitDir(entry.Path) {
+			return fmt.Errorf("entry path %q is inside git's own directory", entry.Path)
+		}
 	}
 	for _, source := range file.Sources {
 		// A source no file comes from would still be cloned by csaw sync,

@@ -337,6 +337,47 @@ func TestInitPolicyCreatesDefaultPolicy(t *testing.T) {
 	}
 }
 
+// The policy directory is part of the project. If it arrived as a link to
+// somewhere else, the template must not be written over there.
+func TestInitPolicyStaysInsideTheProject(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	outside := filepath.Join(root, "outside")
+	for _, dir := range []string{project, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(project, PolicyDirName)); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if _, _, err := InitPolicy(project, InitOptions{}); err == nil || !strings.Contains(err.Error(), "outside the project") {
+		t.Fatalf("InitPolicy() = %v, want a refusal", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("%d file(s) were written outside the project", len(entries))
+	}
+
+	// A policy file that is itself a link is replaced, not written through.
+	project = filepath.Join(root, "second")
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.MkdirAll(filepath.Join(project, PolicyDirName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(project, PolicyDirName, PolicyFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := InitPolicy(project, InitOptions{Force: true}); err != nil {
+		t.Fatalf("InitPolicy(force) = %v", err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep me" {
+		t.Fatalf("the file outside the project was changed to %q", got)
+	}
+}
+
 func TestInitPolicyRefusesOverwriteWithoutForce(t *testing.T) {
 	project := t.TempDir()
 	writePolicy(t, project, "required_sources: []\n")

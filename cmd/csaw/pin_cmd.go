@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
+	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/pinning"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -176,6 +177,9 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 					return updated, err
 				}
 				if actualHash == entry.ContentSHA256 {
+					if err := mount.CheckSourceFile(entry.SourceName+"/"+filepath.ToSlash(sourceRel), newSourcePath, filepath.ToSlash(sourceRel)); err != nil {
+						return updated, err
+					}
 					if err := os.Remove(targetPath); err != nil {
 						return updated, err
 					}

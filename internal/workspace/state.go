@@ -58,8 +58,8 @@ func (FileStateStore) ReadManifest(projectRoot string) (Manifest, error) {
 	// Like the mount state, the manifest travels with the project. Its
 	// keys are paths csaw restores files to.
 	for relativePath := range manifest {
-		if !InsideRel(relativePath) {
-			return nil, fmt.Errorf("%s lists %q, a path outside the project. csaw did not write that; delete %s", ManifestPath(projectRoot), relativePath, runtime.StashDirName)
+		if !InsideRel(relativePath) || TouchesGitDir(relativePath) {
+			return nil, fmt.Errorf("%s lists %q, a path outside the project or inside git's own directory. csaw did not write that; delete %s", ManifestPath(projectRoot), relativePath, runtime.StashDirName)
 		}
 	}
 
@@ -107,7 +107,7 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 		return err
 	}
 
-	if err := os.WriteFile(stashPath, content, 0o644); err != nil {
+	if err := runtime.WriteFileAtomic(stashPath, content, 0o644); err != nil {
 		return err
 	}
 
@@ -128,11 +128,19 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 	if err != nil {
 		return false, err
 	}
-	content, err := os.ReadFile(stashPath)
-	if err != nil {
+	// csaw stashes plain files. A link in the stash is not one it put
+	// there, and reading through it would copy some other file's content
+	// into the project.
+	if info, err := os.Lstat(stashPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
+		return false, err
+	} else if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a plain file, so csaw did not stash it and will not restore from it", stashPath)
+	}
+	content, err := os.ReadFile(stashPath)
+	if err != nil {
 		return false, err
 	}
 
@@ -143,7 +151,8 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 	if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(absolutePath, content, 0o644); err != nil {
+	// Replaces whatever is at the path; a link there is not written through.
+	if err := runtime.WriteFileAtomic(absolutePath, content, 0o644); err != nil {
 		return false, err
 	}
 
@@ -189,7 +198,7 @@ func StashModified(projectRoot string, relativePath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(keptPath), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(keptPath, content, 0o644); err != nil {
+	if err := runtime.WriteFileAtomic(keptPath, content, 0o644); err != nil {
 		return "", err
 	}
 	if err := os.Remove(absolutePath); err != nil {
@@ -233,7 +242,10 @@ func CleanupStash(store StateStore, projectRoot string) error {
 }
 
 func ReadExclude(projectRoot string) ([]string, error) {
-	path := ExcludePath(projectRoot)
+	path, err := ExcludePath(projectRoot)
+	if err != nil {
+		return nil, err
+	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -250,7 +262,10 @@ func ReadExclude(projectRoot string) ([]string, error) {
 }
 
 func WriteExclude(projectRoot string, lines []string) error {
-	path := ExcludePath(projectRoot)
+	path, err := ExcludePath(projectRoot)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

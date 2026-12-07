@@ -162,17 +162,23 @@ func InitPolicy(projectRoot string, options InitOptions) (string, bool, error) {
 		return "", false, fmt.Errorf("%s already exists; rerun with --force to overwrite", existing)
 	}
 
-	target := filepath.Join(projectRoot, PolicyDirName, PolicyFileName)
+	// The policy directory is part of the project and may have arrived
+	// as a link; the template is written only inside the project.
+	relative := PolicyDirName + "/" + PolicyFileName
 	created := true
 	if found {
-		target = existing
+		relative = PolicyDirName + "/" + filepath.Base(existing)
 		created = false
+	}
+	target, err := workspace.ProjectPath(projectRoot, relative)
+	if err != nil {
+		return "", false, err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return "", false, err
 	}
-	if err := os.WriteFile(target, []byte(DefaultPolicyTemplate), 0o644); err != nil {
+	if err := runtime.WriteFileAtomic(target, []byte(DefaultPolicyTemplate), 0o644); err != nil {
 		return "", false, err
 	}
 	return target, created, nil

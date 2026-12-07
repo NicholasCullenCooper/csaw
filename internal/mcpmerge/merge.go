@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // Plan describes the result of a dry-run merge against a target file.
@@ -50,7 +53,10 @@ type Result struct {
 //
 // Does NOT write anything.
 func PlanMerge(target MergeTarget, projectRoot string, fragment Fragment) (Plan, error) {
-	targetPath := filepath.Join(projectRoot, target.ProjectPath)
+	targetPath, err := workspace.ProjectPath(projectRoot, filepath.ToSlash(target.ProjectPath))
+	if err != nil {
+		return Plan{Target: target, Fragment: fragment}, err
+	}
 	plan := Plan{
 		Target:     target,
 		TargetPath: targetPath,
@@ -172,7 +178,10 @@ func Apply(plan Plan, stateDir string) (Result, error) {
 // drifted from what csaw wrote (user edited inside the bounds) — caller
 // must decide whether to override.
 func Remove(target MergeTarget, projectRoot string, stateDir string) (Result, error) {
-	targetPath := filepath.Join(projectRoot, target.ProjectPath)
+	targetPath, err := workspace.ProjectPath(projectRoot, filepath.ToSlash(target.ProjectPath))
+	if err != nil {
+		return Result{}, err
+	}
 	res := Result{TargetPath: targetPath}
 
 	content, err := os.ReadFile(targetPath)
@@ -271,14 +280,11 @@ func composeNewContent(existing []byte, plan Plan) ([]byte, error) {
 	return append(base, rendered...), nil
 }
 
+// atomicWrite replaces the file at path. A link there, or at any temporary
+// name beside it, is not written through.
 func atomicWrite(path string, content []byte) error {
-	tmp := path + ".csaw.tmp"
-	if err := os.WriteFile(tmp, content, 0o644); err != nil {
-		return fmt.Errorf("write temp %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename %s → %s: %w", tmp, path, err)
+	if err := runtime.WriteFileAtomic(path, content, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }
@@ -326,7 +332,7 @@ func writeManifest(stateDir string, plan Plan) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(manifestPath(stateDir, plan.Target), data, 0o644)
+	return runtime.WriteFileAtomic(manifestPath(stateDir, plan.Target), data, 0o644)
 }
 
 func readManifest(stateDir string, target MergeTarget) (Manifest, error) {

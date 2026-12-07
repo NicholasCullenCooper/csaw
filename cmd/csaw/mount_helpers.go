@@ -264,17 +264,64 @@ func guardProjectState(cmd *cobra.Command) error {
 // arrived with a checkout (someone ran git add -f, by mistake or not) must
 // not be obeyed. csaw hides the directory from git; only a deliberate add
 // gets it tracked.
+//
+// What counts is the directory csaw would open, not the name git has for
+// it. A filesystem that ignores case opens ".CSAW-STASH" as .csaw-stash,
+// and one that folds Unicode opens ".cſaw-stash" (with a long s) as it
+// too. So a tracked name is refused when it matches without regard to
+// case, and also when what it names on this disk is the stash directory
+// itself, whatever it is called.
 func refuseTrackedLocalState(projectRoot string) error {
-	out, err := git.ExecGit{}.Run(context.Background(), projectRoot, "ls-files", "--", runtime.StashDirName)
+	out, err := git.ExecGit{}.Run(context.Background(), projectRoot, "ls-files", "-z")
 	if err != nil {
 		return nil // not a git checkout, or no git: nothing arrived through git
 	}
-	tracked := strings.Fields(out)
+
+	stashPath := filepath.Join(projectRoot, runtime.StashDirName)
+	stashItself, itselfErr := os.Lstat(stashPath)
+	stashTarget, targetErr := os.Stat(stashPath)
+	isStash := func(name string) bool {
+		if strings.EqualFold(name, runtime.StashDirName) {
+			return true
+		}
+		path := filepath.Join(projectRoot, name)
+		if info, err := os.Lstat(path); err == nil && itselfErr == nil && os.SameFile(info, stashItself) {
+			return true
+		}
+		// The same directory reached another way: the stash is a link
+		// to a tracked directory, or the other way round.
+		info, err := os.Stat(path)
+		return err == nil && targetErr == nil && os.SameFile(info, stashTarget)
+	}
+
+	var tracked []string
+	trackedAs := runtime.StashDirName
+	checked := map[string]bool{}
+	for _, path := range strings.Split(out, "\x00") {
+		if path == "" {
+			continue
+		}
+		top, _, _ := strings.Cut(path, "/")
+		match, seen := checked[top]
+		if !seen {
+			match = isStash(top)
+			checked[top] = match
+		}
+		if match {
+			tracked = append(tracked, path)
+			trackedAs = top
+		}
+	}
 	if len(tracked) == 0 {
 		return nil
 	}
+
+	named := runtime.StashDirName
+	if trackedAs != runtime.StashDirName {
+		named = fmt.Sprintf("%s under the name %s", runtime.StashDirName, trackedAs)
+	}
 	return fmt.Errorf("git tracks %s in this project (%s). It is csaw's record of one machine's mount, and csaw does not act on one that came with the checkout. If you committed it by mistake, untrack it: git rm -r --cached %s. If it came from someone else's branch, delete the directory, then mount again",
-		runtime.StashDirName, summarizePaths(tracked), runtime.StashDirName)
+		named, summarizePaths(tracked), trackedAs)
 }
 
 // recordProvenance stamps the mount state with where each named source
