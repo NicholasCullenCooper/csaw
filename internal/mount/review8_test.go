@@ -606,3 +606,59 @@ func TestUnmountSweepsTempFilesOutOfAStashThatStays(t *testing.T) {
 		t.Fatalf("the kept edits = %q", got)
 	}
 }
+
+// oldTemp writes a temporary file as a csaw stopped long ago would have
+// left it.
+func oldTemp(t *testing.T, project string, relativePath string) string {
+	t.Helper()
+	left := writeProjectFile(t, project, relativePath, "half\n")
+	long := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(left, long, long); err != nil {
+		t.Fatalf("Chtimes() error = %v", err)
+	}
+	return left
+}
+
+// A merge stopped between writing the hooks file's temporary copy and
+// renaming it into place leaves the record made ahead and the temporary
+// copy. The hooks never went in, so the record is dropped and the file is
+// the user's. The temporary copy beside it is still csaw's, and went with
+// nothing: no path was unmounted there.
+func TestUnmountRemovesTheTempFileAStoppedMergeLeftBesideTheUsersHooksFile(t *testing.T) {
+	root, project, _ := hooksProject(t)
+	entry := hooksEntry(root, "team", ".codex/hooks.json", "guard.sh")
+	mine := writeProjectFile(t, project, ".codex/hooks.json", "{}\n")
+	record, changed, err := hooksRecord(mine, entry, workspace.MountedStateEntry{}, false)
+	if err != nil || !changed {
+		t.Fatalf("hooksRecord() = %#v, %v, %v", record, changed, err)
+	}
+	record.Pending = true
+	if err := workspace.WriteMountState(project, workspace.MountState{Entries: []workspace.MountedStateEntry{record}}); err != nil {
+		t.Fatalf("WriteMountState() error = %v", err)
+	}
+	left := oldTemp(t, project, ".codex/.hooks.json.csaw-tmp-12345")
+
+	if _, err := Unmount(project, Selection{}); err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	mustNotExist(t, left)
+	if got := readOrFail(t, mine); got != "{}\n" {
+		t.Fatalf("the user's hooks file = %q", got)
+	}
+}
+
+// The same beside a file the user made at a path a stopped mount had on
+// record: the file stays, the temporary copy csaw left there goes.
+func TestUnmountRemovesTheTempFileBesideAFileTheUserMadeAfterAStoppedMount(t *testing.T) {
+	project, _, _ := stoppedBeforeAnyFile(t)
+	mine := writeProjectFile(t, project, ".claude/rules/a.md", "my own, written after the crash\n")
+	left := oldTemp(t, project, ".claude/rules/.a.md.csaw-tmp-12345")
+
+	if _, err := Unmount(project, Selection{}); err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	mustNotExist(t, left)
+	if got := readOrFail(t, mine); got != "my own, written after the crash\n" {
+		t.Fatalf("the user's file = %q", got)
+	}
+}

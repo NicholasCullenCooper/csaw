@@ -741,6 +741,10 @@ func settlePending(projectRoot string, lm linkmode.Mode, state workspace.MountSt
 		if err != nil {
 			continue
 		}
+		// The write this record was made for may have stopped half way
+		// and left its temporary file. It goes here: when the record is
+		// dropped below, nothing else will look beside this path.
+		runtime.RemoveStaleTemps(targetPath)
 		if _, err := os.Lstat(targetPath); err != nil {
 			continue
 		}

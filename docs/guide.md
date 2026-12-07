@@ -166,7 +166,7 @@ The exclude file does nothing for a path git already tracks. When csaw mounts ov
 
 **Unmounting.** `csaw unmount` removes everything; `csaw unmount .claude/rules` removes only matching paths. Files you edited after mounting are moved to `.csaw-stash/modified/` rather than deleted, and a copy kept there earlier is never overwritten: a later one gets a number (`AGENTS.md.1`). Displaced originals are restored, with their permissions. `csaw mount --restore` brings back the last mount.
 
-**If a mount, an update, or an unmount is interrupted** (the terminal closed, the machine slept, a folder turned out to be read-only), run the same command again, or `csaw unmount`. csaw records a file before it writes it and forgets a path before it puts your original back there, so a second run finishes the job: it never takes one of your files for its own, and never leaves its own behind.
+**If a mount, an update, or an unmount is interrupted** (the terminal closed, the machine slept, a folder turned out to be read-only), run the same command again, or `csaw unmount`. csaw records a file before it writes it and forgets a path before it puts your original back there, so a second run finishes the job without taking one of your files for its own or leaving its own behind. The [reference](reference.md#rules) says what this does not cover: a file you make at a path csaw was about to write, with exactly the bytes it would have written; a power cut; and two csaw commands running at once in one project.
 
 ## Keep mounted files current
 
