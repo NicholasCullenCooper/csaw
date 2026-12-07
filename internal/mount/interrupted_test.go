@@ -715,3 +715,35 @@ func TestUpdateRecordsACopyThatAlreadyHoldsWhatTheSourceHolds(t *testing.T) {
 	}
 	mustNotExist(t, placed)
 }
+
+// A copy that no longer matches its record but holds exactly what its
+// source holds has nothing of the user's in it: a mount or an update that
+// was killed after writing it leaves that. Unmount removes it instead of
+// keeping a second copy of the source's file as "your edits".
+func TestUnmountDoesNotKeepACopyThatHoldsWhatItsSourceHolds(t *testing.T) {
+	project, paths, _, sourceFile := copyFixture(t)
+	entry := ruleEntry(t, sourceFile, "a.md", "v1\n")
+	edited := ruleEntry(t, sourceFile, "b.md", "v1\n")
+	if _, err := Apply(project, paths, []SourceEntry{entry, edited}, staticResolver{action: ConflictOverwrite}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	for _, e := range []SourceEntry{entry, edited} {
+		if err := os.WriteFile(e.FullPath, []byte("v2\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+	placed := writeProjectFile(t, project, ".claude/rules/a.md", "v2\n")
+	writeProjectFile(t, project, ".claude/rules/b.md", "my edit\n")
+
+	removed, err := Unmount(project, Selection{})
+	if err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	if len(removed.KeptModified) != 1 || filepath.Base(removed.KeptModified[0]) != "b.md" {
+		t.Fatalf("only the edited b.md is kept, got %v", removed.KeptModified)
+	}
+	if got := readOrFail(t, removed.KeptModified[0]); got != "my edit\n" {
+		t.Fatalf("the kept edit = %q", got)
+	}
+	mustNotExist(t, placed)
+}

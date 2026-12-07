@@ -782,7 +782,7 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 				if err != nil {
 					return result, err
 				}
-				if actualHash == entry.ContentSHA256 {
+				if actualHash == entry.ContentSHA256 || sameAsSource(entry, actualHash) {
 					if err := os.Remove(targetPath); err != nil {
 						return result, err
 					}
@@ -882,6 +882,22 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 	cleanupEmptyDirs(projectRoot, removedPaths)
 
 	return result, nil
+}
+
+// sameAsSource reports whether hash is that of the entry's source file as
+// it is now. A copy that differs from its record but holds exactly what
+// its source holds has nothing of the user's in it: a mount or an update
+// that was killed after writing the file and before recording it leaves
+// that. Keeping it as an edit would only duplicate the source's file.
+func sameAsSource(entry workspace.MountedStateEntry, hash string) bool {
+	if entry.Generated || entry.SourcePath == "" {
+		return false
+	}
+	if err := CheckSourceFile(entry.SourceName+"/"+entry.SourceRel, entry.SourcePath, entry.SourceRel); err != nil {
+		return false
+	}
+	sourceHash, err := workspace.FileSHA256(entry.SourcePath)
+	return err == nil && sourceHash == hash
 }
 
 // restoreStranded puts back originals whose paths are no longer mounted. A
