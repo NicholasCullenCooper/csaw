@@ -21,6 +21,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/hooks"
 	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/skills"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
@@ -97,11 +98,14 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 
 	var result Result
 	write := func(rel string, content []byte, perm os.FileMode) error {
-		full := filepath.Join(out, filepath.FromSlash(rel))
+		full, err := workspace.OutputPath(out, rel)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(full, content, perm); err != nil {
+		if err := runtime.ReplaceFileAtomic(full, content, perm); err != nil {
 			return err
 		}
 		result.Written = append(result.Written, rel)
@@ -113,7 +117,10 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		if err := mount.CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
 			return err
 		}
-		full := filepath.Join(out, filepath.FromSlash(rel))
+		full, err := workspace.OutputPath(out, rel)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
@@ -333,11 +340,36 @@ func Marketplace(name string, owner string, description string, entries []Market
 	if description != "" {
 		doc["metadata"] = map[string]any{"description": description}
 	}
-	full := filepath.Join(out, ".claude-plugin", "marketplace.json")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	full, err := workspace.OutputPath(out, ".claude-plugin/marketplace.json")
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(full, marshal(doc), 0o644)
+	return runtime.WriteFileAtomic(full, marshal(doc), 0o644)
+}
+
+// PluginDir returns the folder a marketplace keeps one plugin in:
+// plugins/<name> under the marketplace's output folder. A marketplace is
+// often written into a folder that already exists, and Plugin empties and
+// fills what it is given, so neither plugins/ nor the plugin's own folder
+// may be a link to somewhere else.
+func PluginDir(marketplaceOut string, name string) (string, error) {
+	if err := os.MkdirAll(marketplaceOut, 0o755); err != nil {
+		return "", err
+	}
+	dir, err := workspace.OutputPath(marketplaceOut, "plugins/"+name)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("plugins/%s in %s is a link or a file, not a folder; csaw will not empty or fill what it points at. Remove it and export again", name, marketplaceOut)
+	}
+	return dir, nil
 }
 
 func prepareOut(out string, force bool) error {

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -133,7 +132,10 @@ func newExportMarketplaceCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				pluginDir := filepath.Join(options.out, "plugins", input.Name)
+				pluginDir, err := export.PluginDir(options.out, input.Name)
+				if err != nil {
+					return fmt.Errorf("profile %s: %w", profileName, err)
+				}
 				result, err := export.Plugin(export.FormatClaudeCode, input, pluginDir, options.force)
 				if err != nil {
 					return fmt.Errorf("profile %s: %w", profileName, err)

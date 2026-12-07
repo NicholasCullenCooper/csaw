@@ -216,3 +216,94 @@ func mustMarshal(doc map[string]any) []byte {
 	content, _ := json.Marshal(doc)
 	return content
 }
+
+// A marketplace is often written into a folder that already exists: a
+// checkout of the repository it is published from. Links in that folder
+// must not carry csaw's writes, or its emptying of a plugin folder,
+// somewhere else.
+func TestMarketplaceExportStaysInsideItsOutputFolder(t *testing.T) {
+	entries := []MarketplaceEntry{{Name: "backend", Source: "./plugins/backend"}}
+
+	t.Run("the marketplace folder is a link out", func(t *testing.T) {
+		root := t.TempDir()
+		out, outside := filepath.Join(root, "out"), filepath.Join(root, "outside")
+		for _, dir := range []string{out, outside} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outside, filepath.Join(out, ".claude-plugin")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		if err := Marketplace("team", "", "", entries, out); err == nil || !strings.Contains(err.Error(), "outside the output folder") {
+			t.Fatalf("Marketplace() = %v, want the linked folder refused", err)
+		}
+		if found, _ := os.ReadDir(outside); len(found) != 0 {
+			t.Fatalf("%d file(s) were written outside the output folder", len(found))
+		}
+	})
+
+	t.Run("marketplace.json is a link to a file elsewhere", func(t *testing.T) {
+		root := t.TempDir()
+		out := filepath.Join(root, "out")
+		victim := filepath.Join(root, "victim.txt")
+		if err := os.MkdirAll(filepath.Join(out, ".claude-plugin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(out, ".claude-plugin", "marketplace.json")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		if err := Marketplace("team", "", "", entries, out); err != nil {
+			t.Fatalf("Marketplace() = %v", err)
+		}
+		if got, _ := os.ReadFile(victim); string(got) != "keep me" {
+			t.Fatalf("the marketplace was written through the link: %q", got)
+		}
+		if doc := readJSON(t, filepath.Join(out, ".claude-plugin", "marketplace.json")); doc["name"] != "team" {
+			t.Fatalf("marketplace.json = %v", doc)
+		}
+	})
+
+	t.Run("plugins is a link out", func(t *testing.T) {
+		root := t.TempDir()
+		out, outside := filepath.Join(root, "out"), filepath.Join(root, "outside")
+		for _, dir := range []string{out, outside} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outside, filepath.Join(out, "plugins")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		if _, err := PluginDir(out, "backend"); err == nil || !strings.Contains(err.Error(), "outside the output folder") {
+			t.Fatalf("PluginDir() = %v, want the linked plugins folder refused", err)
+		}
+	})
+
+	t.Run("one plugin's folder is a link out", func(t *testing.T) {
+		root := t.TempDir()
+		out, outside := filepath.Join(root, "out"), filepath.Join(root, "outside")
+		for _, dir := range []string{filepath.Join(out, "plugins"), outside} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outside, filepath.Join(out, "plugins", "backend")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		if _, err := PluginDir(out, "backend"); err == nil || !strings.Contains(err.Error(), "not a folder") {
+			t.Fatalf("PluginDir() = %v, want the linked plugin folder refused", err)
+		}
+	})
+
+	t.Run("an ordinary folder", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "new", "out")
+		dir, err := PluginDir(out, "backend")
+		if err != nil || dir != filepath.Join(out, "plugins", "backend") {
+			t.Fatalf("PluginDir() = %q, %v", dir, err)
+		}
+	})
+}

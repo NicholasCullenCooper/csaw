@@ -101,6 +101,14 @@ func SourcePath(sourceRoot string, relativePath string) (string, error) {
 	return containedPath(sourceRoot, relativePath, "the source")
 }
 
+// OutputPath is ProjectPath for a folder csaw exports into. The folder is
+// the user's choice, but it can be one that already exists and that
+// someone else filled, such as a clone of the repository a marketplace is
+// published from.
+func OutputPath(outRoot string, relativePath string) (string, error) {
+	return containedPath(outRoot, relativePath, "the output folder")
+}
+
 func containedPath(rootPath string, relativePath string, place string) (string, error) {
 	if relativePath == "" {
 		return "", fmt.Errorf("empty path inside %s", place)

@@ -725,3 +725,50 @@ func TestE2EHooksAreNotMergedThroughALinkedHooksFile(t *testing.T) {
 		t.Fatal("the mount was refused, so nothing should have been placed")
 	}
 }
+
+// csaw export marketplace writes into a folder that may already exist. A
+// plugins folder in it that is a link must not have plugins written, or a
+// plugin folder emptied, wherever it points.
+func TestE2EMarketplaceExportStaysInsideItsOutputFolder(t *testing.T) {
+	env := newE2EEnv(t)
+	reg := env.createRegistry("team", map[string]string{
+		"csaw.yml":               "backend:\n  include:\n    - skills/**\n",
+		"skills/deploy/SKILL.md": "---\nname: deploy\ndescription: d\n---\nbody",
+	})
+	env.run("source", "add", "team", reg)
+
+	root := filepath.Dir(env.projectDir)
+	out, outside := filepath.Join(root, "publish"), filepath.Join(root, "elsewhere")
+	kept := filepath.Join(outside, "team-backend", "keep.txt")
+	for _, dir := range []string{out, filepath.Dir(kept)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(kept, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(out, "plugins")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+
+	for _, args := range [][]string{
+		{"export", "marketplace", "team", "--out", out},
+		{"export", "marketplace", "team", "--out", out, "--force"},
+	} {
+		_, err := env.runAllowError(args...)
+		if err == nil || !strings.Contains(err.Error(), "outside the output folder") {
+			t.Fatalf("csaw %s should refuse the linked plugins folder, got %v", strings.Join(args, " "), err)
+		}
+		mustStillHold(t, kept, "keep me")
+	}
+	err := filepath.WalkDir(outside, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr == nil && !d.IsDir() && path != kept {
+			t.Errorf("%s was written outside the output folder", path)
+		}
+		return walkErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
