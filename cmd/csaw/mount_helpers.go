@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -452,6 +453,7 @@ func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection
 	if err != nil {
 		return nil, err
 	}
+	warnAboutProfiles(resolver)
 	protectedPaths := resolver.ProtectedPaths()
 
 	if selection.Profile != "" {
@@ -518,6 +520,27 @@ func holdMounts(cmd *cobra.Command, projectRoot string) (func(), error) {
 	return workspace.HoldRepository(projectRoot, func() {
 		fmt.Fprintln(cmd.ErrOrStderr(), "waiting for another csaw command in this repository to finish")
 	})
+}
+
+var (
+	saidMu sync.Mutex
+	said   = map[string]bool{}
+)
+
+// warnAboutProfiles says what the sources' csaw.yml files hold that csaw
+// does not read: a misspelled field is ignored like one a later csaw
+// added, and only the first is what its author meant. A command can build
+// more than one resolver, so each warning is printed once.
+func warnAboutProfiles(resolver *profiles.CatalogResolver) {
+	for _, warning := range resolver.Warnings() {
+		saidMu.Lock()
+		seen := said[warning]
+		said[warning] = true
+		saidMu.Unlock()
+		if !seen {
+			output.Warnf("%s", warning)
+		}
+	}
 }
 
 // refuseNewerLock stops a command that would change the mount, and with it

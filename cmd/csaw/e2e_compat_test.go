@@ -1,11 +1,36 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// printed runs fn and returns what it printed to standard output, where
+// csaw's warnings go.
+func printed(t *testing.T, fn func()) string {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = write
+	done := make(chan string)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, read)
+		done <- buf.String()
+	}()
+	defer func() { os.Stdout = stdout }()
+	fn()
+	os.Stdout = stdout
+	_ = write.Close()
+	return <-done
+}
 
 // A team does not upgrade csaw on the same day. A lock one teammate's
 // newer csaw wrote, in a format this one does not read, is refused with
@@ -112,5 +137,67 @@ func TestE2EUnmountWorksUnderALockFromANewerCsawAndLeavesIt(t *testing.T) {
 	}
 	if status := gitOutput(t, env.projectDir, "status", "--porcelain", "--untracked-files=all"); status != "" {
 		t.Fatalf("git status after unmount:\n%s", status)
+	}
+}
+
+// A source's csaw.yml is written by hand. A misspelled field reads as one
+// csaw does not know and is ignored, so the mount goes ahead with more
+// files than its author meant, or with nothing protected. csaw says so.
+func TestE2EMountSaysWhatASourcesCsawYmlHoldsThatCsawDoesNotRead(t *testing.T) {
+	env := newE2EEnv(t)
+	reg := env.createRegistry("typos", map[string]string{
+		"csaw.yml":         "csaw:\n  protect: [AGENTS.md]\nbackend:\n  include: [AGENTS.md, rules/**]\n  exclud: [rules/private.md]\n",
+		"AGENTS.md":        "instructions",
+		"rules/go.md":      "rule",
+		"rules/private.md": "meant to be left out",
+	})
+	env.run("source", "add", "typos", reg)
+
+	saidMu.Lock()
+	said = map[string]bool{}
+	saidMu.Unlock()
+	out := printed(t, func() { env.run("use", "typos/backend", "--tools", "claude") })
+
+	for _, want := range []string{
+		`profile backend in source typos's csaw.yml has a field csaw does not read, "exclud"`,
+		`the csaw block in source typos's csaw.yml has a key csaw does not read, "protect"`,
+	} {
+		if got := strings.Count(out, want); got != 1 {
+			t.Errorf("printed %d times, want once: %s\n%s", got, want, out)
+		}
+	}
+	// The mount went ahead; the warning is how the author finds out why
+	// the file is there.
+	if !env.fileExists(".claude/rules/private.md") {
+		t.Fatal("the mount did not go ahead")
+	}
+
+	saidMu.Lock()
+	said = map[string]bool{}
+	saidMu.Unlock()
+	if out := printed(t, func() { env.run("profile", "list") }); !strings.Contains(out, `"exclud"`) {
+		t.Errorf("csaw profile list does not mention the field:\n%s", out)
+	}
+}
+
+func TestE2EASourceWhoseProtectedListCannotBeReadStopsTheMount(t *testing.T) {
+	env := newE2EEnv(t)
+	reg := env.createRegistry("broken", map[string]string{
+		"csaw.yml":  "csaw:\n  protected: {AGENTS.md: true}\nbackend:\n  include: [AGENTS.md]\n",
+		"AGENTS.md": "instructions",
+	})
+	env.run("source", "add", "broken", reg)
+
+	_, err := env.runAllowError("use", "broken/backend", "--tools", "claude")
+	if err == nil {
+		t.Fatal("csaw mounted from a source whose protected list it could not read, with nothing protected")
+	}
+	for _, want := range []string{"source broken", "csaw.protected", "list of paths"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not say %q: %v", want, err)
+		}
+	}
+	if env.fileExists("AGENTS.md") {
+		t.Fatal("a file was mounted")
 	}
 }

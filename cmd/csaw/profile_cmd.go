@@ -95,7 +95,12 @@ func profileResolver(manager sources.Manager, paths runtime.Paths) (*profiles.Ca
 	if err != nil {
 		return nil, err
 	}
-	return profiles.NewCatalogResolver(paths, catalog)
+	resolver, err := profiles.NewCatalogResolver(paths, catalog)
+	if err != nil {
+		return nil, err
+	}
+	warnAboutProfiles(resolver)
+	return resolver, nil
 }
 
 func renderProfileList(allProfiles map[string]profiles.Profile) string {

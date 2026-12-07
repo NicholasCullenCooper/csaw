@@ -18,6 +18,7 @@ import (
 type CatalogResolver struct {
 	definitions map[string]definition
 	policies    map[string]SourcePolicy // source name → policy
+	warnings    []string
 }
 
 func NewCatalogResolver(paths runtime.Paths, catalog []sources.CatalogSource) (*CatalogResolver, error) {
@@ -27,18 +28,27 @@ func NewCatalogResolver(paths runtime.Paths, catalog []sources.CatalogSource) (*
 	// The file in csaw's own home is the user's and may be a link into a
 	// dotfiles repository. A source's is written by whoever can push to
 	// the source, and is read only if it is a file of that source.
-	if err := loadDefinitionsInto(definitions, policies, filepath.Join(paths.Root, runtime.ProfilesFile), "", os.ReadFile); err != nil {
+	var warnings []string
+	if err := loadDefinitionsInto(definitions, policies, &warnings, filepath.Join(paths.Root, runtime.ProfilesFile), "", os.ReadFile); err != nil {
 		return nil, err
 	}
 	for _, source := range catalog {
 		root := source.Root
 		inSource := func(file string) ([]byte, error) { return workspace.ReadFileInside(root, file) }
-		if err := loadDefinitionsInto(definitions, policies, filepath.Join(root, runtime.ProfilesFile), source.Name, inSource); err != nil {
-			return nil, err
+		if err := loadDefinitionsInto(definitions, policies, &warnings, filepath.Join(root, runtime.ProfilesFile), source.Name, inSource); err != nil {
+			return nil, fmt.Errorf("source %s: %w", source.Name, err)
 		}
 	}
 
-	return &CatalogResolver{definitions: definitions, policies: policies}, nil
+	return &CatalogResolver{definitions: definitions, policies: policies, warnings: warnings}, nil
+}
+
+// Warnings lists what the sources' csaw.yml files say that csaw does not
+// read: a profile field or a key of the csaw block that is not one of
+// csaw's. Each is ignored. That is right for one a later csaw added and
+// wrong for one that is misspelled, so whoever mounts is told.
+func (r *CatalogResolver) Warnings() []string {
+	return append([]string(nil), r.warnings...)
 }
 
 // Policies returns the source-level policies by source name.
@@ -134,7 +144,7 @@ func (r *CatalogResolver) All() (map[string]Profile, error) {
 	return results, nil
 }
 
-func loadDefinitionsInto(target map[string]definition, policies map[string]SourcePolicy, file string, namespace string, read func(string) ([]byte, error)) error {
+func loadDefinitionsInto(target map[string]definition, policies map[string]SourcePolicy, warnings *[]string, file string, namespace string, read func(string) ([]byte, error)) error {
 	content, err := read(file)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -149,17 +159,31 @@ func loadDefinitionsInto(target map[string]definition, policies map[string]Sourc
 	}
 
 	// Extract source-level policy from reserved "csaw" key
+	where := "csaw.yml"
+	if namespace != "" {
+		where = "source " + namespace + "'s csaw.yml"
+	}
 	if csawBlock, ok := raw["csaw"]; ok {
+		policy, unknown, err := extractSourcePolicy(csawBlock)
+		if err != nil {
+			return err
+		}
 		if policies != nil {
-			policies[namespace] = extractSourcePolicy(csawBlock)
+			policies[namespace] = policy
+		}
+		if warnings != nil {
+			*warnings = append(*warnings, unknownPolicyKeyWarnings(where, unknown)...)
 		}
 	}
 	dropReservedKeys(raw)
 
-	for name, value := range raw {
-		definition, err := normalizeDefinition(name, value)
+	for _, name := range sortedKeys(raw) {
+		definition, err := normalizeDefinition(name, raw[name])
 		if err != nil {
 			return err
+		}
+		if warnings != nil {
+			*warnings = append(*warnings, unknownFieldWarnings(where, name, definition.Unknown)...)
 		}
 
 		key := qualifyProfileName(namespace, name)
