@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -13,6 +12,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/profiles"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 func newForkCommand() *cobra.Command {
@@ -108,8 +108,19 @@ in the personal source.`,
 			}
 
 			root := source.CheckoutPath(manager.Paths)
-			srcDir := filepath.Join(root, "skills", "experimental", skillName)
-			dstDir := filepath.Join(root, "skills", skillName)
+			// The name is one folder under skills/, and the move must
+			// stay inside the source whatever links it holds.
+			if strings.ContainsAny(skillName, `/\`) || skillName == "." || skillName == ".." {
+				return fmt.Errorf("invalid skill name %q", skillName)
+			}
+			srcDir, err := workspace.SourcePath(root, "skills/experimental/"+skillName)
+			if err != nil {
+				return err
+			}
+			dstDir, err := workspace.SourcePath(root, "skills/"+skillName)
+			if err != nil {
+				return err
+			}
 
 			if _, err := os.Stat(srcDir); os.IsNotExist(err) {
 				return fmt.Errorf("experimental skill not found: %s", srcDir)

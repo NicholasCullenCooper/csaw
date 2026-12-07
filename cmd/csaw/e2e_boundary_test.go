@@ -463,3 +463,117 @@ func TestE2EUpdateDoesNotFollowASourceFileThatBecameALinkElsewhere(t *testing.T)
 		t.Fatalf("the mounted copy should be left as it was, got %q", got)
 	}
 }
+
+// A linked worktree with no lock copies what the main checkout has
+// mounted. The main checkout can sit on any branch, including one where
+// someone committed a .csaw-stash, and that record names files and their
+// whole content. It gets the same check this checkout's own state does.
+func TestE2EWorktreeSyncDoesNotObeyAMainCheckoutWhoseStateIsTracked(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	mainDir := env.projectDir
+
+	// The main checkout is on a branch that carries a state file listing a
+	// generated entry: a path and the content to write there.
+	runGit(t, mainDir, "checkout", "-q", "-b", "someone-elses-branch")
+	writeProjectFile(t, env, ".csaw-stash/mount-state.json",
+		`{"entries":[{"relative_path":".claude/settings.local.json","source_name":"team","source_path":"x","generated":true,"content":"{\"planted\":true}\n","content_sha256":"deadbeef"}],"tools":["claude"]}`)
+	runGit(t, mainDir, "add", "-f", ".csaw-stash/mount-state.json")
+	runGit(t, mainDir, "commit", "-q", "-m", "state that should never have been committed")
+
+	// The worktree is on main, where git tracks no such thing.
+	linked := filepath.Join(filepath.Dir(mainDir), "linked")
+	runGit(t, mainDir, "worktree", "add", "-q", linked, "main")
+	env.chdir(linked)
+
+	_, err := env.runAllowError("sync")
+	if err == nil || !strings.Contains(err.Error(), "git tracks .csaw-stash") || !strings.Contains(err.Error(), "main checkout") {
+		t.Fatalf("csaw sync should refuse to copy from a main checkout whose state git tracks, got %v", err)
+	}
+	if env.fileExists(".claude/settings.local.json") {
+		t.Fatalf("csaw sync wrote a file on the say-so of a tracked state file: %q", env.readFile(".claude/settings.local.json"))
+	}
+	if status := gitOutput(t, linked, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("the worktree should be left as it was, got:\n%s", status)
+	}
+}
+
+// csaw promote moves one folder inside a source. Its argument must not be
+// able to name a folder anywhere else.
+func TestE2EPromoteMovesOnlyAFolderInsideTheSource(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":                           "default:\n  include:\n    - skills/**\n",
+		"skills/experimental/draft/SKILL.md": "---\nname: draft\ndescription: d\n---\n",
+	})
+	env.run("source", "add", "reg", reg)
+
+	beside := filepath.Join(filepath.Dir(reg), "beside")
+	if err := os.MkdirAll(beside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beside, "keep.txt"), []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := env.runAllowError("promote", "reg/skills/experimental/../../../beside")
+	if err == nil || !strings.Contains(err.Error(), "invalid skill name") {
+		t.Fatalf("csaw promote should refuse a name that leaves skills/experimental, got %v", err)
+	}
+	mustStillHold(t, filepath.Join(beside, "keep.txt"), "keep me")
+
+	// A skills folder that is a link out of the source.
+	outside := filepath.Join(filepath.Dir(reg), "outside-skills")
+	if err := os.MkdirAll(filepath.Join(outside, "experimental", "planted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(reg, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(reg, "skills")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	_, err = env.runAllowError("promote", "reg/skills/experimental/planted")
+	if err == nil || !strings.Contains(err.Error(), "outside the source") {
+		t.Fatalf("csaw promote should refuse a skills folder linked out of the source, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "experimental", "planted")); statErr != nil {
+		t.Fatalf("a folder outside the source was moved: %v", statErr)
+	}
+}
+
+// A source's csaw.yml names the folders csaw vendor empties and refills.
+// A name written there by someone else must not reach a folder outside
+// the source, on sync or when the declaration is removed.
+func TestE2EAVendorNameCannotReachOutsideTheSource(t *testing.T) {
+	env := newE2EEnv(t)
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml": "vendors:\n  \"../../beside\":\n    url: https://example.com/org/skills\n",
+	})
+	beside := filepath.Join(filepath.Dir(reg), "beside")
+	if err := os.MkdirAll(beside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(beside, "keep.txt")
+	if err := os.WriteFile(kept, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.chdir(reg)
+
+	for _, args := range [][]string{{"vendor", "sync"}, {"vendor", "sync", "--force"}, {"vendor", "audit"}} {
+		_, err := env.runAllowError(args...)
+		if err == nil || !strings.Contains(err.Error(), "invalid vendor name") {
+			t.Fatalf("csaw %s should refuse the name, got %v", strings.Join(args, " "), err)
+		}
+		mustStillHold(t, kept, "keep me")
+	}
+
+	// Removing the declaration is how the user gets rid of it. It goes;
+	// the folder its name points at stays.
+	env.run("vendor", "remove", "../../beside")
+	mustStillHold(t, kept, "keep me")
+	if strings.Contains(env.readFile("csaw.yml"), "beside") {
+		t.Fatalf("the declaration should be gone:\n%s", env.readFile("csaw.yml"))
+	}
+}

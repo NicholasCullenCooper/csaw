@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // PromoteResult is the outcome of a successful promotion.
@@ -44,18 +46,28 @@ func Promote(registryRoot, vendor, vendorPath, promotedTo string, force bool) (P
 	if cleanPromoted == "." || cleanPromoted == "" {
 		return res, fmt.Errorf("promoted-to path %q is invalid", promotedTo)
 	}
-	if hasParentTraversal(promotedTo) || hasParentTraversal(vendorPath) {
+	if !workspace.InsideRel(filepath.ToSlash(promotedTo)) || !workspace.InsideRel(filepath.ToSlash(vendorPath)) {
 		return res, fmt.Errorf("paths must not contain '..' segments")
 	}
 	// Disallow promoting INTO the vendor area — that would defeat the purpose.
-	if firstSegment(cleanPromoted) == "vendor" {
+	if first, _, _ := strings.Cut(filepath.ToSlash(cleanPromoted), "/"); first == "vendor" {
 		return res, fmt.Errorf("refusing to promote into vendor/ — promote into a real kind directory (skills/, agents/, rules/, etc.)")
 	}
 
-	srcAbs := filepath.Join(registryRoot, "vendor", vendor, vendorPath)
-	dstAbs := filepath.Join(registryRoot, cleanPromoted)
+	// The vendor folder and the folder being promoted into are both in the
+	// source, where a link can have been committed. Neither the read nor
+	// the write may leave the source through one.
+	vendorDir, err := existingDir(registryRoot, vendor)
+	if err != nil {
+		return res, err
+	}
+	srcAbs := filepath.Join(vendorDir, filepath.FromSlash(filepath.ToSlash(vendorPath)))
+	dstAbs, err := workspace.SourcePath(registryRoot, filepath.ToSlash(cleanPromoted))
+	if err != nil {
+		return res, err
+	}
 
-	// Verify source exists and is a regular file.
+	// Verify source exists and is a regular file of this vendor.
 	srcInfo, err := os.Stat(srcAbs)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -65,6 +77,9 @@ func Promote(registryRoot, vendor, vendorPath, promotedTo string, force bool) (P
 	}
 	if srcInfo.IsDir() {
 		return res, fmt.Errorf("vendor path is a directory; specify a file path")
+	}
+	if _, inside, err := workspace.RegularFileInside(vendorDir, srcAbs); err != nil || !inside {
+		return res, fmt.Errorf("vendor/%s/%s is a link that leads out of the vendor's folder; csaw does not promote it", vendor, vendorPath)
 	}
 
 	// Require the vendor to be tracked in the lockfile so we have a SHA
@@ -109,27 +124,25 @@ func Promote(registryRoot, vendor, vendorPath, promotedTo string, force bool) (P
 		return res, fmt.Errorf("stat destination: %w", err)
 	}
 
-	// Copy + hash for verification.
+	// The content must be what the last sync recorded. If not, the vendor
+	// file has drifted since (detectable by Audit) and should not become
+	// active context in that state. Checked before anything is written.
+	sum, err := hashFile(srcAbs)
+	if err != nil {
+		return res, fmt.Errorf("read %s: %w", srcAbs, err)
+	}
+	if sum != fileRec.SHA256 {
+		return res, fmt.Errorf("vendor file vendor/%s/%s has local drift (SHA %s vs lockfile %s) — run `csaw vendor audit` and re-sync before promoting", vendor, vendorPath, shortSHA(sum), shortSHA(fileRec.SHA256))
+	}
+
 	if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
 		return res, fmt.Errorf("create destination dir: %w", err)
 	}
-	sum, n, err := copyAndHash(srcAbs, dstAbs)
+	_, n, err := copyAndHash(srcAbs, dstAbs)
 	if err != nil {
 		return res, fmt.Errorf("copy %s -> %s: %w", srcAbs, dstAbs, err)
 	}
 	res.BytesCopied = n
-
-	// Sanity-check: the SHA of what we just copied must match the
-	// lockfile-tracked SHA of the source. If not, the vendor file has
-	// drifted since the last sync (detectable by Audit) and we shouldn't
-	// be promoting in that state. Belt and suspenders.
-	if sum != fileRec.SHA256 {
-		// Roll back the partial copy to keep state clean.
-		if !res.Replaced {
-			_ = os.Remove(dstAbs)
-		}
-		return res, fmt.Errorf("vendor file vendor/%s/%s has local drift (SHA %s vs lockfile %s) — run `csaw vendor audit` and re-sync before promoting", vendor, vendorPath, sum[:12], fileRec.SHA256[:12])
-	}
 
 	// Record the promotion.
 	lf.AppendPromotion(Promotion{
@@ -146,61 +159,9 @@ func Promote(registryRoot, vendor, vendorPath, promotedTo string, force bool) (P
 	return res, nil
 }
 
-func hasParentTraversal(p string) bool {
-	parts := filepath.SplitList(filepath.Clean(p))
-	if len(parts) > 1 {
-		// SplitList uses OS list separator (':' or ';'), not path separator.
-		// Use filepath.Clean + check each segment manually.
-		_ = parts
+func shortSHA(sum string) string {
+	if len(sum) > 12 {
+		return sum[:12]
 	}
-	clean := filepath.Clean(p)
-	for _, seg := range filepath.SplitList(":" + clean) {
-		_ = seg
-	}
-	// Simpler: just check whether the cleaned path contains a ".." segment.
-	for _, segment := range splitPath(clean) {
-		if segment == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func splitPath(p string) []string {
-	var out []string
-	for _, seg := range filepathSplit(p) {
-		if seg == "" {
-			continue
-		}
-		out = append(out, seg)
-	}
-	return out
-}
-
-func filepathSplit(p string) []string {
-	// Use filepath.Separator-aware split that works on both unix and windows.
-	var segs []string
-	for {
-		dir, name := filepath.Split(p)
-		if name == "" {
-			if dir != "" {
-				segs = append([]string{dir}, segs...)
-			}
-			break
-		}
-		segs = append([]string{name}, segs...)
-		p = filepath.Clean(dir)
-		if p == "." || p == string(filepath.Separator) {
-			break
-		}
-	}
-	return segs
-}
-
-func firstSegment(p string) string {
-	segs := splitPath(p)
-	if len(segs) == 0 {
-		return ""
-	}
-	return segs[0]
+	return sum
 }

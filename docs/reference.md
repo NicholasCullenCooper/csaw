@@ -15,7 +15,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw source clone <name> <dir>` | Clone a remote source to `<dir>` and switch the source to that working copy. |
 | `csaw pull [source]` | Update remote sources. Flag: `--stash` to stash uncommitted changes in the checkout first. |
 | `csaw push [source]` | Commit and push changes in a source. Flag: `-m <message>`. With no source, pushes the only one with changes. |
-| `csaw fork <source/path>` | Copy a file into another source. Flag: `--into <source>` (default: `default_fork_target`). Refuses protected files. |
+| `csaw fork <source/path>` | Copy a file into another source. Flag: `--into <source>` (default: `default_fork_target`). Refuses protected files, and a file that is a link out of its source. |
 | `csaw promote <source>/skills/experimental/<name>` | Move a skill from `skills/experimental/` to `skills/`. |
 
 ### Profiles and mounting
@@ -66,11 +66,11 @@ Flags shared by `use` and `mount`:
 |---|---|
 | `csaw mcp sync codex --from <source>` | Preview merging `<source>/mcp/codex.toml` into `.codex/config.toml`. Flags: `--apply` (write), `--remove` (delete csaw's section), `--force` (with `--remove`, ignore edits inside the section). |
 | `csaw vendor add <name> <url>` | Declare a vendor in the current source's `csaw.yml`. Flags: `--ref`, `--include <glob>`, `--exclude <glob>`. Run inside the source directory, like all `vendor` commands. |
-| `csaw vendor sync [name]` | Fetch into `vendor/<name>/`, record hashes and content findings in `vendor.lock.yaml`, run the configured scanner. Flag: `--force` to overwrite local edits under `vendor/`. |
+| `csaw vendor sync [name]` | Fetch into `vendor/<name>/`, record hashes and content findings in `vendor.lock.yaml`, run the configured scanner. Links that lead out of the fetched repository are left out and listed. Flag: `--force` to overwrite local edits under `vendor/`. |
 | `csaw vendor list` | Declared vendors and their sync state. |
 | `csaw vendor audit` | Content findings and drift. Flag: `--no-network` to skip the upstream check. |
-| `csaw vendor promote <vendor>/<path> --into <dest>` | Copy a vendored file into the source. Refuses flagged files and existing destinations unless `--force`. |
-| `csaw vendor remove <name>` | Remove the declaration and `vendor/<name>/`. |
+| `csaw vendor promote <vendor>/<path> --into <dest>` | Copy a vendored file into the source. Refuses flagged files and existing destinations unless `--force`, and always refuses a file that changed since the sync. |
+| `csaw vendor remove <name>` | Remove the declaration and `vendor/<name>/`. A name that is not one plain folder name loses its declaration and no folder. |
 | `csaw export plugin <source>[/<profile>] --out <dir>` | Write a plugin. Flags: `--format claude-code\|agent-plugins` (default `claude-code`), `--name`, `--version`, `--description`, `--author` (Claude Code format), `--force`. |
 | `csaw export marketplace <source> --out <dir>` | Write a Claude Code marketplace with one plugin per profile. Flags: `--name`, `--owner` (also recorded as each plugin's author), `--description`, `--version`, `--force`. |
 
@@ -290,7 +290,9 @@ A file that is `stale`, or `missing-source` with its copy intact, is exactly wha
 - **Git's own directory.** csaw places, changes, and removes nothing in `.git`. A path is refused when any part of it is `.git` (in any case, with trailing dots or spaces, with a `:stream` suffix, or as the short name `GIT~1`), and when a folder on the way is `.git` on disk under any other name or through a link. When `.git` is a file, the directory it names is covered the same way.
 - **The exclude file.** csaw hides mounted paths in git's `info/exclude`. In an ordinary clone that is inside the project. In a linked worktree it is in the main checkout's git directory, and in a submodule in the parent's; csaw writes there only when that directory names this checkout back, which git records for both. A git directory made with `git init --separate-git-dir` records nothing about its checkout, so it is accepted unless it is another checkout's `.git`, a bare repository, or not a git directory. Anything else is refused before a file is mounted.
 - **Local state.** `.csaw-stash/` (mount state, stash, pins) belongs to one machine. csaw refuses to run in a project where git tracks anything under it. The test is the folder, not its name: a tracked name is refused when it matches without regard to case, and when it is the same folder on disk as `.csaw-stash` (a filesystem that folds case or Unicode opens several spellings as one folder). csaw also refuses a state file that lists a path outside the project or inside `.git`, and restores only plain files from the stash.
-- **Files in a source.** A file csaw mounts, refreshes, or exports must be a plain file inside its source. A symlink in a source is read as the file it points at when that file is inside the same source, and refused when it leads outside or points at a folder.
+- **Files in a source.** A file csaw mounts, refreshes, forks, or exports must be a plain file inside its source. A symlink in a source is read as the file it points at when that file is inside the same source, and refused when it leads outside or points at a folder. `csaw init --adopt` applies the same test to the project it copies from, and leaves such a file out.
+- **Writing into a source.** `csaw vendor`, `csaw fork`, and `csaw promote` write into a source, and a source's `csaw.yml` and `vendor.lock.yaml` are written by whoever can push to it. A vendor name must be one plain folder name: no separator, not `.` or `..`, no leading dot or dash. A vendor URL and ref are checked like a lock's before they reach git. Every path is held to the rule a project's paths are: no `..`, no folder on the way that is a link out of the source, nothing in `.git`, and a link at the path itself is replaced, not followed. A `vendor.lock.yaml` that lists a name or path outside those rules is refused.
+- **Vendored links.** A link in a vendored repository is copied as the file it points at when that file is in the same repository, and left out otherwise. `csaw vendor sync` lists what it left out.
 - **What a lock records about a source.** A remote source, or your own clone registered by path, is recorded by its origin URL and commit. Credentials in a URL are left out: an HTTPS URL loses its user part, any other URL its password. A directory that is not a git repository, or that is a folder inside a larger repository, is recorded by name only, because there is no URL and commit that describe it.
 - **Repositories.** Wherever csaw compares source URLs (the lock, `required_sources`, `allowed_sources`, sync), it compares host and path: scheme, user, port, and a trailing `.git` are ignored.
 - **Mode.** `--mode`, else `mount_mode` from config, else `copy`.
@@ -317,4 +319,4 @@ For each source the lock names, `csaw sync` does the first of these that applies
 
 Before any of that, sync checks the lock itself and stops if it holds a value csaw will not act on: a source name that is not a plain name, a `ref_resolved` that is not a full commit id, a URL or ref that begins with a dash, a URL that runs a command instead of naming a repository (`ext::...`), a password in a URL, a path that leaves its directory, or a source no file comes from. Nothing is fetched for such a lock, and `csaw audit` reports it as `lock.invalid`.
 
-Sync then plans the mount from those files and compares it with the lock entry by entry. Any missing file or different hash stops it before the project is touched. In a linked git worktree with no lock, sync mounts what the main checkout has mounted instead.
+Sync then plans the mount from those files and compares it with the lock entry by entry. Any missing file or different hash stops it before the project is touched. In a linked git worktree with no lock, sync mounts what the main checkout has mounted instead, after checking that git does not track the main checkout's `.csaw-stash/` on the branch it has checked out.

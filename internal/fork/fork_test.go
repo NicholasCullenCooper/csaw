@@ -3,6 +3,7 @@ package fork
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
@@ -100,5 +101,76 @@ func TestForkProtectedRefused(t *testing.T) {
 	_, err := Fork("team/agents/base.md", "personal", catalog, protected)
 	if err == nil {
 		t.Fatal("expected fork to be refused for protected file")
+	}
+}
+
+// Both ends of a fork are repositories other people can push to. The file
+// must be the source's own, and the copy must land inside the target.
+func TestForkStaysInsideBothSources(t *testing.T) {
+	root := t.TempDir()
+	team := filepath.Join(root, "team")
+	personal := filepath.Join(root, "personal")
+	outside := filepath.Join(root, "outside")
+	secret := filepath.Join(outside, "id_key")
+	for _, dir := range []string{filepath.Join(team, "rules"), personal, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(secret, []byte("a private key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(team, "rules", "go.md"), []byte("rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	catalog := []sources.CatalogSource{{Name: "team", Root: team}, {Name: "personal", Root: personal}}
+
+	// A path that climbs out of the source, or into its git directory.
+	for _, path := range []string{"team/../outside/id_key", "team/.git/config"} {
+		if _, err := Fork(path, "personal", catalog, nil); err == nil || !strings.Contains(err.Error(), "not a path inside a source") {
+			t.Fatalf("Fork(%q) = %v, want it refused", path, err)
+		}
+	}
+
+	// A file that is a link to something outside its source.
+	if err := os.Symlink(secret, filepath.Join(team, "rules", "notes.md")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if _, err := Fork("team/rules/notes.md", "personal", catalog, nil); err == nil || !strings.Contains(err.Error(), "outside source") {
+		t.Fatalf("Fork() = %v, want the link refused", err)
+	}
+	if _, err := os.Lstat(filepath.Join(personal, "rules", "notes.md")); err == nil {
+		t.Fatal("content from outside the source was copied into the target")
+	}
+
+	// A target folder that is a link out of the target source.
+	if err := os.Symlink(outside, filepath.Join(personal, "rules")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Fork("team/rules/go.md", "personal", catalog, nil); err == nil || !strings.Contains(err.Error(), "outside the source") {
+		t.Fatalf("Fork() = %v, want the linked target folder refused", err)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "go.md")); err == nil {
+		t.Fatal("the fork was written outside the target source")
+	}
+
+	// A target file that is a link: replaced, not written through.
+	if err := os.Remove(filepath.Join(personal, "rules")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(personal, "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(personal, "rules", "go.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Fork("team/rules/go.md", "personal", catalog, nil); err != nil {
+		t.Fatalf("Fork() = %v", err)
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "a private key" {
+		t.Fatalf("the fork was written through the link: %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(personal, "rules", "go.md")); string(got) != "rule" {
+		t.Fatalf("forked content = %q", got)
 	}
 }

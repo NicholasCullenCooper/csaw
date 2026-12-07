@@ -241,6 +241,9 @@ func newVendorSyncCommand() *cobra.Command {
 					return err
 				}
 				output.Successf("%s · %d file(s) @ %s", res.Name, res.FilesAdded, res.RefResolved[:min(12, len(res.RefResolved))])
+				if len(res.SkippedLinks) > 0 {
+					output.Warnf("%d link(s) in %s were not vendored because they lead out of its repository or to a folder: %s", len(res.SkippedLinks), res.Name, summarizePaths(res.SkippedLinks))
+				}
 				if len(res.Findings) > 0 {
 					output.Warnf("%d content finding(s) in %s; run csaw vendor audit to review (promote needs --force for flagged files)", len(res.Findings), res.Name)
 				}
@@ -420,9 +423,14 @@ func newVendorRemoveCommand() *cobra.Command {
 				_ = vendor.SaveLockfile(registryRoot, lf)
 			}
 
-			vendorDir := filepath.Join(registryRoot, "vendor", name)
-			// Best-effort cleanup; do not fail if it's already gone.
-			if err := os.RemoveAll(vendorDir); err != nil {
+			// The declaration goes whatever its name is, so a bad one can
+			// be removed. The folder is deleted only when the name is one
+			// folder under this source's vendor/ directory.
+			vendorDir, err := vendor.Dir(registryRoot, name)
+			if err != nil {
+				output.Warnf("removed the declaration, but deleted no folder: %v", err)
+			} else if err := os.RemoveAll(vendorDir); err != nil {
+				// Best-effort cleanup; do not fail if it's already gone.
 				output.Warnf("removed declaration but could not delete %s: %v", vendorDir, err)
 			}
 

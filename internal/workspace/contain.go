@@ -89,11 +89,24 @@ func ignoredByHFS(char rune) bool {
 // symlinks. The last component is not followed: csaw replaces or removes
 // what is at the path itself, never what a link there points at.
 func ProjectPath(projectRoot string, relativePath string) (string, error) {
+	return containedPath(projectRoot, relativePath, "the project")
+}
+
+// SourcePath is ProjectPath for a path inside a source's directory. A
+// source is someone's repository too: the names in its csaw.yml and
+// vendor.lock.yaml and the links committed in it are no more to be taken
+// on trust than a project's, so csaw's writes into a source (vendoring,
+// promote, fork) are held to the same rule.
+func SourcePath(sourceRoot string, relativePath string) (string, error) {
+	return containedPath(sourceRoot, relativePath, "the source")
+}
+
+func containedPath(rootPath string, relativePath string, place string) (string, error) {
 	if relativePath == "" {
-		return "", errors.New("empty project path")
+		return "", fmt.Errorf("empty path inside %s", place)
 	}
 	if !InsideRel(relativePath) {
-		return "", fmt.Errorf("%q is not a path inside the project", relativePath)
+		return "", fmt.Errorf("%q is not a path inside %s", relativePath, place)
 	}
 	if TouchesGitDir(relativePath) {
 		return "", inGitDir(relativePath)
@@ -102,9 +115,9 @@ func ProjectPath(projectRoot string, relativePath string) (string, error) {
 		// On NTFS "name:stream" is a second body of the file "name".
 		return "", fmt.Errorf("%q holds a colon, which Windows does not read as part of a file name", relativePath)
 	}
-	target := filepath.Join(projectRoot, filepath.FromSlash(relativePath))
+	target := filepath.Join(rootPath, filepath.FromSlash(relativePath))
 
-	root, err := filepath.EvalSymlinks(projectRoot)
+	root, err := filepath.EvalSymlinks(rootPath)
 	if err != nil {
 		return "", err
 	}
@@ -125,13 +138,47 @@ func ProjectPath(projectRoot string, relativePath string) (string, error) {
 			return "", fmt.Errorf("%s: cannot tell where %s leads: %w", relativePath, dir, err)
 		}
 		if !runtime.PathStartsWith(resolved, root) {
-			return "", fmt.Errorf("%s goes through %s, a link to %s outside the project; csaw only writes inside the project", relativePath, dir, resolved)
+			return "", fmt.Errorf("%s goes through %s, a link to %s outside %s; csaw only writes inside %s", relativePath, dir, resolved, place, place)
 		}
-		if leadsIntoGitDir(projectRoot, root, resolved, target) {
+		if leadsIntoGitDir(rootPath, root, resolved, target) {
 			return "", inGitDir(relativePath)
 		}
 		return target, nil
 	}
+}
+
+// RegularFileInside follows fullPath through any links and reports where
+// it leads and whether that is a plain file inside root. A file in root's
+// own .git directory does not count as inside: it is git's, and its config
+// can hold a credential.
+//
+// csaw reads through this before it copies or links a file out of a
+// directory someone else filled: a source, a vendored repository, a
+// project being adopted. A link there can point at any file the user can
+// read.
+func RegularFileInside(root string, fullPath string) (resolved string, inside bool, err error) {
+	resolved, err = filepath.EvalSymlinks(fullPath)
+	if err != nil {
+		return "", false, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", false, err
+	}
+	if !info.Mode().IsRegular() {
+		return resolved, false, fmt.Errorf("%s is not a file", fullPath)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false, err
+	}
+	if !runtime.PathStartsWith(resolved, resolvedRoot) {
+		return resolved, false, nil
+	}
+	if relative, err := filepath.Rel(resolvedRoot, resolved); err != nil || TouchesGitDir(filepath.ToSlash(relative)) {
+		return resolved, false, nil
+	}
+	return resolved, true, nil
 }
 
 func inGitDir(relativePath string) error {

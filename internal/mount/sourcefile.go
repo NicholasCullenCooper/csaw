@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // CheckSourceFile reports whether a file csaw is about to read from a
@@ -23,33 +24,31 @@ import (
 // the source; the source's directory is what is left of fullPath without
 // sourceRel. label names the file in the error.
 func CheckSourceFile(label string, fullPath string, sourceRel string) error {
-	resolved, err := filepath.EvalSymlinks(fullPath)
-	if err != nil {
-		return fmt.Errorf("%s: source file is not readable: %w", label, err)
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return fmt.Errorf("%s: source file is not readable: %w", label, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a file, so csaw cannot mount it", label)
-	}
-
 	root, ok := sourceRootOf(fullPath, sourceRel)
 	if !ok {
 		// Nothing says where the source begins (a record written
 		// before csaw kept that), so only a file that is no link is
 		// taken.
-		if link, err := os.Lstat(fullPath); err != nil || !link.Mode().IsRegular() {
+		link, err := os.Lstat(fullPath)
+		if err != nil {
+			return fmt.Errorf("%s: source file is not readable: %w", label, err)
+		}
+		switch {
+		case link.Mode()&os.ModeSymlink != 0:
 			return fmt.Errorf("%s is a link, and csaw cannot tell whether it stays inside its source. Mount again with csaw use <profile>", label)
+		case !link.Mode().IsRegular():
+			return fmt.Errorf("%s is not a file, so csaw cannot mount it", label)
 		}
 		return nil
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
+
+	resolved, inside, err := workspace.RegularFileInside(root, fullPath)
+	switch {
+	case err != nil && resolved != "":
+		return fmt.Errorf("%s is not a file, so csaw cannot mount it", label)
+	case err != nil:
 		return fmt.Errorf("%s: source file is not readable: %w", label, err)
-	}
-	if !runtime.PathStartsWith(resolved, resolvedRoot) {
+	case !inside:
 		return fmt.Errorf("%s is a link to %s, outside its source. csaw mounts only files that are inside the source: copy the file into the source, or add the directory it is in as a source of its own", label, resolved)
 	}
 	return nil

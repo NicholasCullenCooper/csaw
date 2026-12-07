@@ -119,7 +119,10 @@ func Audit(ctx context.Context, g git.Git, registryRoot, cacheRoot string) (Audi
 			})
 		}
 		// Also flag files on disk that aren't in the lockfile (extras).
-		vendorDir := filepath.Join(registryRoot, "vendor", name)
+		vendorDir, err := existingDir(registryRoot, name)
+		if err != nil {
+			return findings, err
+		}
 		extras, err := findExtraFiles(vendorDir, state.Files)
 		if err != nil {
 			return findings, err
@@ -232,7 +235,7 @@ func Audit(ctx context.Context, g git.Git, registryRoot, cacheRoot string) (Audi
 func remoteRefSHA(ctx context.Context, g git.Git, url, ref string) (string, error) {
 	// For "HEAD" we want the symref target; ls-remote prints it as "HEAD\trefs/heads/main"
 	// followed by the SHA. Simpler: use ls-remote with the explicit ref.
-	out, err := g.Run(ctx, "", "ls-remote", url, ref)
+	out, err := g.Run(ctx, "", "ls-remote", "--", url, ref)
 	if err != nil {
 		return "", err
 	}

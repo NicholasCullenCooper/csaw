@@ -305,3 +305,50 @@ func TestInitExistingDir(t *testing.T) {
 		t.Fatalf("git calls = %v, want none", g.calls)
 	}
 }
+
+// --adopt copies a project's context into a new source that will be
+// committed and pushed. A project file that is a link to something outside
+// the project is not the project's own, and is left out.
+func TestInitWithAdoptLeavesOutLinksThatLeaveTheProject(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	secret := filepath.Join(root, "home", "id_key")
+	for _, dir := range []string{filepath.Join(project, ".claude", "rules"), filepath.Dir(secret)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(secret, []byte("a private key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("team rules"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(project, ".claude", "rules", "keys.md")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	// A link that stays inside the project is the project's own file.
+	if err := os.Symlink(filepath.Join("..", "..", "AGENTS.md"), filepath.Join(project, ".claude", "rules", "alias.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(root, "adopted")
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, dir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+
+	if _, err := os.Lstat(filepath.Join(dir, "rules", "keys.md")); err == nil {
+		content, _ := os.ReadFile(filepath.Join(dir, "rules", "keys.md"))
+		t.Fatalf("a file from outside the project was adopted: %q", content)
+	}
+	if len(result.SkippedLinks) != 1 || !strings.Contains(result.SkippedLinks[0], "keys.md") {
+		t.Fatalf("SkippedLinks = %v, want the link that was left out", result.SkippedLinks)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "rules", "alias.md")); err != nil || string(got) != "team rules" {
+		t.Fatalf("a link inside the project should be adopted as the file it points at: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "AGENTS.md")); err != nil || string(got) != "team rules" {
+		t.Fatalf("AGENTS.md = %q, %v", got, err)
+	}
+}

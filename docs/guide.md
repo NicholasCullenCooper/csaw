@@ -43,7 +43,7 @@ cd ~/code/my-app && csaw init ~/ai-config --adopt   # import the AI files this p
 
 `csaw init` creates the directory, runs `git init`, and commits the starter files. It never overwrites existing files. Inside a directory that is already a git repository, it leaves committing to you.
 
-`--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/`, agents from `.claude/agents/`, and MCP files such as `.mcp.json`.
+`--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/`, agents from `.claude/agents/`, and MCP files such as `.mcp.json`. A file that is a link to something outside the project is left out and named in a warning, because a source is meant to be shared; copy it in yourself if it belongs there.
 
 Register a source you didn't create with `init`:
 
@@ -188,7 +188,7 @@ To make your own variant of someone else's file, copy it into a source you own:
 csaw fork team/rules/go.md --into personal
 ```
 
-Give `personal` a higher priority than `team` and your copy wins. Protected files can't be forked. Set a default with `csaw config set default_fork_target personal`.
+Give `personal` a higher priority than `team` and your copy wins. Protected files can't be forked, and neither can a file that is a link out of its source. Set a default with `csaw config set default_fork_target personal`.
 
 ## Layer several sources
 
@@ -446,7 +446,9 @@ csaw vendor audit               # findings and drift
 csaw vendor promote community/skills/pdf/SKILL.md --into skills/pdf/SKILL.md
 ```
 
-Every sync checks the fetched files for things a reviewer should look at: invisible or right-to-left characters, `allowed-tools` grants and embedded hooks in skills, inline shell commands in markdown, executables outside `scripts/`, symlinks, and binaries in skills. `promote` refuses a flagged file until you pass `--force`. To add a real scanner, `csaw config set scanner "<command> {dir}"`; if it exits non-zero, `promote` refuses files from that vendor. `csaw vendor audit --no-network` skips the upstream check.
+Every sync checks the fetched files for things a reviewer should look at: invisible or right-to-left characters, `allowed-tools` grants and embedded hooks in skills, inline shell commands in markdown, executables outside `scripts/`, and binaries in skills. `promote` refuses a flagged file until you pass `--force`, and refuses a file that changed since the sync whatever you pass.
+
+The outside repo and the `vendors` block are both written by other people, so csaw checks them before acting. A vendor's name must be one plain folder name, and its URL and ref must be ones git reads as a repository and a ref, not as an option. A link in the outside repo is vendored as the file it points at when that file is in the same repo; one that leads anywhere else is left out, and `sync` says which. Before you sync a source someone else changed, read its `vendors` block as you would a dependency list: csaw clones whatever URL it names, a folder on your machine included. To add a real scanner, `csaw config set scanner "<command> {dir}"`; if it exits non-zero, `promote` refuses files from that vendor. `csaw vendor audit --no-network` skips the upstream check.
 
 ## Publish a source as a plugin
 
@@ -491,7 +493,8 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Writes stay inside the project.** csaw places, rewrites, removes, and restores files only inside the project. It refuses a recorded path that leaves the project, will not write through a directory that is a link to somewhere else (a `.claude` committed as a link into your home folder, say), and replaces a link sitting where it writes its own files instead of writing through it. The one file it writes elsewhere is git's own `info/exclude`, for a linked worktree or a submodule, and only in a git directory that is that checkout's.
 - **Nothing goes into git's own directory.** A file under `.git/hooks` is a program git runs. csaw refuses any path into `.git`, under any spelling a filesystem would open as `.git`, and through any link that leads there.
 - **Its own records are not taken on trust.** `.csaw-stash/` is one machine's record of a mount, and csaw hides it from git. If git tracks it in a project, under that name or any other name that opens the same folder on your disk, it came with the checkout, and csaw stops instead of deleting or rewriting files on its say-so.
-- **A source's files come from inside the source.** A repository can hold a link to anywhere. csaw mounts a link that stays inside its source as the file it points at, and refuses one that leads outside, so a source can't have a file from elsewhere on your machine copied into a project.
+- **A source's files come from inside the source.** A repository can hold a link to anywhere. csaw mounts a link that stays inside its source as the file it points at, and refuses one that leads outside, so a source can't have a file from elsewhere on your machine copied into a project. The same holds for `csaw fork`, for exporting a plugin, for a repo you vendor, and for a project you `--adopt`.
+- **Writes into a source stay inside the source.** A source's `csaw.yml` and `vendor.lock.yaml` are files other people can push to. `csaw vendor`, `csaw fork`, and `csaw promote` refuse a name or path from them that leaves the source, and don't write through a link committed there.
 - **Asking before fetching.** `csaw sync` registers and clones a source it hasn't seen only after you agree, or when you pass `--yes`.
 - **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced.
 - **A review step for outside content.** `csaw vendor` keeps third-party files out of every mount until you promote them, and flags hidden characters, embedded hooks, and tool grants.
@@ -523,6 +526,8 @@ Context files steer an agent that can read your code and run commands, so where 
 | csaw says a path goes through a link to somewhere outside the project | A folder csaw writes into (`.claude`, `.agents`, `.codex`, `.csaw`, `.csaw-stash`) is a symlink that leaves the project. csaw won't write through it. Replace the link with a real folder, or point it somewhere inside the project |
 | csaw says a path is inside git's own directory | Something would have csaw write into `.git`: a folder csaw writes into is a link to `.git`, or a state file or lock lists a path there. Neither is anything csaw sets up. Remove the link, or delete `.csaw-stash` and mount again; treat one that arrived with a branch as you would any suspicious change in review |
 | csaw says a state file lists a path outside the project | `.csaw-stash/mount-state.json` or `.csaw-stash/manifest.json` is not one csaw wrote. Delete `.csaw-stash` and mount again with `csaw use <profile>` |
+| csaw says a vendor name is invalid, or a vendor's URL or ref is | The `vendors` block of this source's `csaw.yml` holds something csaw won't act on: a name that is not one plain folder name, or a URL or ref git would read as an option. If you didn't write it, look at who did. `csaw vendor remove <name>` deletes the entry and leaves every folder alone |
+| `csaw vendor sync` says links were not vendored | The outside repo holds links that lead out of it or to a folder. csaw left them out; nothing else is needed unless you wanted those files, in which case ask upstream for real files |
 | csaw says a source file is a link to somewhere outside its source | The source holds a symlink that leaves it, and csaw mounts only files inside a source. Copy the file into the source, or register the folder it lives in as a source of its own. If you didn't put the link there, look at who did |
 | csaw says `.git` names a git directory that is not this checkout's | `.git` here is a file pointing at a git directory that belongs to another checkout, is a bare repository, or is not a git directory. csaw won't write git's exclude file there. For a worktree you moved by hand, run `git worktree repair`; for a folder unpacked from an archive, check where its `.git` file points before trusting it |
 | `csaw sync` says a source has uncommitted changes on this machine | Your edits in that source's directory are in the way of reading the locked files. Commit them or set them aside with `git stash` there, then sync again. In copy mode a csaw-managed checkout is worked around for you, and this is only a note |

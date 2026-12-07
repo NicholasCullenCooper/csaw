@@ -9,6 +9,8 @@ import (
 
 	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 type InitResult struct {
@@ -148,8 +150,10 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, preset st
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 			return InitResult{}, false, err
 		}
-		if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-			if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+		// Lstat, not Stat: a link that points nowhere is something that
+		// is already there, not a name free to write through.
+		if _, err := os.Lstat(fullPath); os.IsNotExist(err) {
+			if err := runtime.WriteFileAtomic(fullPath, []byte(content), 0o644); err != nil {
 				return InitResult{}, false, err
 			}
 		}
@@ -208,6 +212,10 @@ func defaultStarterFiles() map[string]string {
 type AdoptResult struct {
 	InitResult
 	AdoptedFiles []string // registry-relative paths of adopted files
+	// SkippedLinks are project paths left out because they are links to
+	// something outside the project. A registry is meant to be shared, so
+	// it takes the project's own files and nothing a link there points at.
+	SkippedLinks []string
 }
 
 // InitWithAdopt scaffolds a registry and adopts AI config files from a project.
@@ -242,9 +250,14 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		return AdoptResult{InitResult: initResult}, nil
 	}
 
-	var adopted []string
+	var adopted, skippedLinks []string
 	for _, file := range adoptable {
-		destPath := filepath.Join(initResult.Path, filepath.FromSlash(file.RegistryPath))
+		// Inside the new source even if the folder it was made in already
+		// held a link.
+		destPath, err := workspace.SourcePath(initResult.Path, file.RegistryPath)
+		if err != nil {
+			return AdoptResult{}, err
+		}
 
 		// Preserve files that existed before init. Starter files created by Init
 		// are overwritten by project-owned context during adoption.
@@ -252,16 +265,20 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 			continue
 		}
 
+		srcPath := filepath.Join(projectRoot, filepath.FromSlash(file.ProjectPath))
+		if _, inside, err := workspace.RegularFileInside(projectRoot, srcPath); err != nil || !inside {
+			skippedLinks = append(skippedLinks, file.ProjectPath)
+			continue
+		}
+
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 			return AdoptResult{}, err
 		}
-
-		srcPath := filepath.Join(projectRoot, filepath.FromSlash(file.ProjectPath))
 		content, err := os.ReadFile(srcPath)
 		if err != nil {
 			return AdoptResult{}, err
 		}
-		if err := os.WriteFile(destPath, content, 0o644); err != nil {
+		if err := runtime.WriteFileAtomic(destPath, content, 0o644); err != nil {
 			return AdoptResult{}, err
 		}
 
@@ -272,7 +289,7 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	if len(adopted) > 0 {
 		profileContent := generateAdoptProfile(adopted)
 		profilePath := filepath.Join(initResult.Path, "csaw.yml")
-		if err := os.WriteFile(profilePath, []byte(profileContent), 0o644); err != nil {
+		if err := runtime.WriteFileAtomic(profilePath, []byte(profileContent), 0o644); err != nil {
 			return AdoptResult{}, err
 		}
 	}
@@ -280,7 +297,7 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	if created {
 		commitScaffold(ctx, g, &initResult)
 	}
-	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted}, nil
+	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks}, nil
 }
 
 func generateAdoptProfile(files []string) string {

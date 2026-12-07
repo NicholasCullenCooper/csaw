@@ -4,16 +4,74 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // ManifestFileName is the source-registry config file that declares vendors
 // (alongside profiles). Same file csaw uses for profile config; vendors
 // live under a top-level `vendors:` key.
 const ManifestFileName = "csaw.yml"
+
+// ValidName checks a vendor name. The name becomes a directory under the
+// source's vendor/ folder, which csaw empties and refills on every sync,
+// and a log file name in csaw's cache, so it must be one plain name: no
+// path separator, not "." or "..", no leading dot or dash.
+func ValidName(name string) error {
+	if err := sources.ValidName(name); err != nil || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("invalid vendor name %q: use a plain name such as \"community\"", name)
+	}
+	return nil
+}
+
+// Validate checks a declaration before csaw acts on it. A source's csaw.yml
+// is written by whoever can push to that source, and its vendors block
+// names what csaw clones and where it puts the result: the name is a
+// directory, and the URL and ref are handed to git, which would read one
+// that begins with a dash as an option.
+func (d Declaration) Validate() error {
+	if err := ValidName(d.Name); err != nil {
+		return err
+	}
+	if err := sources.ValidCloneURL(d.URL); err != nil {
+		return fmt.Errorf("vendor %q: %w", d.Name, err)
+	}
+	if d.Ref != "" {
+		if err := sources.ValidRef(d.Ref); err != nil {
+			return fmt.Errorf("vendor %q: %w", d.Name, err)
+		}
+	}
+	return nil
+}
+
+// Dir returns the directory a vendor's files are kept in, refusing a name
+// that is not a plain name and a vendor/ folder that is a link out of the
+// source.
+func Dir(registryRoot string, name string) (string, error) {
+	if err := ValidName(name); err != nil {
+		return "", err
+	}
+	return workspace.SourcePath(registryRoot, "vendor/"+name)
+}
+
+// existingDir is Dir for a folder csaw is about to read from. A link
+// committed at vendor/<name> would make every path under it a path
+// somewhere else; sync replaces such a link, but nothing reads through it.
+func existingDir(registryRoot string, name string) (string, error) {
+	dir, err := Dir(registryRoot, name)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("vendor/%s is not a folder csaw made (it is a link or a file). Remove it and run csaw vendor sync", name)
+	}
+	return dir, nil
+}
 
 // LoadDeclarations reads the `vendors:` block from the registry's csaw.yml.
 // Returns nil + nil error if the file exists but has no vendors block, or
@@ -61,6 +119,9 @@ func LoadDeclarations(registryRoot string) ([]Declaration, error) {
 				d.Ref = parsed.Ref
 			}
 		}
+		if err := d.Validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 		out = append(out, d)
 	}
 	return out, nil
@@ -80,6 +141,9 @@ func AddDeclaration(registryRoot string, decl Declaration) error {
 	}
 	if decl.URL == "" {
 		return fmt.Errorf("vendor URL is required")
+	}
+	if err := decl.Validate(); err != nil {
+		return err
 	}
 
 	path := filepath.Join(registryRoot, ManifestFileName)
@@ -138,13 +202,8 @@ func AddDeclaration(registryRoot string, decl Declaration) error {
 	if err != nil {
 		return fmt.Errorf("marshal updated %s: %w", path, err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename %s -> %s: %w", tmp, path, err)
+	if err := runtime.WriteFileAtomic(path, out, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }
@@ -199,13 +258,5 @@ func RemoveDeclaration(registryRoot, name string) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return runtime.WriteFileAtomic(path, out, 0o644)
 }

@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 type Result struct {
@@ -54,12 +56,27 @@ func Fork(qualifiedPath string, into string, catalog []sources.CatalogSource, pr
 		return Result{}, fmt.Errorf("target source %q not found", into)
 	}
 
+	// The path is typed by the user, but both ends are repositories other
+	// people can push to. The file must be a file of the source it is
+	// forked from, not a link to somewhere else on this machine, and the
+	// copy must land inside the target source.
+	if !workspace.InsideRel(relativePath) || workspace.TouchesGitDir(relativePath) {
+		return Result{}, fmt.Errorf("invalid qualified path %q: %q is not a path inside a source", qualifiedPath, relativePath)
+	}
 	fromPath := filepath.Join(fromRoot, filepath.FromSlash(relativePath))
 	if _, err := os.Stat(fromPath); err != nil {
 		return Result{}, fmt.Errorf("file not found: %s", fromPath)
 	}
+	if resolved, inside, err := workspace.RegularFileInside(fromRoot, fromPath); err != nil {
+		return Result{}, fmt.Errorf("cannot fork %q: %w", qualifiedPath, err)
+	} else if !inside {
+		return Result{}, fmt.Errorf("cannot fork %q: it is a link to %s, outside source %q", qualifiedPath, resolved, sourceName)
+	}
 
-	intoPath := filepath.Join(intoRoot, filepath.FromSlash(relativePath))
+	intoPath, err := workspace.SourcePath(intoRoot, relativePath)
+	if err != nil {
+		return Result{}, err
+	}
 	if err := os.MkdirAll(filepath.Dir(intoPath), 0o755); err != nil {
 		return Result{}, err
 	}
@@ -68,7 +85,7 @@ func Fork(qualifiedPath string, into string, catalog []sources.CatalogSource, pr
 	if err != nil {
 		return Result{}, err
 	}
-	if err := os.WriteFile(intoPath, content, 0o644); err != nil {
+	if err := runtime.WriteFileAtomic(intoPath, content, 0o644); err != nil {
 		return Result{}, err
 	}
 

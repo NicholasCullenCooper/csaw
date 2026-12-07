@@ -58,6 +58,9 @@ func newInitCommand() *cobra.Command {
 				}
 				initResult = adoptResult.InitResult
 				adoptedFiles = adoptResult.AdoptedFiles
+				if len(adoptResult.SkippedLinks) > 0 {
+					output.Warnf("%d file(s) were not adopted because they are links to something outside this project: %s. Copy them into the new source yourself if they belong there", len(adoptResult.SkippedLinks), summarizePaths(adoptResult.SkippedLinks))
+				}
 			} else {
 				var err error
 				initResult, err = registry.Init(context.Background(), git.ExecGit{}, dir, name, preset)

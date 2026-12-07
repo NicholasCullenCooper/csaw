@@ -433,3 +433,87 @@ func TestCopyFileDoesNotWriteThroughALinkAtAGuessableTemporaryName(t *testing.T)
 		}
 	}
 }
+
+func TestRegularFileInside(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "source")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{filepath.Join(root, "rules"), filepath.Join(root, ".git"), outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "rules", "go.md"))
+	write(filepath.Join(root, ".git", "config"))
+	write(filepath.Join(outside, "secret"))
+
+	// Without links: a plain file, git's own file, a folder, nothing.
+	if _, inside, err := RegularFileInside(root, filepath.Join(root, "rules", "go.md")); err != nil || !inside {
+		t.Fatalf("a plain file in the root: inside = %v, err = %v", inside, err)
+	}
+	if _, inside, err := RegularFileInside(root, filepath.Join(root, ".git", "config")); err != nil || inside {
+		t.Fatalf("a file in the root's .git: inside = %v, err = %v; want it kept out", inside, err)
+	}
+	if resolved, _, err := RegularFileInside(root, filepath.Join(root, "rules")); err == nil || resolved == "" {
+		t.Fatalf("a folder: resolved = %q, err = %v; want an error that says where it leads", resolved, err)
+	}
+	if resolved, _, err := RegularFileInside(root, filepath.Join(root, "rules", "missing.md")); err == nil || resolved != "" {
+		t.Fatalf("a missing file: resolved = %q, err = %v", resolved, err)
+	}
+
+	links := []struct {
+		name   string
+		target string
+		inside bool
+		fails  bool
+	}{
+		{"to-a-file-inside.md", "go.md", true, false},
+		{"to-a-file-outside.md", filepath.Join(outside, "secret"), false, false},
+		{"climbing-out.md", filepath.Join("..", "..", "outside", "secret"), false, false},
+		{"to-gits-config.md", filepath.Join("..", ".git", "config"), false, false},
+		{"to-a-folder.md", outside, false, true},
+		{"to-nothing.md", "nowhere", false, true},
+	}
+	for _, link := range links {
+		path := filepath.Join(root, "rules", link.name)
+		if err := os.Symlink(link.target, path); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		_, inside, err := RegularFileInside(root, path)
+		if (err != nil) != link.fails || inside != link.inside {
+			t.Errorf("%s -> %s: inside = %v, err = %v; want inside = %v, an error = %v", link.name, link.target, inside, err, link.inside, link.fails)
+		}
+	}
+}
+
+// A source gets the rule a project does, and the refusal names it.
+func TestSourcePathHoldsASourceToTheProjectRule(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "source")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{root, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := SourcePath(root, "vendor/community"); err != nil || got != filepath.Join(root, "vendor", "community") {
+		t.Fatalf("SourcePath() = %q, %v", got, err)
+	}
+	for _, bad := range []string{"", "../x", "vendor/../../x", ".git/hooks/pre-commit", "/etc/passwd"} {
+		if _, err := SourcePath(root, bad); err == nil {
+			t.Errorf("SourcePath(%q) was accepted", bad)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "vendor")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if _, err := SourcePath(root, "vendor/community"); err == nil || !strings.Contains(err.Error(), "outside the source") {
+		t.Fatalf("SourcePath() through a link out of the source = %v, want it refused by name", err)
+	}
+}

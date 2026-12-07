@@ -193,6 +193,12 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 // sources are on this machine already, so nothing is fetched; the files are
 // read as the sources stand now and this worktree gets its own lock.
 func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRoot string, mainRoot string, options syncOptions) error {
+	// The main checkout can sit on any branch, including one where
+	// someone committed a .csaw-stash. Its record is obeyed here just as
+	// this checkout's own would be, so it gets the same check.
+	if err := refuseTrackedLocalState(mainRoot); err != nil {
+		return fmt.Errorf("the main checkout (%s) cannot be copied from: %w", mainRoot, err)
+	}
 	mainState, err := workspace.ReadMountState(mainRoot)
 	if err != nil {
 		return err
