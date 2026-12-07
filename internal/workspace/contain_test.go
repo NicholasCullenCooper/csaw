@@ -625,3 +625,29 @@ func TestStashKeepsALinkAsALink(t *testing.T) {
 		t.Fatalf("the manifest still lists it: %v", manifest)
 	}
 }
+
+// Clearing the mount state deletes a file. With .csaw-stash a link out of
+// the project, that must not delete one somewhere else.
+func TestClearingMountStateDoesNotDeleteThroughALinkedStash(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	elsewhere := filepath.Join(base, "elsewhere")
+	for _, dir := range []string{project, elsewhere} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := filepath.Join(elsewhere, mountStateFileName)
+	if err := os.WriteFile(kept, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(project, runtime.StashDirName)); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if err := WriteMountState(project, MountState{}); err == nil {
+		t.Fatal("WriteMountState() went through a .csaw-stash linked out of the project")
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a file outside the project was deleted: %v", err)
+	}
+}

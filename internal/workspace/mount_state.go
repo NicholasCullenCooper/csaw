@@ -178,15 +178,17 @@ func ReadMountState(projectRoot string) (MountState, error) {
 }
 
 func WriteMountState(projectRoot string, state MountState) error {
-	if len(state.Entries) == 0 {
-		if err := os.Remove(mountStatePath(projectRoot)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
+	// Refuses a .csaw-stash directory that is a link out of the project,
+	// for the delete as much as for the write.
 	path, err := ProjectPath(projectRoot, runtime.StashDirName+"/"+mountStateFileName)
 	if err != nil {
 		return err
+	}
+	if len(state.Entries) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
