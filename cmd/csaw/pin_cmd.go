@@ -55,6 +55,9 @@ func newPinCommand() *cobra.Command {
 				return err
 			}
 			defer release()
+			if err := refuseNewerLock(projectRoot); err != nil {
+				return err
+			}
 
 			if _, err := manager.WorktreeCheckout(context.Background(), source, ref, projectRoot); err != nil {
 				return err
@@ -103,6 +106,9 @@ func newUnpinCommand() *cobra.Command {
 				return err
 			}
 			defer release()
+			if err := refuseNewerLock(projectRoot); err != nil {
+				return err
+			}
 
 			state, err := pinning.Read(projectRoot)
 			if err != nil {

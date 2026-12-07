@@ -125,6 +125,9 @@ func newUpdateCommand() *cobra.Command {
 				return err
 			}
 			defer release()
+			if err := refuseNewerLock(projectRoot); err != nil {
+				return err
+			}
 
 			// An update that fails part-way has still refreshed files, and
 			// the lock is brought up to date for those before the error

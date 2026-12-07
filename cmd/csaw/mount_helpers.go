@@ -520,6 +520,18 @@ func holdMounts(cmd *cobra.Command, projectRoot string) (func(), error) {
 	})
 }
 
+// refuseNewerLock stops a command that would change the mount, and with it
+// the lock, in a project whose lock a newer csaw wrote. This csaw cannot
+// tell what that lock asks for, so it neither mounts beside it nor writes
+// over it. csaw unmount does not call this: taking a mount out must always
+// work, and it leaves such a lock as it is.
+func refuseNewerLock(projectRoot string) error {
+	if _, _, err := lock.Read(projectRoot); lock.IsNewer(err) {
+		return err
+	}
+	return nil
+}
+
 // guardProjectState runs before every command that could act on the
 // project in the current directory.
 func guardProjectState(cmd *cobra.Command) error {

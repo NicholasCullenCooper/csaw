@@ -131,6 +131,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		return err
 	}
 	defer release()
+	if err := refuseNewerLock(projectRoot); err != nil {
+		return err
+	}
 
 	paths, err := runtime.ResolvePaths()
 	if err != nil {

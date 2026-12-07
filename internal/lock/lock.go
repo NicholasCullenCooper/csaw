@@ -91,10 +91,41 @@ func Read(projectRoot string) (File, bool, error) {
 	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &file); err != nil {
 		return File{}, false, fmt.Errorf("parse %s: %w", Path(projectRoot), err)
 	}
-	if file.Version != Version {
-		return File{}, false, fmt.Errorf("%s: unsupported lock version %d (want %d)", Path(projectRoot), file.Version, Version)
+	if err := checkVersion(file.Version); err != nil {
+		return File{}, false, fmt.Errorf("%s: %w", Path(projectRoot), err)
 	}
 	return file, true, nil
+}
+
+// NewerError is the error for a lock written in a later format than this
+// csaw reads. Such a lock is valid; it is this csaw that is behind. So it
+// is refused whole (reading the parts this one knows would mount something
+// other than what the lock's author committed to) and never written over.
+type NewerError struct {
+	Found int
+}
+
+func (e *NewerError) Error() string {
+	return fmt.Sprintf("this lock was written by a newer csaw (lock version %d; this csaw reads version %d). Upgrade csaw to use it", e.Found, Version)
+}
+
+// IsNewer reports whether err says the project's lock is from a newer
+// csaw.
+func IsNewer(err error) bool {
+	var newer *NewerError
+	return errors.As(err, &newer)
+}
+
+// checkVersion refuses a lock this csaw cannot read.
+func checkVersion(version int) error {
+	switch {
+	case version == Version:
+		return nil
+	case version > Version:
+		return &NewerError{Found: version}
+	default:
+		return fmt.Errorf("unsupported lock version %d (this csaw reads version %d). If the file was edited by hand, restore it from git or write it again with csaw use", version, Version)
+	}
 }
 
 // Write stores the lock at .csaw/lock.yml.
@@ -150,6 +181,11 @@ func Tracked(ctx context.Context, g git.Git, projectRoot string) (bool, error) {
 // lock.
 func Save(ctx context.Context, g git.Git, projectRoot string, file File) error {
 	existing, found, readErr := Read(projectRoot)
+	if IsNewer(readErr) {
+		// A teammate's newer csaw wrote this one. Writing over it would
+		// take the project back to a format it has left.
+		return readErr
+	}
 	if readErr == nil && found {
 		file = keepURLSpelling(existing, file)
 	}
