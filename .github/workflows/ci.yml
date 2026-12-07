@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -50,3 +53,39 @@ jobs:
             git diff -- docs/reference/tool-projection.md
             exit 1
           fi
+
+  # Builds everything a release publishes, with the release's own
+  # configuration, and publishes nothing. The attest job in release.yml is
+  # the one part of a release this cannot run: it would sign a record for
+  # files that are not a release.
+  release-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Install syft, which writes the SBOMs
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Check the GoReleaser configuration
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: latest
+          args: check
+
+      - name: Build the release without publishing it
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: latest
+          args: release --snapshot --clean --skip=publish
+
+      - name: Check the archives, their SBOMs, and the checksums
+        run: CSAW_RELEASE_DIST="$PWD/dist" go test -count=1 -v -run 'TestReleaseBuild' ./internal/docs
+
+      - name: Check the checksums survive the way the release hands them on
+        run: base64 -w0 dist/checksums.txt | base64 -d | cmp - dist/checksums.txt

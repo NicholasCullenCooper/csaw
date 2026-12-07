@@ -31,6 +31,8 @@ These install the latest release, v0.10.0, which predates copy mode, the lockfil
 
 On Windows: `scoop bucket add csaw https://github.com/NicholasCullenCooper/scoop-bucket`, then `scoop install csaw`. If macOS reports that it cannot verify a Homebrew install, run `xattr -d com.apple.quarantine "$(which csaw)"`.
 
+From the next release on, every archive on the releases page comes with an SBOM and a signed record of the build that made it. `gh attestation verify <archive> --repo NicholasCullenCooper/csaw` checks one; [SECURITY.md](SECURITY.md#checking-a-download) says what that covers.
+
 ## Quickstart
 
 **1. Create a source.** `csaw init` scaffolds a git repository with starter files and makes the first commit. When it asks whether to register the source, say yes; otherwise run `csaw source add ai-config ~/ai-config`.

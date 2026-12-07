@@ -44,22 +44,51 @@ One GitHub Actions workflow triggered by pushing a version tag.
    git push origin v0.1.1
    ```
 
-4. **Verify the release.** Check the GitHub Actions run and the resulting GitHub Release page.
+4. **Verify the release.** Check that all three jobs of the GitHub Actions run passed, look at the GitHub Release page, and check one archive against its signed record:
+   ```bash
+   gh release download v0.1.1 --repo NicholasCullenCooper/csaw --pattern '*_linux_amd64.tar.gz'
+   gh attestation verify csaw_0.1.1_linux_amd64.tar.gz --repo NicholasCullenCooper/csaw
+   ```
 
 The tag push triggers the full pipeline automatically:
 
 ```
 git tag -a v0.1.1 -m "..." && git push origin v0.1.1
 
-  GoReleaser job:
+  release job (GoReleaser):
     ├── Cross-compile (linux/mac/win x amd64/arm64)
+    ├── One SBOM per archive (syft, SPDX)
     ├── GitHub Release + checksums + changelog
     ├── Homebrew cask → NicholasCullenCooper/homebrew-tap
     └── Scoop manifest → NicholasCullenCooper/scoop-bucket
 
-  PyPI job (runs after GoReleaser):
+  attest job (runs after release):
+    └── Signed build record for every file in checksums.txt
+
+  pypi job (runs after release):
     ├── go-to-wheel builds 8 platform wheels
     └── Trusted publishing (OIDC) → pypi.org/project/csaw
+```
+
+### What a release lets its users check
+
+The `attest` job gives `actions/attest` the `checksums.txt` GoReleaser wrote, and GitHub signs one build record naming every archive and SBOM in it. [SECURITY.md](../../SECURITY.md#checking-a-download) tells users how to check a download and what the record does not cover.
+
+- The job holds the signing permission (`id-token: write`, `attestations: write`) alone. The `release` job, which runs GoReleaser with the token for the tap and the bucket, has `contents: write` and nothing else.
+- If `attest` fails, the release and PyPI are already out, and neither waits for it. Run the job again within 30 days, from the Actions page ("Re-run failed jobs") or with `gh run rerun <run-id> --failed`. Nothing is rebuilt: the job reads the checksums the `release` job handed on.
+- GoReleaser needs `syft` to write the SBOMs. The workflow installs it; a release run by hand needs it installed too.
+- The build keeps the machine out of what it makes (`-trimpath`, the commit's time on every archive member, `root` as the owner), so the same commit built in two folders gives the same archives. An SBOM carries the time it was written and is different on every run.
+
+### Checking the release build before a tag
+
+The release workflow runs only for a tag, so CI builds the release on every pull request without publishing it: the `release-build` job checks the GoReleaser configuration, runs `goreleaser release --snapshot`, and then tests what came out (every archive and SBOM is in `checksums.txt` with the right hash, the archives hold what they should, each SBOM lists csaw's modules). `go test ./internal/docs` also checks, on every run, that the jobs of the release workflow fit together.
+
+The one step no check can run ahead of a release is the signing itself. To try the rest by hand:
+
+```bash
+goreleaser check
+goreleaser release --snapshot --clean --skip=publish
+CSAW_RELEASE_DIST="$PWD/dist" go test -count=1 -run TestReleaseBuild ./internal/docs
 ```
 
 ## Version injection

@@ -160,7 +160,7 @@ confirms they want a release:
    git tag -a v0.X.Y -m "v0.X.Y: short description"
    git push origin v0.X.Y
    ```
-5. Confirm the GitHub Actions release workflow triggered successfully.
+5. Confirm all three jobs of the GitHub Actions release workflow passed, and that `gh attestation verify` accepts one of the archives.
 
 Do not tag without the user's approval. Do not skip the version bump rationale.
 

@@ -5,13 +5,17 @@ on:
     tags:
       - "v*"
 
+# Each job asks for what it needs and nothing else.
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      checksums: ${{ steps.checksums.outputs.base64 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -21,6 +25,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install syft, which writes the SBOMs
+        uses: anchore/sbom-action/download-syft@v0
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -29,6 +36,34 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+
+      - name: Hand the checksums to the attest job
+        id: checksums
+        run: echo "base64=$(base64 -w0 dist/checksums.txt)" >> "$GITHUB_OUTPUT"
+
+  # Signs a record that this run, at this commit, built every file in
+  # checksums.txt. It is a job of its own so that it holds the signing
+  # permission alone, cannot stop the release or PyPI if it fails, and can
+  # be run again by itself.
+  attest:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Write the checksums the release job made
+        env:
+          CHECKSUMS: ${{ needs.release.outputs.checksums }}
+        run: |
+          echo "$CHECKSUMS" | base64 -d > checksums.txt
+          test -s checksums.txt
+          cat checksums.txt
+
+      - name: Attest every file in the release
+        uses: actions/attest@v4
+        with:
+          subject-checksums: checksums.txt
 
   pypi:
     needs: release

@@ -6,7 +6,8 @@ Debt that should not block the current change. Backlog-sized work belongs in Git
 - `inspect` shows which source won for each file, but not which candidates lost or why.
 - Collisions between equal-priority sources fail fast; there's no interactive way to resolve them.
 - Test coverage is low in `internal/runtime` and `internal/workspace`.
-- Release artifacts are not signed and carry no SBOM or provenance attestation; `csaw` asks users to trust its own binary more than it lets them verify it.
+- A release's signed build record is checked only by someone who runs `gh attestation verify`. Homebrew and Scoop check the archive's hash and not the record, and the binaries carry no Apple notarization or Authenticode signature, so macOS and Windows still warn about them.
+- The workflows name the actions they run by version tag, not by commit, so a tag that is moved upstream would run in the release job.
 - Everything csaw clones (sources and the vendor cache) has line-ending conversion turned off, so files hash the same on every platform. A source that is the user's own directory, or a checkout cloned by v0.10.0 or earlier, can still hold converted files on Windows with `core.autocrlf` set. csaw warns when a committed lock is written from such files, but it does not hash the committed content instead, so the lock is still wrong until the checkout is fixed. The vendor cache has no such warning.
 - `csaw sync --yes` clones whatever URLs the lock names, once the lock passes validation. A project policy with `allowed_sources` limits that; a machine has no allowlist of its own.
 - `lock.Validate` checks refs and URLs only for what would make git read them as something else (a leading dash, whitespace, git's `ext::` and `fd::` helpers). It does not apply git's full ref rules or restrict URL schemes.
