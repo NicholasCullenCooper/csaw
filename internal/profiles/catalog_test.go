@@ -206,3 +206,63 @@ func TestCatalogResolverReadsOnlyASourcesOwnProfilesFile(t *testing.T) {
 		}
 	}
 }
+
+// An unknown profile is usually a source that is not registered yet or a
+// mistyped name, so the error says what there is to choose from.
+func TestCatalogResolverSaysWhatExistsWhenAProfileIsUnknown(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	teamRoot := filepath.Join(root, "team")
+	for _, dir := range []string{paths.Root, teamRoot} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	empty, err := NewCatalogResolver(paths, nil)
+	if err != nil {
+		t.Fatalf("NewCatalogResolver() error = %v", err)
+	}
+	if _, err := empty.Resolve("team/backend"); err == nil || !strings.Contains(err.Error(), "csaw source add") {
+		t.Errorf("with no sources the error should say how to register one, got: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(teamRoot, runtime.ProfilesFile), []byte("backend:\n  include:\n    - rules/go.md\nfrontend:\n  extends: missing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := NewCatalogResolver(paths, []sources.CatalogSource{{Name: "team", Root: teamRoot}})
+	if err != nil {
+		t.Fatalf("NewCatalogResolver() error = %v", err)
+	}
+
+	cases := []struct {
+		name string
+		want []string
+	}{
+		{"team/backnd", []string{"unknown profile team/backnd", "Source team has", "team/backend"}},
+		{"tem/backend", []string{"unknown profile tem/backend", "no registered source named tem", "team/backend"}},
+		{"nope", []string{"unknown profile nope", "Profiles here", "team/backend"}},
+	}
+	for _, tc := range cases {
+		_, err := resolver.Resolve(tc.name)
+		if err == nil {
+			t.Errorf("Resolve(%q) should fail", tc.name)
+			continue
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Resolve(%q) = %v, want it to mention %q", tc.name, err, want)
+			}
+		}
+	}
+
+	// The short form still resolves when only one source has the name.
+	if profile, err := resolver.Resolve("backend"); err != nil || profile.Name != "team/backend" {
+		t.Errorf("Resolve(backend) = %v, %v", profile.Name, err)
+	}
+	// A profile that exists and extends one that does not is a different
+	// mistake, and the error names the missing parent, not the list.
+	if _, err := resolver.Resolve("team/frontend"); err == nil || !strings.Contains(err.Error(), "missing") || strings.Contains(err.Error(), "Source team has") {
+		t.Errorf("Resolve(team/frontend) = %v, want the missing parent named", err)
+	}
+}

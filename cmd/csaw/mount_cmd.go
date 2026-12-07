@@ -108,8 +108,8 @@ func addMountFlags(cmd *cobra.Command, options *mountRunOptions, includeProfile 
 	cmd.Flags().StringArrayVar(&options.excludes, "exclude", nil, "exclude matching file or glob")
 	cmd.Flags().BoolVar(&options.includeIgnored, "include-ignored", false, "include files matched by .csawignore patterns")
 	cmd.Flags().BoolVar(&options.includeExperimental, "include-experimental", false, "include files under any 'experimental/' path segment (built-in convention)")
-	cmd.Flags().BoolVar(&options.forceAll, "force", false, "overwrite conflicts and stash originals")
-	cmd.Flags().BoolVar(&options.skipConflicts, "skip-conflicts", false, "skip files that conflict with existing paths")
+	cmd.Flags().BoolVar(&options.forceAll, "force", false, "mount over files that are in the way; the originals are kept and come back on unmount")
+	cmd.Flags().BoolVar(&options.skipConflicts, "skip-conflicts", false, "leave files that are in the way as they are and mount the rest")
 	if includeRestore {
 		cmd.Flags().BoolVar(&options.restore, "restore", false, "restore the previous mount selection")
 	}
@@ -269,6 +269,8 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 
 	// Auto-unmount previous mount unless --keep is set. Preflight first so
 	// noninteractive conflicts cannot clear the active context before failing.
+	var setAside map[string]bool
+	var keptEdits []string
 	if !options.keep {
 		currentState, err := workspace.ReadMountState(projectRoot)
 		if err != nil {
@@ -277,10 +279,15 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		if err := preflightAutoUnmountConflicts(projectRoot, entries, currentState, options.forceAll, options.skipConflicts); err != nil {
 			return err
 		}
+		if setAside, err = setAsidePaths(projectRoot, currentState); err != nil {
+			return err
+		}
 		if len(currentState.Entries) > 0 {
-			if _, err := mount.Unmount(projectRoot, mount.Selection{}); err != nil {
+			removed, err := mount.Unmount(projectRoot, mount.Selection{})
+			if err != nil {
 				return err
 			}
+			keptEdits = removed.KeptModified
 		}
 	}
 
@@ -296,7 +303,11 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		cmd:      cmd,
 		forceAll: options.forceAll,
 		skipAll:  options.skipConflicts,
+		setAside: setAside,
 	}, applyOptions)
+	for _, path := range append(keptEdits, result.KeptModified...) {
+		output.Warnf("kept your edits at %s", path)
+	}
 	if err != nil {
 		return err
 	}
@@ -309,6 +320,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 
 	if result.Linked == 0 && result.AlreadyLinked > 0 {
 		output.Infof("all requested files were already mounted")
+		noteGitTrackedMounts(cmd, projectRoot, displayState)
 		return nil
 	}
 
@@ -345,6 +357,13 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 
 	fmt.Println(tui.MountPanel(displayFiles, sourceNames, stats, hints))
+	noteGitTrackedMounts(cmd, projectRoot, displayState)
+	// An interactive run asks which tools to write for. An unattended one
+	// falls back to the neutral layout, and should say so: a Claude Code
+	// user would otherwise find nothing where Claude Code looks.
+	if len(configuredTools) == 0 && len(tools) == 1 && tools[0].Name == mount.StandardFallback.Name {
+		fmt.Fprintf(cmd.OutOrStdout(), "%s no tools are set, so csaw wrote AGENTS.md and .agents/skills, which Codex reads. For Claude Code as well: csaw config set tools claude,codex, then run this again\n", output.SymbolWarn)
+	}
 	return nil
 }
 

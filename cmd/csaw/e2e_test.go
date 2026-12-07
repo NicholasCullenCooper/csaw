@@ -443,7 +443,10 @@ func TestE2EMountConflictDoesNotClearExistingContext(t *testing.T) {
 	}
 }
 
-func TestE2ERemountForceStashedPathFailsBeforeUnmount(t *testing.T) {
+// A file the user let csaw mount over stays set aside when the mount is
+// replaced: the question was settled the first time, and the original
+// still comes back when the path is unmounted.
+func TestE2ERemountKeepsASetAsideOriginalAsideWithoutAskingAgain(t *testing.T) {
 	env := newE2EEnv(t)
 
 	if err := os.WriteFile(filepath.Join(env.projectDir, "AGENTS.md"), []byte("local content"), 0o644); err != nil {
@@ -458,10 +461,65 @@ func TestE2ERemountForceStashedPathFailsBeforeUnmount(t *testing.T) {
 	env.run("source", "add", "reg", reg)
 	env.run("mount", "--profile", "reg/default", "--force")
 
-	env.runExpectError("mount", "--profile", "reg/default")
+	// The source moves on, so the remount has something new to write.
+	if err := os.WriteFile(filepath.Join(reg, "AGENTS.md"), []byte("registry content v2"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	env.run("mount", "--profile", "reg/default")
+	if got := env.readFile("AGENTS.md"); got != "registry content v2" {
+		t.Fatalf("remount should mount the source's current file, got: %s", got)
+	}
 
-	if env.readFile("AGENTS.md") != "registry content" {
-		t.Fatalf("mounted context should remain active, got: %s", env.readFile("AGENTS.md"))
+	env.run("unmount")
+	if got := env.readFile("AGENTS.md"); got != "local content" {
+		t.Fatalf("unmount should bring back the file that was there before csaw, got: %s", got)
+	}
+}
+
+// An unattended remount that cannot finish stops before the current mount
+// is removed, and says what each flag would do.
+func TestE2ERemountThatNeedsADecisionLeavesTheMountInPlace(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md":   "registry content",
+		"rules/go.md": "team rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("config", "set", "tools", "claude")
+	env.run("mount", "--profile", "reg/default")
+
+	// The profile grows to cover a path where the project has its own file.
+	if err := os.WriteFile(filepath.Join(reg, "csaw.yml"), []byte("default:\n  include:\n    - AGENTS.md\n    - rules/**\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	mine := filepath.Join(env.projectDir, ".claude", "rules", "go.md")
+	if err := os.MkdirAll(filepath.Dir(mine), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(mine, []byte("my rule"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	_, err := env.runAllowError("mount", "--profile", "reg/default")
+	if err == nil {
+		t.Fatal("a file csaw did not place is in the way; an unattended mount must stop")
+	}
+	for _, want := range []string{".claude/rules/go.md", "Nothing was changed", "--force", "--skip-conflicts", ".csaw-stash", "csaw unmount"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error should mention %q so the user knows what to do:\n%v", want, err)
+		}
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "my rule" {
+		t.Fatalf("the user's file must be untouched, got: %s", got)
+	}
+	if got := env.readFile("AGENTS.md"); got != "registry content" {
+		t.Fatalf("the mounted context should remain active, got: %s", got)
+	}
+	state, err := workspace.ReadMountState(env.projectDir)
+	if err != nil || len(state.Entries) == 0 {
+		t.Fatalf("the mount state should be as it was: %#v, err %v", state.Entries, err)
 	}
 }
 

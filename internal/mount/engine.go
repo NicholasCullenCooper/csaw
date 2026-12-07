@@ -173,6 +173,12 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 		result.Sources = sortedKeys(touched)
 	}()
 
+	// Read once: which paths already have an original set aside.
+	manifest, err := store.ReadManifest(projectRoot)
+	if err != nil {
+		return result, err
+	}
+
 	for _, entry := range entries {
 		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
 		if err != nil {
@@ -202,7 +208,23 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 
 		stashed := false
 		if _, err := os.Lstat(targetPath); err == nil {
-			if alreadyMounted(lm, mode, targetPath, entry) {
+			// Whose is the thing at this path? csaw's own only when csaw
+			// has a record of putting it there: an entry in the mount
+			// state, or an original it set aside to make room. Without a
+			// record it is a file the project had before this mount, and
+			// unmount must bring it back whatever it holds.
+			placedEntry, placed := mountedEntryAt(currentState, entry.RelativePath)
+			aside := originalAside(manifest, entry.RelativePath)
+			same := alreadyMounted(lm, mode, targetPath, entry)
+			// mine: csaw's file, as csaw left it. edited: csaw's copy with
+			// the user's changes in it. sameSource: the file being mounted
+			// is a newer version of the one that is there.
+			mine := placed && untouchedPlacement(lm, targetPath, placedEntry)
+			edited := placed && !mine && editedPlacement(targetPath, placedEntry)
+			sameSource := placed && placedEntry.SourceName == entry.SourceName
+
+			switch {
+			case same && (placed || aside):
 				stateEntry, err := toMountedStateEntry(entry, mode)
 				if err != nil {
 					return result, err
@@ -216,35 +238,87 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				}
 				result.AlreadyLinked++
 				continue
-			}
 
-			action, err := resolver.Resolve(Conflict{
-				RelativePath: entry.RelativePath,
-				SourceName:   entry.SourceName,
-				SourcePath:   entry.FullPath,
-				TargetPath:   targetPath,
-			})
-			if err != nil {
-				return result, err
-			}
-			if action == ConflictSkip {
-				result.Skipped++
-				continue
-			}
+			case sameSource && mine:
+				// csaw's own file, behind its source. It is replaced.
+				// Whatever it displaced is already aside and stays the
+				// original.
+				if err := os.Remove(targetPath); err != nil {
+					return result, err
+				}
 
-			stat, err := os.Stat(targetPath)
-			if err == nil && stat.IsDir() {
-				return result, fmt.Errorf("cannot overwrite directory target for %s", entry.RelativePath)
-			}
+			case sameSource && edited:
+				// The same file with the user's edits in it. The edits
+				// are kept, as unmount keeps them.
+				kept, err := workspace.StashModified(projectRoot, entry.RelativePath)
+				if err != nil {
+					return result, err
+				}
+				result.KeptModified = append(result.KeptModified, kept)
 
-			if err := workspace.StashFile(store, projectRoot, entry.RelativePath, entry.FullPath); err != nil {
-				return result, err
-			}
-			result.Stashed++
-			stashed = true
+			default:
+				// The project's own file, or one mounted from another
+				// source. When it already holds what csaw would write
+				// there is nothing to ask.
+				action := ConflictOverwrite
+				if !same && !SameAsEntry(targetPath, entry) {
+					action, err = resolver.Resolve(Conflict{
+						RelativePath: entry.RelativePath,
+						SourceName:   entry.SourceName,
+						SourcePath:   entry.FullPath,
+						TargetPath:   targetPath,
+					})
+					if err != nil {
+						return result, err
+					}
+				}
+				if action == ConflictSkip {
+					result.Skipped++
+					continue
+				}
 
-			if err := os.Remove(targetPath); err != nil {
-				return result, err
+				stat, err := os.Stat(targetPath)
+				if err == nil && stat.IsDir() {
+					return result, fmt.Errorf("cannot overwrite directory target for %s", entry.RelativePath)
+				}
+
+				switch {
+				case mine:
+					// A file csaw mounted from another source. Nothing
+					// of the user's is in it.
+					if err := os.Remove(targetPath); err != nil {
+						return result, err
+					}
+				case edited || aside:
+					// The original for this path is already kept, or
+					// never existed, and it is what unmount must bring
+					// back. What is here came later, so it goes with the
+					// edited files instead of taking the original's place.
+					info, err := os.Lstat(targetPath)
+					if err != nil {
+						return result, err
+					}
+					if !info.Mode().IsRegular() {
+						return result, fmt.Errorf("%s holds something that is not a plain file, and csaw already keeps a record for that path in %s. Move what is there out of the way and mount again", entry.RelativePath, runtime.StashDirName)
+					}
+					kept, err := workspace.StashModified(projectRoot, entry.RelativePath)
+					if err != nil {
+						return result, err
+					}
+					result.KeptModified = append(result.KeptModified, kept)
+				default:
+					// The project's own file: set aside as the original
+					// and brought back on unmount.
+					if err := workspace.StashFile(store, projectRoot, entry.RelativePath, entry.FullPath); err != nil {
+						return result, err
+					}
+					result.Stashed++
+					stashed = true
+
+					if err := os.Remove(targetPath); err != nil {
+						return result, err
+					}
+				}
 			}
 		} else if !os.IsNotExist(err) {
 			return result, err
@@ -359,6 +433,75 @@ func alreadyMounted(lm linkmode.Mode, mode MountMode, targetPath string, entry S
 	}
 	healthy, _ := linkmode.Verify(lm, targetPath, entry.FullPath, runtime.PathsEqual)
 	return healthy
+}
+
+// mountedEntryAt returns the mount state's entry for relativePath: csaw's
+// record that it placed a file there.
+func mountedEntryAt(state workspace.MountState, relativePath string) (workspace.MountedStateEntry, bool) {
+	want := runtime.NormalizeRegistryPath(relativePath)
+	for _, entry := range state.Entries {
+		if runtime.NormalizeRegistryPath(entry.RelativePath) == want {
+			return entry, true
+		}
+	}
+	return workspace.MountedStateEntry{}, false
+}
+
+// originalAside reports whether csaw is already keeping an original it
+// moved out of relativePath to make room.
+func originalAside(manifest workspace.Manifest, relativePath string) bool {
+	if _, ok := manifest[relativePath]; ok {
+		return true
+	}
+	_, ok := manifest[runtime.NormalizeRegistryPath(relativePath)]
+	return ok
+}
+
+// untouchedPlacement reports whether targetPath still holds exactly what
+// csaw recorded placing there: the same bytes for a copy, the link for a
+// linked file.
+func untouchedPlacement(lm linkmode.Mode, targetPath string, placed workspace.MountedStateEntry) bool {
+	if placed.IsMerge() {
+		return false
+	}
+	if !placed.IsCopy() {
+		return linkmode.IsLink(lm, targetPath, placed.SourcePath)
+	}
+	info, err := os.Lstat(targetPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	actualHash, err := workspace.FileSHA256(targetPath)
+	return err == nil && actualHash == placed.ContentSHA256
+}
+
+// editedPlacement reports whether targetPath holds a copy csaw placed that
+// has been changed since. Call it after untouchedPlacement said no.
+func editedPlacement(targetPath string, placed workspace.MountedStateEntry) bool {
+	if placed.IsMerge() || !placed.IsCopy() {
+		return false
+	}
+	info, err := os.Lstat(targetPath)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// SameAsEntry reports whether targetPath is a plain file that already holds
+// exactly what mounting entry would put there. Such a file is never a
+// question for the user, in either mount mode.
+func SameAsEntry(targetPath string, entry SourceEntry) bool {
+	info, err := os.Lstat(targetPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	actualHash, err := workspace.FileSHA256(targetPath)
+	if err != nil {
+		return false
+	}
+	if entry.Generated {
+		return actualHash == workspace.ContentSHA256([]byte(entry.Content))
+	}
+	sourceHash, err := workspace.FileSHA256(entry.FullPath)
+	return err == nil && actualHash == sourceHash
 }
 
 func Unmount(projectRoot string, selection Selection) (Result, error) {

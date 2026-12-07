@@ -350,11 +350,118 @@ func TestRestoreFileRefusesALinkInTheStash(t *testing.T) {
 		t.Skipf("symlinks not available: %v", err)
 	}
 
+	// Without a record in the manifest it is not an original at all.
+	if restored, err := RestoreFile(store, project, "NOTES.md"); err != nil || restored {
+		t.Fatalf("RestoreFile() = %v, %v; an unrecorded stash entry should be left alone", restored, err)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "NOTES.md")); err == nil {
+		t.Fatal("the content behind the link was copied into the project")
+	}
+
+	// With a record, the link is refused rather than read through.
+	if err := store.WriteManifest(project, Manifest{"NOTES.md": {StashedAt: "2026-01-01T00:00:00Z"}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := RestoreFile(store, project, "NOTES.md"); err == nil || !strings.Contains(err.Error(), "not a plain file") {
 		t.Fatalf("RestoreFile() = %v, want a refusal", err)
 	}
 	if _, err := os.Lstat(filepath.Join(project, "NOTES.md")); err == nil {
 		t.Fatal("the content behind the link was copied into the project")
+	}
+}
+
+// Restoring an original clears it out of the stash. Before the fix the copy
+// stayed, the stash folder stayed with it, and a later unmount put the copy
+// back into a project that had since removed the file.
+func TestRestoreFileRemovesTheStashedCopyAndIsNotRepeated(t *testing.T) {
+	project := t.TempDir()
+	store := FileStateStore{}
+	target := filepath.Join(project, ".claude", "rules", "go.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StashFile(store, project, ".claude/rules/go.md", "/source/rules/go.md"); err != nil {
+		t.Fatalf("StashFile() error = %v", err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+
+	restored, err := RestoreFile(store, project, ".claude/rules/go.md")
+	if err != nil || !restored {
+		t.Fatalf("RestoreFile() = %v, %v", restored, err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "mine" {
+		t.Fatalf("restored content = %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(StashDir(project), ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("the stashed copy and its empty folders should be gone (err %v)", err)
+	}
+	if err := CleanupStash(store, project); err != nil {
+		t.Fatalf("CleanupStash() error = %v", err)
+	}
+	if _, err := os.Lstat(StashDir(project)); !os.IsNotExist(err) {
+		t.Fatalf("with everything restored the stash folder should be gone (err %v)", err)
+	}
+
+	// The project removes the file. Nothing is recorded, so nothing comes back.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := RestoreFile(store, project, ".claude/rules/go.md"); err != nil || restored {
+		t.Fatalf("second RestoreFile() = %v, %v; want nothing to restore", restored, err)
+	}
+}
+
+// A copy an earlier csaw left in the stash after restoring it has no record
+// in the manifest. It must not be put back a second time.
+func TestRestoreFileIgnoresACopyTheManifestDoesNotRecord(t *testing.T) {
+	project := t.TempDir()
+	store := FileStateStore{}
+	leftover := filepath.Join(StashDir(project), "AGENTS.md")
+	if err := os.MkdirAll(filepath.Dir(leftover), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leftover, []byte("an old original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteManifest(project, Manifest{}); err != nil {
+		t.Fatal(err)
+	}
+
+	restored, err := RestoreFile(store, project, "AGENTS.md")
+	if err != nil || restored {
+		t.Fatalf("RestoreFile() = %v, %v; want nothing restored", restored, err)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("a file the project does not have was put into it (err %v)", err)
+	}
+	if got, _ := os.ReadFile(leftover); string(got) != "an old original" {
+		t.Fatal("the leftover copy is not csaw's to delete; it should still be there")
+	}
+}
+
+// A record whose copy is gone has nothing to restore and is dropped, so the
+// path is not treated as having an original kept from then on.
+func TestRestoreFileDropsARecordWhoseCopyIsGone(t *testing.T) {
+	project := t.TempDir()
+	store := FileStateStore{}
+	if err := os.MkdirAll(StashDir(project), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteManifest(project, Manifest{"AGENTS.md": {StashedAt: "2026-01-01T00:00:00Z"}}); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreFile(store, project, "AGENTS.md")
+	if err != nil || restored {
+		t.Fatalf("RestoreFile() = %v, %v", restored, err)
+	}
+	manifest, err := store.ReadManifest(project)
+	if err != nil || len(manifest) != 0 {
+		t.Fatalf("the record should be dropped: %#v, err %v", manifest, err)
 	}
 }
 

@@ -426,7 +426,17 @@ func TestInitDoesNotRunGitInitThroughALinkToNothing(t *testing.T) {
 
 	// A .git that links to a repository that exists is left to git, as
 	// before: nothing is initialised and the starter files are written.
+	// The link is made again once its target exists, because Windows
+	// settles when a link is created whether it leads to a file or a
+	// folder, and one made before the folder existed never resolves.
+	gitLink := filepath.Join(dir, ".git")
+	if err := os.Remove(gitLink); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(outside, "planted-gitdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "planted-gitdir"), gitLink); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Init(context.Background(), g, dir, "", ""); err != nil {
@@ -436,5 +446,84 @@ func TestInitDoesNotRunGitInitThroughALinkToNothing(t *testing.T) {
 		if len(call) > 1 && call[1] == "init" {
 			t.Fatalf("git init ran although .git exists: %v", call)
 		}
+	}
+}
+
+// A source started from a project's own files holds those files, not
+// csaw's samples next to them.
+func TestInitWithAdoptDoesNotSeedSampleFiles(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("project rules"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	registryDir := filepath.Join(t.TempDir(), "adopted")
+
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, registryDir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	if len(result.AdoptedFiles) != 1 || result.AdoptedFiles[0] != "AGENTS.md" {
+		t.Fatalf("AdoptedFiles = %v", result.AdoptedFiles)
+	}
+	for _, sample := range []string{"skills/code-review/SKILL.md", "skills/commit-message/SKILL.md"} {
+		if _, err := os.Lstat(filepath.Join(registryDir, filepath.FromSlash(sample))); !os.IsNotExist(err) {
+			t.Errorf("%s is a csaw sample and should not be in a source made from a project's files (err %v)", sample, err)
+		}
+	}
+	if content, _ := os.ReadFile(filepath.Join(registryDir, "AGENTS.md")); string(content) != "project rules" {
+		t.Fatalf("AGENTS.md = %q, want the project's", content)
+	}
+	for _, every := range []string{"csaw.yml", ".csawignore"} {
+		if _, err := os.Stat(filepath.Join(registryDir, every)); err != nil {
+			t.Errorf("every source has %s: %v", every, err)
+		}
+	}
+}
+
+// With nothing to adopt, the user still gets a source they can mount.
+func TestInitWithAdoptWritesTheStarterWhenTheProjectHasNothing(t *testing.T) {
+	project := t.TempDir()
+	registryDir := filepath.Join(t.TempDir(), "adopted")
+
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, registryDir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	if len(result.AdoptedFiles) != 0 {
+		t.Fatalf("AdoptedFiles = %v, want none", result.AdoptedFiles)
+	}
+	for _, starter := range []string{"AGENTS.md", "skills/code-review/SKILL.md", "csaw.yml"} {
+		if _, err := os.Stat(filepath.Join(registryDir, filepath.FromSlash(starter))); err != nil {
+			t.Errorf("starter file %s missing: %v", starter, err)
+		}
+	}
+}
+
+// Init never overwrites a file. A csaw.yml that was in the directory is
+// the user's profiles; before the fix adopting into such a directory
+// replaced it with a generated one.
+func TestInitWithAdoptLeavesAnExistingProfileFileAlone(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("project rules"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	registryDir := t.TempDir()
+	mine := "backend:\n  include:\n    - rules/**\n"
+	if err := os.WriteFile(filepath.Join(registryDir, "csaw.yml"), []byte(mine), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	result, err := InitWithAdopt(context.Background(), &recordingGit{}, registryDir, "", project)
+	if err != nil {
+		t.Fatalf("InitWithAdopt() error = %v", err)
+	}
+	if content, _ := os.ReadFile(filepath.Join(registryDir, "csaw.yml")); string(content) != mine {
+		t.Fatalf("csaw.yml was overwritten:\n%s", content)
+	}
+	if !result.ProfileKept {
+		t.Fatal("the result should say the profile file was kept, so the user is told to add the adopted paths")
+	}
+	if len(result.AdoptedFiles) != 1 {
+		t.Fatalf("AdoptedFiles = %v, want AGENTS.md", result.AdoptedFiles)
 	}
 }

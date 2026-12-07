@@ -84,6 +84,10 @@ type FileReport struct {
 	// Detail is the precise mount state when the file is not ok, as
 	// listed under "Mount states" in the reference.
 	Detail string `json:"detail,omitempty"`
+	// TrackedByGit is true when git tracks the path in the project, so
+	// csaw cannot hide it and git shows it as changed whenever what is
+	// mounted differs from the commit.
+	TrackedByGit bool `json:"tracked_by_git,omitempty"`
 }
 
 type Counts struct {
@@ -122,6 +126,17 @@ func (r Report) NeedsAttention() int {
 		count += r.Summary.Behind
 	}
 	return count
+}
+
+// TrackedByGit lists the mounted paths git tracks in the project.
+func (r Report) TrackedByGit() []string {
+	var paths []string
+	for _, file := range r.Files {
+		if file.TrackedByGit {
+			paths = append(paths, file.Path)
+		}
+	}
+	return paths
 }
 
 // JSON renders the report for scripts.
@@ -213,6 +228,18 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		}
 	}
 	sort.Slice(report.Files, func(i, j int) bool { return report.Files[i].Path < report.Files[j].Path })
+
+	mountedPaths := make([]string, 0, len(report.Files))
+	for _, file := range report.Files {
+		mountedPaths = append(mountedPaths, file.Path)
+	}
+	tracked := map[string]bool{}
+	for _, path := range workspace.GitTracked(projectRoot, mountedPaths) {
+		tracked[path] = true
+	}
+	for i := range report.Files {
+		report.Files[i].TrackedByGit = tracked[report.Files[i].Path]
+	}
 
 	if manifest, err := (workspace.FileStateStore{}).ReadManifest(projectRoot); err == nil {
 		report.Summary.Stashed = len(manifest)

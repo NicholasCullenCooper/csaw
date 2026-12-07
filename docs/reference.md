@@ -8,7 +8,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 
 | Command | Does |
 |---|---|
-| `csaw init [dir]` | Create a source: `csaw.yml`, `.csawignore`, `AGENTS.md`, two starter skills, `git init`, and a first commit when it created the repository. Never overwrites files. Flags: `--preset <name>`, `--list-presets`, `--adopt` (import AI files from the current project), `--name`. |
+| `csaw init [dir]` | Create a source: `csaw.yml`, `.csawignore`, `AGENTS.md`, two starter skills, `git init`, and a first commit when it created the repository. Never overwrites files. Flags: `--preset <name>`, `--list-presets`, `--adopt` (start from the AI files in the current project: they are copied in, the starter `AGENTS.md` and skills are left out, and a `csaw.yml` already there is kept), `--name`. |
 | `csaw source add <name> <path-or-url>` | Register a source. Accepts a local path, a git URL, or `gh:`/`gl:`/`bb:org/repo[#ref]`. Remote sources are cloned immediately. Flag: `--priority <n>`. |
 | `csaw source list` | List registered sources. |
 | `csaw source remove <name>` | Unregister a source. |
@@ -41,8 +41,8 @@ Flags shared by `use` and `mount`:
 | `--kind <kinds>` | Only these kinds: `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, `ignore`. |
 | `--mode copy\|symlink` | Placement mode, overriding config. Default `copy`. |
 | `--keep` | Add to the current mount instead of replacing it. |
-| `--force` | Stash conflicting existing files and mount over them. |
-| `--skip-conflicts` | Leave conflicting existing files alone. |
+| `--force` | Mount over files that are in the way. They are kept in `.csaw-stash/` and come back on unmount. Not needed for a file that already holds what would be mounted; see [Rules](#rules). |
+| `--skip-conflicts` | Leave files that are in the way as they are and mount the rest. |
 | `--exclude <glob>` | Leave out matching files (repeatable). |
 | `--include-experimental` | Include paths under an `experimental/` folder. |
 | `--include-ignored` | Include paths matched by `.csawignore`. |
@@ -239,6 +239,7 @@ Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed 
 | `files[].kind` | `instruction`, `rule`, `agent`, `skill`, `hook`, `mcp`, `ignore`, or `other`. |
 | `files[].needs` | `ok`; `behind` (source has a newer version, `csaw update` takes it); `edited` (changed in the project, csaw won't overwrite it); `repairable` (missing or unlinked, `csaw update` restores it); `broken` (anything else). |
 | `files[].detail` | The exact [mount state](#mount-states) when `needs` is not `ok`. |
+| `files[].tracked_by_git` | `true` when git tracks the path in the project, so csaw can't hide it and git shows a change whenever the mounted copy differs from the commit. Left out otherwise. |
 | `summary.stashed` | Project files csaw moved aside to mount over them. |
 | `lock.state` | `none` (no lock), `unmounted` (a lock and nothing mounted), `match`, or `differs`. `lock.differences` lists each difference when it differs. |
 
@@ -293,6 +294,8 @@ A file that is `stale`, or `missing-source` with its copy intact, is exactly wha
 - **Files in a source.** A file csaw mounts, refreshes, forks, or exports must be a plain file inside its source. So must the files csaw reads as a source's configuration: `csaw.yml`, `.csawignore`, `vendor.lock.yaml`, `hooks/hooks.json`, and the fragments under `mcp/`. A symlink in a source is read as the file it points at when that file is inside the same source, and refused when it leads outside or points at a folder. `csaw init --adopt` applies the same test to the project it copies from, and leaves such a file out.
 - **Writing into a source.** `csaw vendor`, `csaw fork`, and `csaw promote` write into a source, and a source's `csaw.yml` and `vendor.lock.yaml` are written by whoever can push to it. A vendor name must be one plain folder name: no separator, not `.` or `..`, no leading dot or dash. A vendor URL and ref are checked like a lock's before they reach git. Every path is held to the rule a project's paths are: no `..`, no folder on the way that is a link out of the source, nothing in `.git`, and a link at the path itself is replaced, not followed. A `vendor.lock.yaml` that lists a name or path outside those rules is refused.
 - **Files csaw merges into.** Hooks are merged into a tool's hooks file and MCP servers into `.codex/config.toml`, and the result is written as a real file. If the file there is a symlink, csaw refuses instead of reading through it, so the content of whatever the link points at is not copied into the project. On unmount a link found where csaw's merged file was is left alone.
+- **Files in the way.** A file at a path csaw would write is csaw's own only when csaw has a record of placing it. Anything else is the project's: csaw moves it into `.csaw-stash/`, records it in `manifest.json`, and puts it back when the path is unmounted. It does that without asking when the file already holds exactly what would be mounted; otherwise it asks, or in a non-interactive run stops before changing anything unless `--force` or `--skip-conflicts` is given. An original stays aside while its path is mounted, so replacing a mount never asks again and never puts a mounted copy in the original's place. Restoring an original removes it from the stash, and only what the manifest records is ever restored.
+- **Tracked paths.** `info/exclude` has no effect on a path git already tracks. csaw mounts over one all the same, reports it when it mounts, and lists it in `csaw status` and as `files[].tracked_by_git`.
 - **Displaced links.** When the file csaw moves aside to mount over is a symlink, it records what the link points at in `.csaw-stash/manifest.json` (`link_target`) and copies nothing; unmount makes the link again.
 - **Export output.** `csaw export` writes only inside `--out`. When the folder already exists, a folder in it that is a link out of it (`plugins`, `.claude-plugin`, one plugin's folder) is refused, and a link where a file goes is replaced, not written through.
 - **Vendored links.** A link in a vendored repository is copied as the file it points at when that file is in the same repository, and left out otherwise. `csaw vendor sync` lists what it left out.

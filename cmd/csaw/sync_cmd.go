@@ -185,6 +185,7 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 	fmt.Fprintf(out, "%s synced to %s: %d %s from %s, for %s\n",
 		output.SymbolOK, lock.RelPath, len(state.Entries), pluralize("file", len(state.Entries)),
 		strings.Join(state.UsedSources(), ", "), strings.Join(locked.Tools, ", "))
+	noteGitTrackedMounts(cmd, projectRoot, state)
 	return nil
 }
 
@@ -231,6 +232,7 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s mounted the main checkout's context in this worktree: %d %s from %s\n",
 		output.SymbolOK, len(state.Entries), pluralize("file", len(state.Entries)), strings.Join(state.UsedSources(), ", "))
+	noteGitTrackedMounts(cmd, projectRoot, state)
 	return nil
 }
 
@@ -249,6 +251,10 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		}
 	}
 
+	setAside, err := setAsidePaths(projectRoot, current)
+	if err != nil {
+		return mount.Result{}, nil, err
+	}
 	var kept []string
 	if len(current.Entries) > 0 {
 		removed, err := mount.Unmount(projectRoot, mount.Selection{})
@@ -257,8 +263,8 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		}
 		kept = removed.KeptModified
 	}
-	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force}, apply)
-	return result, kept, err
+	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force, setAside: setAside}, apply)
+	return result, append(kept, result.KeptModified...), err
 }
 
 // mountMatchesLock reports whether the project already holds exactly what

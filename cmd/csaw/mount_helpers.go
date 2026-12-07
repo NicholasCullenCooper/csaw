@@ -30,6 +30,10 @@ type promptConflictResolver struct {
 	cmd      *cobra.Command
 	forceAll bool
 	skipAll  bool
+	// setAside holds the paths whose originals the mount being replaced
+	// had already moved aside. The user settled those when they were first
+	// mounted over, so replacing the mount does not ask again.
+	setAside map[string]bool
 }
 
 func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.ConflictAction, error) {
@@ -39,14 +43,17 @@ func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.Conflict
 	if r.skipAll {
 		return mount.ConflictSkip, nil
 	}
+	if r.setAside[runtime.NormalizeRegistryPath(conflict.RelativePath)] {
+		return mount.ConflictOverwrite, nil
+	}
 
 	if !isInteractive() {
-		return "", fmt.Errorf("conflict requires interaction for %s; rerun with --force or --skip-conflicts", conflict.RelativePath)
+		return "", inTheWayError([]string{conflict.RelativePath}, false)
 	}
 
 	reader := bufio.NewReader(os.Stdin)
 	for {
-		fmt.Fprintf(r.cmd.OutOrStdout(), "%s already exists. [o]verwrite [s]kip [d]iff > ", conflict.RelativePath)
+		fmt.Fprintf(r.cmd.OutOrStdout(), "%s is already here and csaw did not put it there.\n  [o]verwrite (yours is kept in %s and comes back on csaw unmount)  [s]kip  [d]iff > ", conflict.RelativePath, runtime.StashDirName)
 		answer, err := reader.ReadString('\n')
 		if err != nil {
 			return "", err
@@ -81,20 +88,78 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 	if err != nil || len(conflicts) == 0 {
 		return err
 	}
-	return fmt.Errorf("conflict requires interaction for %s; rerun with --force or --skip-conflicts", strings.Join(conflicts, ", "))
+	return inTheWayError(conflicts, true)
+}
+
+// noteGitTrackedMounts says so when git tracks files csaw has just mounted
+// over. csaw hides what it mounts through git's exclude file, which does
+// nothing for a tracked path, so without this the first the user hears of
+// it is a change in git status they did not make. Hook merges are left
+// out: those go into a file that is the user's own to track.
+func noteGitTrackedMounts(cmd *cobra.Command, projectRoot string, state workspace.MountState) {
+	var placed []string
+	for _, entry := range state.Entries {
+		if entry.IsMerge() || entry.RelativePath == "" {
+			continue
+		}
+		placed = append(placed, entry.RelativePath)
+	}
+	tracked := workspace.GitTracked(projectRoot, placed)
+	if len(tracked) == 0 {
+		return
+	}
+	it, copyWord := "them", "a mounted copy"
+	if len(tracked) == 1 {
+		it, copyWord = "it", "the mounted copy"
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s git tracks %d %s csaw mounted over (%s). csaw can't hide a tracked file, so git shows a change whenever %s differs from the commit. If this project now takes %s from the source, stop tracking %s: git rm --cached <path>, then commit\n",
+		output.SymbolWarn, len(tracked), pluralize("file", len(tracked)), summarizePaths(tracked), copyWord, it, it)
+}
+
+// inTheWayError is what an unattended mount says when it would have to ask
+// about files it did not place. untouched is true when the check ran before
+// anything was written.
+func inTheWayError(paths []string, untouched bool) error {
+	subject, over, kept, left := "these paths hold", "them", "the originals are kept in %s and come back", "them as they are"
+	if len(paths) == 1 {
+		subject, over, kept, left = "this path holds", "it", "the original is kept in %s and comes back", "it as it is"
+	}
+	nothing := ""
+	if untouched {
+		nothing = " Nothing was changed."
+	}
+	return fmt.Errorf("%s something csaw did not put there: %s.%s Rerun with --force to mount over %s ("+kept+" on csaw unmount), or with --skip-conflicts to leave %s and mount the rest",
+		subject, strings.Join(paths, ", "), nothing, over, runtime.StashDirName, left)
+}
+
+// setAsidePaths lists the mounted paths whose originals csaw has already
+// moved aside in this project. Replacing the mount keeps them aside: the
+// original goes back only when the path is no longer mounted.
+func setAsidePaths(projectRoot string, state workspace.MountState) (map[string]bool, error) {
+	manifest, err := workspace.FileStateStore{}.ReadManifest(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	paths := map[string]bool{}
+	for _, entry := range state.Entries {
+		rel := runtime.NormalizeRegistryPath(entry.RelativePath)
+		if _, ok := manifest[rel]; ok {
+			paths[rel] = true
+		} else if _, ok := manifest[entry.RelativePath]; ok {
+			paths[rel] = true
+		}
+	}
+	return paths, nil
 }
 
 // unattendedConflicts lists the project paths where replacing the current
 // mount with entries would need a decision from the user: a file csaw did
-// not put there, a mounted file that was edited, or a stashed original
-// that would come back in the way.
+// not put there, or a mounted path that now holds something else. Two
+// things need no decision. A file that already holds exactly what would be
+// mounted is set aside and comes back on unmount. And an original the
+// current mount already moved aside stays aside while its path is still
+// mounted: the user settled that the first time.
 func unattendedConflicts(projectRoot string, entries []mount.SourceEntry, currentState workspace.MountState) ([]string, error) {
-
-	store := workspace.FileStateStore{}
-	manifest, err := store.ReadManifest(projectRoot)
-	if err != nil {
-		return nil, err
-	}
 
 	mounted := make(map[string]workspace.MountedStateEntry, len(currentState.Entries))
 	for _, entry := range currentState.Entries {
@@ -118,15 +183,14 @@ func unattendedConflicts(projectRoot string, entries []mount.SourceEntry, curren
 			} else if !os.IsNotExist(err) {
 				return nil, err
 			}
-			if _, restoresOriginal := manifest[relPath]; restoresOriginal {
-				conflicts[relPath] = true
-			}
 			continue
 		}
 
 		targetPath := filepath.Join(projectRoot, filepath.FromSlash(relPath))
 		if _, err := os.Lstat(targetPath); err == nil {
-			conflicts[relPath] = true
+			if !mount.SameAsEntry(targetPath, entry) {
+				conflicts[relPath] = true
+			}
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}

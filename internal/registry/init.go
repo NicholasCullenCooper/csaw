@@ -110,7 +110,15 @@ When writing commit messages:
 // When Init creates the git repository, it also commits the scaffold so the
 // new source starts clean.
 func Init(ctx context.Context, g git.Git, dir string, name string, preset string) (InitResult, error) {
-	result, created, err := scaffold(ctx, g, dir, name, preset)
+	files := defaultStarterFiles()
+	if preset != "" {
+		p, ok := GetPreset(preset)
+		if !ok {
+			return InitResult{}, fmt.Errorf("unknown preset %q (run `csaw init --list-presets` to see options)", preset)
+		}
+		files = p.Files
+	}
+	result, created, err := scaffold(ctx, g, dir, name, files)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -120,9 +128,9 @@ func Init(ctx context.Context, g git.Git, dir string, name string, preset string
 	return result, nil
 }
 
-// scaffold writes the starter files and runs `git init` if needed. It
-// reports whether it created the repository.
-func scaffold(ctx context.Context, g git.Git, dir string, name string, preset string) (InitResult, bool, error) {
+// scaffold writes files, the starter set for a new source, and runs
+// `git init` if needed. It reports whether it created the repository.
+func scaffold(ctx context.Context, g git.Git, dir string, name string, files map[string]string) (InitResult, bool, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return InitResult{}, false, err
@@ -134,15 +142,6 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, preset st
 
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		return InitResult{}, false, err
-	}
-
-	files := defaultStarterFiles()
-	if preset != "" {
-		p, ok := GetPreset(preset)
-		if !ok {
-			return InitResult{}, false, fmt.Errorf("unknown preset %q (run `csaw init --list-presets` to see options)", preset)
-		}
-		files = p.Files
 	}
 
 	// The directory may be one someone else filled: a clone the user was
@@ -221,6 +220,17 @@ func commitScaffold(ctx context.Context, g git.Git, result *InitResult) {
 	result.Committed = true
 }
 
+// adoptStarterFiles is what `csaw init --adopt` writes besides the files it
+// adopts: the two files every source has. The sample instructions and
+// skills are left out, because the project's own files are the content and
+// samples would sit in the new source as skills nobody there wrote.
+func adoptStarterFiles() map[string]string {
+	return map[string]string{
+		"csaw.yml":    starterProfile,
+		".csawignore": starterIgnore,
+	}
+}
+
 // defaultStarterFiles is the file set used when `csaw init` is run with no
 // `--preset` flag. Preserves the historical scaffold (csaw.yml, .csawignore,
 // AGENTS.md, code-review + commit-message skills).
@@ -242,6 +252,10 @@ type AdoptResult struct {
 	// something outside the project. A registry is meant to be shared, so
 	// it takes the project's own files and nothing a link there points at.
 	SkippedLinks []string
+	// ProfileKept is true when the directory already had a csaw.yml. Init
+	// never overwrites a file, so the adopted files were not added to a
+	// profile and the user has to list them in one.
+	ProfileKept bool
 }
 
 // InitWithAdopt scaffolds a registry and adopts AI config files from a project.
@@ -253,49 +267,49 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		return AdoptResult{}, err
 	}
 
-	adoptable := mount.ScanAdoptableFiles(projectRoot)
-	preExisting := make(map[string]bool, len(adoptable))
-	for _, file := range adoptable {
+	// Settle what will be adopted before anything is written: a file the
+	// directory already holds is kept, and a link out of the project is
+	// left out and reported.
+	var toAdopt []mount.AdoptableFile
+	var skippedLinks []string
+	for _, file := range mount.ScanAdoptableFiles(projectRoot) {
 		destPath := filepath.Join(absDir, filepath.FromSlash(file.RegistryPath))
 		if _, err := os.Stat(destPath); err == nil {
-			preExisting[file.RegistryPath] = true
-		} else if err != nil && !os.IsNotExist(err) {
+			continue
+		} else if !os.IsNotExist(err) {
 			return AdoptResult{}, err
 		}
+		srcPath := filepath.Join(projectRoot, filepath.FromSlash(file.ProjectPath))
+		if _, inside, err := workspace.RegularFileInside(projectRoot, srcPath); err != nil || !inside {
+			skippedLinks = append(skippedLinks, file.ProjectPath)
+			continue
+		}
+		toAdopt = append(toAdopt, file)
 	}
 
-	initResult, created, err := scaffold(ctx, g, dir, name, "")
+	// Lstat: a csaw.yml that is a link to nothing is still something that
+	// is already there, and scaffold will leave it alone too.
+	_, statErr := os.Lstat(filepath.Join(absDir, "csaw.yml"))
+	hadProfile := statErr == nil
+
+	files := defaultStarterFiles()
+	if len(toAdopt) > 0 {
+		files = adoptStarterFiles()
+	}
+	initResult, created, err := scaffold(ctx, g, dir, name, files)
 	if err != nil {
 		return AdoptResult{}, err
 	}
 
-	if len(adoptable) == 0 {
-		if created {
-			commitScaffold(ctx, g, &initResult)
-		}
-		return AdoptResult{InitResult: initResult}, nil
-	}
-
-	var adopted, skippedLinks []string
-	for _, file := range adoptable {
+	var adopted []string
+	for _, file := range toAdopt {
 		// Inside the new source even if the folder it was made in already
 		// held a link.
 		destPath, err := workspace.SourcePath(initResult.Path, file.RegistryPath)
 		if err != nil {
 			return AdoptResult{}, err
 		}
-
-		// Preserve files that existed before init. Starter files created by Init
-		// are overwritten by project-owned context during adoption.
-		if preExisting[file.RegistryPath] {
-			continue
-		}
-
 		srcPath := filepath.Join(projectRoot, filepath.FromSlash(file.ProjectPath))
-		if _, inside, err := workspace.RegularFileInside(projectRoot, srcPath); err != nil || !inside {
-			skippedLinks = append(skippedLinks, file.ProjectPath)
-			continue
-		}
 
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 			return AdoptResult{}, err
@@ -311,10 +325,16 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		adopted = append(adopted, file.RegistryPath)
 	}
 
-	// Generate a profile covering all adopted files
-	if len(adopted) > 0 {
+	// Write a profile covering the adopted files in place of the starter
+	// one scaffold just wrote. A csaw.yml that was there before is the
+	// user's and is left as it is.
+	profileKept := hadProfile && len(adopted) > 0
+	if len(adopted) > 0 && !hadProfile {
 		profileContent := generateAdoptProfile(adopted)
-		profilePath := filepath.Join(initResult.Path, "csaw.yml")
+		profilePath, err := workspace.SourcePath(initResult.Path, "csaw.yml")
+		if err != nil {
+			return AdoptResult{}, err
+		}
 		if err := runtime.WriteFileAtomic(profilePath, []byte(profileContent), 0o644); err != nil {
 			return AdoptResult{}, err
 		}
@@ -323,7 +343,7 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 	if created {
 		commitScaffold(ctx, g, &initResult)
 	}
-	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks}, nil
+	return AdoptResult{InitResult: initResult, AdoptedFiles: adopted, SkippedLinks: skippedLinks, ProfileKept: profileKept}, nil
 }
 
 func generateAdoptProfile(files []string) string {

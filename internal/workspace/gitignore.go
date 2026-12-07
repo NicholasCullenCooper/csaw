@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -72,4 +73,41 @@ func isExcludeFile(projectRoot string, source string) bool {
 	}
 	excludePath, err := ExcludePath(projectRoot)
 	return err == nil && samePath(candidate, excludePath)
+}
+
+// GitTracked returns which of relativePaths git tracks in the project,
+// committed or staged, sorted. csaw hides what it mounts through git's
+// exclude file, and git ignores that file for a path it already tracks, so
+// these are the mounted paths git still shows changes to. It returns
+// nothing when the project is not a git checkout or git is not installed.
+func GitTracked(projectRoot string, relativePaths []string) []string {
+	// Asked in batches so a large mount stays under the length an
+	// operating system allows for one command line.
+	const batch = 100
+	seen := map[string]bool{}
+	for start := 0; start < len(relativePaths); start += batch {
+		end := min(start+batch, len(relativePaths))
+		args := []string{"ls-files", "-z", "--"}
+		for _, path := range relativePaths[start:end] {
+			// literal: a mounted path is a name, never a pattern.
+			args = append(args, ":(literal)"+filepath.ToSlash(path))
+		}
+		cmd := exec.Command("git", args...)
+		cmd.Dir = projectRoot
+		out, err := cmd.Output()
+		if err != nil {
+			return nil
+		}
+		for _, name := range strings.Split(string(out), "\x00") {
+			if name != "" {
+				seen[name] = true
+			}
+		}
+	}
+	tracked := make([]string, 0, len(seen))
+	for name := range seen {
+		tracked = append(tracked, name)
+	}
+	sort.Strings(tracked)
+	return tracked
 }

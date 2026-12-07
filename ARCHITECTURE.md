@@ -64,6 +64,7 @@ Three things can disagree: the lock, the mount, and the source checkout.
 
 - csaw removes only what it placed, and never overwrites or deletes a file the user edited; edited copies move to `.csaw-stash/modified/` on unmount.
 - Files displaced by a mount are stashed and restored on unmount.
+- A file at a mounted path is csaw's own only when csaw has a record of placing it: an entry in the mount state, or an original already in the stash manifest. Anything else is the project's and is stashed before it is replaced, even when it holds the same bytes as the source. An original stays stashed while its path is mounted, so re-mounting never stashes a mounted copy in its place; a restore removes the stashed copy, and only what the manifest records is restored.
 - Nothing under a source's `vendor/` directory is ever mounted.
 - Hook and MCP merges touch only entries csaw owns; user content in the same file is left intact.
 - Copy mode needs no symlink privilege on any platform.

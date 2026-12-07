@@ -2,8 +2,10 @@ package profiles
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -61,6 +63,11 @@ func (r *CatalogResolver) Resolve(name string) (Profile, error) {
 	if err == nil {
 		return resolved, nil
 	}
+	// The name itself is not a profile, as opposed to one it extends: say
+	// what is on offer, after the short form below has had its chance.
+	if _, known := r.definitions[name]; !known {
+		err = r.unknownProfile(name)
+	}
 
 	if !strings.Contains(name, "/") {
 		var matches []string
@@ -76,6 +83,43 @@ func (r *CatalogResolver) Resolve(name string) (Profile, error) {
 	}
 
 	return Profile{}, err
+}
+
+// unknownProfile is the error for a profile name nothing defines. It says
+// what the user can ask for instead, because the usual causes are a source
+// that is not registered yet and a mistyped name.
+func (r *CatalogResolver) unknownProfile(name string) error {
+	if len(r.definitions) == 0 {
+		return fmt.Errorf("unknown profile %s: no source on this machine defines a profile. Register one with csaw source add <name> <path-or-url>", name)
+	}
+	names := make([]string, 0, len(r.definitions))
+	for candidate := range r.definitions {
+		names = append(names, candidate)
+	}
+	sort.Strings(names)
+
+	if source, _, qualified := strings.Cut(name, "/"); qualified {
+		var inSource []string
+		for _, candidate := range names {
+			if strings.HasPrefix(candidate, source+"/") {
+				inSource = append(inSource, candidate)
+			}
+		}
+		if len(inSource) > 0 {
+			return fmt.Errorf("unknown profile %s. Source %s has: %s", name, source, listSome(inSource))
+		}
+		return fmt.Errorf("unknown profile %s: no registered source named %s defines a profile. Profiles here: %s", name, source, listSome(names))
+	}
+	return fmt.Errorf("unknown profile %s. Profiles here: %s", name, listSome(names))
+}
+
+// listSome joins up to eight names and says how many it left out.
+func listSome(names []string) string {
+	const most = 8
+	if len(names) <= most {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more (csaw profile list shows them all)", strings.Join(names[:most], ", "), len(names)-most)
 }
 
 func (r *CatalogResolver) All() (map[string]Profile, error) {

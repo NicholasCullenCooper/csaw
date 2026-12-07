@@ -39,6 +39,8 @@ On Windows: `scoop bucket add csaw https://github.com/NicholasCullenCooper/scoop
 csaw init ~/ai-config
 ```
 
+If a project already has an `AGENTS.md` or a `.claude/` folder, run `csaw init ~/ai-config --adopt` inside it to start the source from those files.
+
 **2. Tell csaw which tools you use.** This is saved once per machine.
 
 ```bash
@@ -163,6 +165,10 @@ Claude Code and Codex plugin marketplaces, skills.sh, and APM install *published
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Security
+
+[SECURITY.md](SECURITY.md) says what csaw defends against, what it leaves to you, and how to report a vulnerability.
 
 ## License
 

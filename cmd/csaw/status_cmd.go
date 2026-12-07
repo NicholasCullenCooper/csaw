@@ -98,11 +98,19 @@ whether any mounted file needs a look.
 			if line := driftStatusLine(report); line != "" {
 				label("drift:", output.Warn(line))
 			}
+			if tracked := report.TrackedByGit(); len(tracked) > 0 {
+				label("git:", fmt.Sprintf("tracks %d mounted %s %s", len(tracked), pluralize("path", len(tracked)),
+					output.Faint("("+summarizePaths(tracked)+"; git shows a change whenever one differs from the commit)")))
+			}
 			for _, source := range report.Sources {
 				if source.Mounted == 0 || source.MountedCommit == "" || source.Commit == "" || source.MountedCommit == source.Commit {
 					continue
 				}
 				label("", output.Faint(fmt.Sprintf("%s: mounted from %.12s, checkout is at %.12s", source.Name, source.MountedCommit, source.Commit)))
+			}
+
+			if next := statusNextStep(report, len(names)); next != "" {
+				fmt.Fprintf(out, "\n  %s\n", tui.HintLine("Next:", next))
 			}
 
 			// Surface uncommitted edits in source repos so users see the
@@ -158,6 +166,19 @@ whether any mounted file needs a look.
 
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the status as JSON")
 	return cmd
+}
+
+// statusNextStep is the one command worth running when the project has
+// nothing mounted and the status alone would leave a new user guessing.
+// A lock with nothing mounted already names csaw sync on its own line.
+func statusNextStep(report inspect.Report, registeredSources int) string {
+	if report.Summary.Mounted > 0 || report.Lock.Present {
+		return ""
+	}
+	if registeredSources == 0 {
+		return "csaw init <dir>  to create a source, or  csaw source add <name> <git-url>  to use one that exists"
+	}
+	return "csaw profile list  shows what you can mount here;  csaw use <source>/<profile>  mounts it"
 }
 
 // lockStatusLine says in a few words how the mount relates to the lock and

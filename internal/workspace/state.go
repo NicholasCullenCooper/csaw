@@ -155,22 +155,36 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 	return store.WriteManifest(projectRoot, manifest)
 }
 
+// RestoreFile puts back the original csaw set aside for relativePath, if
+// the manifest records one, and clears it out of the stash.
+//
+// Only what the manifest records is restored. A copy sitting in the stash
+// without a record is not an original of the mount being removed: an
+// earlier csaw restored files without deleting its copy, and putting such
+// a copy back would add a file to a project that has since removed it.
 func RestoreFile(store StateStore, projectRoot string, relativePath string) (bool, error) {
 	stashPath, err := stashedPath(projectRoot, relativePath)
 	if err != nil {
 		return false, err
 	}
 
-	// A link that was set aside comes back as the link it was.
-	recorded, err := store.ReadManifest(projectRoot)
+	manifest, err := store.ReadManifest(projectRoot)
 	if err != nil {
 		return false, err
 	}
-	if entry, ok := recorded[relativePath]; ok && entry.LinkTarget != "" {
-		absolutePath, err := ProjectPath(projectRoot, relativePath)
-		if err != nil {
-			return false, err
-		}
+	key, ok := manifestKey(manifest, relativePath)
+	if !ok {
+		return false, nil
+	}
+	entry := manifest[key]
+
+	absolutePath, err := ProjectPath(projectRoot, relativePath)
+	if err != nil {
+		return false, err
+	}
+
+	// A link that was set aside comes back as the link it was.
+	if entry.LinkTarget != "" {
 		if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
 			return false, err
 		}
@@ -180,20 +194,25 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 		if err := os.Symlink(entry.LinkTarget, absolutePath); err != nil {
 			return false, fmt.Errorf("restore the link %s -> %s: %w", relativePath, entry.LinkTarget, err)
 		}
-		delete(recorded, relativePath)
-		if err := store.WriteManifest(projectRoot, recorded); err != nil {
+		delete(manifest, key)
+		if err := store.WriteManifest(projectRoot, manifest); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
+
 	// csaw stashes plain files. A link in the stash is not one it put
 	// there, and reading through it would copy some other file's content
 	// into the project.
 	if info, err := os.Lstat(stashPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
 		}
-		return false, err
+		// The record outlived the copy. There is nothing to put back, and
+		// a record of an original that is gone would make csaw treat the
+		// path as taken care of from now on.
+		delete(manifest, key)
+		return false, store.WriteManifest(projectRoot, manifest)
 	} else if !info.Mode().IsRegular() {
 		return false, fmt.Errorf("%s is not a plain file, so csaw did not stash it and will not restore from it", stashPath)
 	}
@@ -202,10 +221,6 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 		return false, err
 	}
 
-	absolutePath, err := ProjectPath(projectRoot, relativePath)
-	if err != nil {
-		return false, err
-	}
 	if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
 		return false, err
 	}
@@ -214,16 +229,47 @@ func RestoreFile(store StateStore, projectRoot string, relativePath string) (boo
 		return false, err
 	}
 
-	manifest, err := store.ReadManifest(projectRoot)
-	if err != nil {
-		return false, err
-	}
-	delete(manifest, relativePath)
+	delete(manifest, key)
 	if err := store.WriteManifest(projectRoot, manifest); err != nil {
 		return false, err
 	}
 
+	// The original is back in the project, so the copy has done its job.
+	// Left behind it would keep the stash folder in the project for good.
+	if err := os.Remove(stashPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	removeEmptyStashDirs(projectRoot, filepath.Dir(stashPath))
+
 	return true, nil
+}
+
+// manifestKey finds the manifest's record for relativePath. Records are
+// keyed by the path as it was mounted; the same path written with other
+// separators is the same record.
+func manifestKey(manifest Manifest, relativePath string) (string, bool) {
+	if _, ok := manifest[relativePath]; ok {
+		return relativePath, true
+	}
+	want := runtime.NormalizeRegistryPath(relativePath)
+	for key := range manifest {
+		if runtime.NormalizeRegistryPath(key) == want {
+			return key, true
+		}
+	}
+	return "", false
+}
+
+// removeEmptyStashDirs removes dir and its parents while they are empty,
+// stopping at the stash directory itself.
+func removeEmptyStashDirs(projectRoot string, dir string) {
+	stashDir := StashDir(projectRoot)
+	for dir != stashDir && strings.HasPrefix(dir, stashDir+string(filepath.Separator)) {
+		if err := os.Remove(dir); err != nil {
+			return // not empty, or not ours to remove
+		}
+		dir = filepath.Dir(dir)
+	}
 }
 
 // stashedPath returns where a project path's stashed copy lives, refusing a

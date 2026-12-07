@@ -43,7 +43,25 @@ cd ~/code/my-app && csaw init ~/ai-config --adopt   # import the AI files this p
 
 `csaw init` creates the directory, runs `git init`, and commits the starter files. It never overwrites existing files. Inside a directory that is already a git repository, it leaves committing to you.
 
-`--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/`, agents from `.claude/agents/`, and MCP files such as `.mcp.json`. A file that is a link to something outside the project is left out and named in a warning, because a source is meant to be shared; copy it in yourself if it belongs there.
+`--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/`, agents from `.claude/agents/`, and MCP files such as `.mcp.json`. The source then holds your files and not the starter ones. A `csaw.yml` already in the directory is kept, and csaw tells you to add the adopted paths to it. A file that is a link to something outside the project is left out and named in a warning, because a source is meant to be shared; copy it in yourself if it belongs there.
+
+### Move a project's own files into a source
+
+A project that already commits its `AGENTS.md` or `.claude/` folder can hand them to a source, so other projects and teammates get the same files from one place.
+
+```bash
+cd ~/code/my-app
+csaw init ~/ai-config --adopt             # copy the project's AI files into a new source
+csaw source add ai-config ~/ai-config
+git rm -r AGENTS.md .claude/skills        # the project's copies; the source holds them now
+csaw use ai-config/default                # the same files, mounted from the source
+git add -f .csaw/lock.yml
+git commit -m "Take AI context from ai-config"
+```
+
+For a team, push the source somewhere your teammates can fetch it and register it by that URL before `csaw use`; see [Share a project's context with a team](#share-a-projects-context-with-a-team).
+
+You can skip the `git rm` and try it first. The files in the way hold exactly what the source holds, so `csaw use` mounts over them without asking, and `csaw unmount` puts them back. While git still tracks them, csaw can't hide them: git shows a change whenever the source's copy differs from the commit, and csaw says so when it mounts.
 
 Register a source you didn't create with `init`:
 
@@ -136,9 +154,15 @@ Where files land:
 
 Codex has no folder for rules or agents. If Claude Code isn't among your tools, csaw skips `rules/` and `agents/` files and prints how many it skipped. Put anything Codex must follow in `AGENTS.md`.
 
-**If a file already exists** where csaw wants to write, an interactive run asks what to do. A non-interactive run stops unless you pass `--force` or `--skip-conflicts`. `--force` moves the original into `.csaw-stash/` and restores it on unmount. `--skip-conflicts` leaves the existing file alone.
+**If a file is already there** where csaw wants to write, and csaw did not put it there, csaw never deletes it:
+
+- When it holds exactly what would be mounted, there is nothing to decide. csaw moves it into `.csaw-stash/` and `csaw unmount` puts it back.
+- When it differs, an interactive run asks. A non-interactive run stops before changing anything unless you pass `--force` (move it aside in the same way) or `--skip-conflicts` (leave it and mount the rest).
+- Once a file has been moved aside it stays aside for as long as its path is mounted. Running `csaw use` again, or syncing to a newer lock, doesn't ask a second time, and the file that comes back on unmount is always the one the project had before csaw.
 
 **Git.** Each mounted path is added to `.git/info/exclude` under a `# csaw-managed` marker, so git ignores it. Run `csaw show <path>` to let git see a file, for example to commit it; `csaw hide <path>` reverses that.
+
+The exclude file does nothing for a path git already tracks. When csaw mounts over a tracked file, git shows it as changed whenever the mounted copy differs from the commit; csaw says so when it mounts, and `csaw status` lists those paths. In a project that is moving the file into a source, stop tracking it ([Move a project's own files into a source](#move-a-projects-own-files-into-a-source)). In a repository you don't own, leave it tracked and keep the change out of your commits; `csaw unmount` puts the committed file back.
 
 **Unmounting.** `csaw unmount` removes everything; `csaw unmount .claude/rules` removes only matching paths. Files you edited after mounting are moved to `.csaw-stash/modified/` rather than deleted. Displaced originals are restored. `csaw mount --restore` brings back the last mount.
 
@@ -279,7 +303,7 @@ csaw sync
 - **Commits.** The files come from the commits in the lock. A source checkout that is behind is fast-forwarded to the locked commit. A checkout that is ahead of the lock, or has local changes, is left alone and the locked commit is read beside it, so your other projects are unaffected.
 - **Tools.** The lock's tool list is used, so everyone gets the same files.
 - **Verification.** Every file is checked against the lock's hash before anything in the project changes. If the lock can't be reproduced, sync changes nothing and says why.
-- **Your files.** Copies you edited are kept under `.csaw-stash/modified/`. A file csaw didn't place that is in the way stops sync; `--force` moves it aside and unmount brings it back.
+- **Your files.** Copies you edited are kept under `.csaw-stash/modified/`. A file csaw didn't place that is in the way and differs from the locked one stops sync; `--force` moves it aside and unmount brings it back. One that already matches the lock is moved aside without asking.
 - **The lock.** Never rewritten by sync.
 
 Run it as often as you like. When the mount already matches, it says so and does nothing.
@@ -497,7 +521,7 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Writes into a source stay inside the source.** A source's `csaw.yml` and `vendor.lock.yaml` are files other people can push to. `csaw vendor`, `csaw fork`, `csaw promote`, and `csaw init` refuse a name or path that leaves the source, and don't write through a link committed there. `csaw export` holds the folder it writes into to the same rule.
 - **No file is copied through a link into something you share.** csaw rewrites some files in place: a source's `csaw.yml`, a tool's hooks file, Codex's `config.toml`. If one of those is a link to a file elsewhere, rewriting it would leave a real file holding that other file's content where the next commit or push picks it up. csaw reads a source's own configuration only when it is a file of that source, merges hooks and MCP servers only into a real file, and when it moves a link aside to mount over it, brings back the link, not a copy of what it pointed at.
 - **Asking before fetching.** `csaw sync` registers and clones a source it hasn't seen only after you agree, or when you pass `--yes`.
-- **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced.
+- **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced. A file that was in the project before a mount is there after unmount, whether or not it held the same content as the source, and however many times the mount was replaced in between.
 - **A review step for outside content.** `csaw vendor` keeps third-party files out of every mount until you promote them, and flags hidden characters, embedded hooks, and tool grants.
 
 **What it leaves to you**
@@ -513,7 +537,11 @@ Context files steer an agent that can read your code and run commands, so where 
 | Problem | Fix |
 |---|---|
 | `no sources configured` | `csaw source add <name> <path-or-url>` |
-| `conflict requires interaction` | Rerun with `--force` (stash the existing file) or `--skip-conflicts` |
+| csaw says a path holds something csaw did not put there | A file of yours is where csaw would write, and it differs from the source's. `--force` moves it into `.csaw-stash/` until `csaw unmount` puts it back; `--skip-conflicts` keeps yours and mounts the rest |
+| `git status` shows a mounted file as modified | Git tracks that path, so csaw can't hide it; `csaw status` lists such paths. If the project now takes the file from a source, `git rm --cached <path>` and commit. Otherwise leave it and keep the change out of your commits; `csaw unmount` puts the committed file back |
+| A `.csaw-stash/` folder is still there after `csaw unmount` | It holds mounted files you edited (`modified/`), or copies an earlier csaw left behind after restoring them. Nothing in it is mounted. Look through it and delete it |
+| `unknown profile` | The source isn't registered on this machine, or the name is mistyped. The message lists the profiles there are; `csaw profile list` shows them with their sources |
+| csaw says no tools are set | An unattended mount with no `tools` configured writes only `AGENTS.md` and `.agents/skills`, which Codex reads. `csaw config set tools claude,codex`, then mount again |
 | `ambiguous mount selection` | Two sources provide the same file at the same priority; change one with `csaw source remove` and `csaw source add ... --priority` |
 | Claude Code ignores the instructions | Check that `claude` is in `csaw config get tools` and that `CLAUDE.md` was mounted (`csaw inspect`) |
 | A skill wasn't mounted | Its folder name breaks the naming rule or doesn't match its frontmatter `name`; the mount output says which |
