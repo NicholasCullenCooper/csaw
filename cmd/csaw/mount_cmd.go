@@ -327,6 +327,8 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		forceAll: options.forceAll,
 		skipAll:  options.skipConflicts,
 		setAside: setAside,
+
+		projectRoot: projectRoot,
 	}, applyOptions)
 	for _, path := range append(keptEdits, result.KeptModified...) {
 		output.Warnf("kept your edits at %s", path)

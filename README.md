@@ -69,6 +69,8 @@ my-app/
 
 Open Claude Code or Codex in `my-app` and they pick these up. `git status` lists none of these files.
 
+A repository you don't own usually commits an `AGENTS.md` of its own. csaw stops there and changes nothing until you choose. `csaw use ai-config/default --skip-conflicts` keeps the project's instructions and mounts your skills, rules, and agents around them, and git has nothing to show. `--force` mounts your file over theirs until `csaw unmount` puts theirs back; git tracks that file, so it shows as changed in the meantime. See [In a repository you don't own](docs/guide.md#in-a-repository-you-dont-own).
+
 **4. Take it back out.**
 
 ```bash

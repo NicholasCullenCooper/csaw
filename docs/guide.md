@@ -162,7 +162,22 @@ Codex has no folder for rules or agents. If Claude Code isn't among your tools, 
 
 **Git.** Each mounted path is added to `.git/info/exclude` under a `# csaw-managed` marker, so git ignores it. Run `csaw show <path>` to let git see a file, for example to commit it; `csaw hide <path>` reverses that.
 
-The exclude file does nothing for a path git already tracks. When csaw mounts over a tracked file, git shows it as changed whenever the mounted copy differs from the commit; csaw says so when it mounts, and `csaw status` lists those paths. In a project that is moving the file into a source, stop tracking it ([Move a project's own files into a source](#move-a-projects-own-files-into-a-source)). In a repository you don't own, leave it tracked and keep the change out of your commits; `csaw unmount` puts the committed file back.
+The exclude file does nothing for a path git already tracks. When csaw mounts over a tracked file, git shows it as changed whenever the mounted copy differs from the commit; csaw says so when it mounts, and `csaw status` lists those paths. In a project that is moving the file into a source, stop tracking it ([Move a project's own files into a source](#move-a-projects-own-files-into-a-source)). In a repository you don't own, see below.
+
+### In a repository you don't own
+
+The project's `AGENTS.md` is usually committed there, and it is the file in the way of yours. A non-interactive `csaw use` stops before changing anything and says that git tracks the file; an interactive one says the same and asks. Keep the project's:
+
+```bash
+csaw use me/default --skip-conflicts        # their AGENTS.md stays; the rest of your profile mounts around it
+csaw use me/default --kind skills,rules,agents   # the same, by not asking for instructions at all
+```
+
+Their instructions stay where they are, your skills, rules, agents, and hooks are mounted beside them, and git has nothing to show. Where the project has no `CLAUDE.md`, csaw still generates the one that imports `AGENTS.md`, so Claude Code reads the project's instructions as it did before. The flag is needed each time you run `csaw use` there. A profile of your own that leaves `AGENTS.md` out needs no flag.
+
+What you give up is your own `AGENTS.md` in that repository. Claude Code still reads your `rules/` beside the project's instructions, so put what must follow you there. Codex has no second instructions file inside a project (`AGENTS.override.md` replaces `AGENTS.md`, it doesn't add to it), so instructions of yours that Codex must follow everywhere belong in Codex's own user-level instructions, which csaw doesn't manage.
+
+`--force` is the other choice: your file replaces theirs until `csaw unmount` puts the committed one back. Git tracks that file, so it shows as changed the whole time, and a `git commit -a` would take your instructions into their repository. `csaw status` lists the tracked paths a mount is sitting on.
 
 **Unmounting.** `csaw unmount` removes everything; `csaw unmount .claude/rules` removes only matching paths. Files you edited after mounting are moved to `.csaw-stash/modified/` rather than deleted, and a copy kept there earlier is never overwritten: a later one gets a number (`AGENTS.md.1`). Displaced originals are restored, with their permissions. `csaw mount --restore` brings back the last mount.
 
@@ -577,7 +592,7 @@ Context files steer an agent that can read your code and run commands, so where 
 | `git was not let in to <url>` | The host refused git: no credentials, the wrong ones, or an account that can't see the repository. csaw uses your git's own credentials. Get `git ls-remote <url>` to work in the same shell, then run the command again |
 | `the URL for source ... holds a password` | Leave the password or token out of the URL and let git supply it through a credential helper or an SSH key |
 | A warning on every command that a source's URL in `config.yml` holds a password | An earlier csaw saved it. Edit `~/.csaw/config.yml` and take the password out of the URL; the clone keeps working, since git has its own copy of the URL. Then move to a credential helper and change the password |
-| csaw says a path holds something csaw did not put there | A file of yours is where csaw would write, and it differs from the source's. `--force` moves it into `.csaw-stash/` until `csaw unmount` puts it back; `--skip-conflicts` keeps yours and mounts the rest |
+| csaw says a path holds something csaw did not put there | A file of yours is where csaw would write, and it differs from the source's. `--force` moves it into `.csaw-stash/` until `csaw unmount` puts it back; `--skip-conflicts` keeps yours and mounts the rest. When the message adds that git tracks the file, a copy mounted over it shows in `git status`: in [a repository you don't own](#in-a-repository-you-dont-own), keep the project's |
 | `git status` shows a mounted file as modified | Git tracks that path, so csaw can't hide it; `csaw status` lists such paths. If the project now takes the file from a source, `git rm --cached <path>` and commit. Otherwise leave it and keep the change out of your commits; `csaw unmount` puts the committed file back |
 | A `.csaw-stash/` folder is still there after `csaw unmount` | It holds mounted files you edited (`modified/`), or copies an earlier csaw left behind after restoring them. Nothing in it is mounted. Look through it and delete it |
 | `csaw unmount` says `.csaw-stash` holds files csaw has no record of | A copy is in the stash and `manifest.json` doesn't list it: the manifest was deleted, or an earlier csaw left the copy behind. csaw can't tell whether it is a file you still want, so it neither puts it back nor deletes it, and never writes over it. If it is yours, move it back by hand; otherwise delete it |

@@ -36,6 +36,9 @@ type promptConflictResolver struct {
 	// had already moved aside. The user settled those when they were first
 	// mounted over, so replacing the mount does not ask again.
 	setAside map[string]bool
+	// projectRoot is where the mount goes, for asking git which of the
+	// files in the way it tracks.
+	projectRoot string
 }
 
 func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.ConflictAction, error) {
@@ -49,14 +52,20 @@ func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.Conflict
 		return mount.ConflictOverwrite, nil
 	}
 
+	// Only for a file of the project's own: one csaw mounted, or the
+	// user's edit of one, is not git's to show as the project's change.
+	tracked := ""
+	if conflict.MountedFrom == "" && !conflict.KeptAsEdit {
+		tracked = gitTrackedNote(r.projectRoot, []string{conflict.RelativePath})
+	}
 	if !isInteractive() {
-		return "", conflictError(conflict)
+		return "", withNote(conflictError(conflict), tracked)
 	}
 
 	what, overwrite := describeConflict(conflict)
 	reader := stdinLines()
 	for {
-		fmt.Fprintf(r.cmd.OutOrStdout(), "%s\n  [o]verwrite (%s)  [s]kip  [d]iff > ", what, overwrite)
+		fmt.Fprint(r.cmd.OutOrStdout(), conflictQuestion(what, tracked, overwrite))
 		answer, err := reader.ReadString('\n')
 		if err != nil {
 			return "", err
@@ -125,6 +134,43 @@ func conflictError(conflict mount.Conflict) error {
 	}
 	what, overwrite := describeConflict(conflict)
 	return fmt.Errorf("%s Rerun with --force to mount over it (%s), or with --skip-conflicts to leave it as it is and mount the rest", what, overwrite)
+}
+
+// conflictQuestion is what an attended mount asks about one file in the way.
+func conflictQuestion(what string, tracked string, overwrite string) string {
+	if tracked != "" {
+		what += " " + tracked + "."
+	}
+	return fmt.Sprintf("%s\n  [o]verwrite (%s)  [s]kip  [d]iff > ", what, overwrite)
+}
+
+// gitTrackedNote says which of the files in the way git tracks, and what
+// mounting over one of those means. csaw hides what it mounts through git's
+// exclude file, which does nothing for a tracked path. Someone choosing
+// between mounting over a file and leaving it should hear that before they
+// choose, most of all in a repository that is not theirs, where the change
+// git then shows is one a careless commit would take with it. It returns
+// nothing when git tracks none of them.
+func gitTrackedNote(projectRoot string, paths []string) string {
+	if projectRoot == "" {
+		return ""
+	}
+	tracked := workspace.GitTracked(projectRoot, paths)
+	if len(tracked) == 0 {
+		return ""
+	}
+	if len(tracked) == 1 {
+		return fmt.Sprintf("Git tracks %s, so csaw cannot hide a copy mounted over it: git status shows it as changed for as long as it is mounted", tracked[0])
+	}
+	return fmt.Sprintf("Git tracks %s, so csaw cannot hide copies mounted over them: git status shows them as changed for as long as they are mounted", summarizePaths(tracked))
+}
+
+// withNote adds a sentence to an error's message.
+func withNote(err error, note string) error {
+	if err == nil || note == "" {
+		return err
+	}
+	return fmt.Errorf("%w. %s", err, note)
 }
 
 // reportNotRestored says which originals an unmount had to leave in the
@@ -323,7 +369,7 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 	if err != nil || len(conflicts) == 0 {
 		return err
 	}
-	return inTheWayError(conflicts, true)
+	return withNote(inTheWayError(conflicts, true), gitTrackedNote(projectRoot, conflicts))
 }
 
 // noteGitTrackedMounts says so when git tracks files csaw has just mounted

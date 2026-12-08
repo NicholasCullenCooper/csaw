@@ -282,7 +282,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		kept = removed.KeptModified
 		replacedEarlier = true
 	}
-	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force, setAside: setAside}, apply)
+	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force, setAside: setAside, projectRoot: projectRoot}, apply)
 	if err != nil {
 		for _, path := range append(kept, result.KeptModified...) {
 			output.Warnf("kept your edits at %s", path)
