@@ -615,7 +615,13 @@ func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection
 	// Resolve pinned sources to worktree paths
 	projectRoot, _ := runtime.FindRepoRoot(".")
 	if projectRoot != "" {
-		pinState, _ := pinning.Read(projectRoot)
+		// A pin is the project's word on which version it wants. If the
+		// pins cannot be read, mounting the default branch in its place
+		// would give other content without saying so.
+		pinState, err := pinning.Read(projectRoot)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read this project's pins, so csaw cannot tell which version of each source it wants: %w", err)
+		}
 		for i, entry := range catalog {
 			ref, ok := pinning.Get(pinState, entry.Name)
 			if !ok || entry.Kind != sources.KindRemote {

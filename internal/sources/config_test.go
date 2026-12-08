@@ -108,3 +108,22 @@ func TestNewSourceRefusesABareRepositoryAsAFolder(t *testing.T) {
 		}
 	}
 }
+
+// The URL goes into a command the user is told to run, so it has to be one
+// word to a shell and the same folder to git, which reads %xx in a URL as
+// the character it stands for.
+func TestFileURL(t *testing.T) {
+	cases := []struct{ path, want string }{
+		{"/srv/git/team.git", "file:///srv/git/team.git"},
+		{"/srv/shared disk/team.git", "file:///srv/shared%20disk/team.git"},
+		{"/srv/100%/team.git", "file:///srv/100%25/team.git"},
+		{"/srv/a&b;c/$HOME/team's.git", "file:///srv/a%26b%3Bc/%24HOME/team%27s.git"},
+		{"/srv/équipe/team.git", "file:///srv/%C3%A9quipe/team.git"},
+		{"C:/srv/TEAM~1/team.git", "file://C:/srv/TEAM~1/team.git"},
+	}
+	for _, tc := range cases {
+		if got := fileURL(tc.path); got != tc.want {
+			t.Errorf("fileURL(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}

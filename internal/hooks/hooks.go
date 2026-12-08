@@ -128,8 +128,26 @@ func set(items ...string) map[string]bool {
 	return out
 }
 
+// MaxFileSize is the largest hooks.json csaw reads. A real one is a few
+// kilobytes.
+const MaxFileSize = 8 << 20
+
 // Load parses a registry hooks.json.
+//
+// The path can come from a record in a project folder, which can name
+// anything, and the file is read whole: so it must be a plain file (or a
+// link to one) of a size a hooks file can have. A device is not opened.
 func Load(path string) (Config, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Config{}, fmt.Errorf("%s is not a file", path)
+	}
+	if info.Size() > MaxFileSize {
+		return Config{}, fmt.Errorf("%s is %d bytes, too large to be a hooks file (the limit is %d)", path, info.Size(), MaxFileSize)
+	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, err

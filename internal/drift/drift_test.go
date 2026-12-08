@@ -235,3 +235,38 @@ func TestSourceOnlyIssuesLeaveTheProjectCopyIntact(t *testing.T) {
 		})
 	}
 }
+
+// The record is a file in the project folder and can name anything as the
+// place a copy came from. A device is not a source file: it is reported as
+// a source that is not there, and never opened, since reading one may
+// never end.
+func TestInspectMountStateDoesNotReadADeviceTheRecordNames(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("mounted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mounted, err := workspace.FileSHA256(filepath.Join(project, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	statuses := InspectMountState(project, workspace.MountState{
+		Entries: []workspace.MountedStateEntry{{
+			RelativePath:  "AGENTS.md",
+			SourceName:    "team",
+			SourcePath:    os.DevNull,
+			Mode:          "copy",
+			ContentSHA256: mounted,
+		}},
+	}, linkmode.Symlink)
+	if len(statuses) != 1 {
+		t.Fatalf("len(statuses) = %d, want 1", len(statuses))
+	}
+	got := statuses[0]
+	if got.Healthy || got.Issue != IssueMissingSource || got.SourceHash != "" {
+		t.Fatalf("status = %+v, want a missing source and nothing read from it", got)
+	}
+	if got.ActualHash != mounted {
+		t.Fatalf("ActualHash = %q, want the project file's own", got.ActualHash)
+	}
+}

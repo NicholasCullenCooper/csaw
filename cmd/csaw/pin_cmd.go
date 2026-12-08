@@ -224,7 +224,8 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 		if err != nil {
 			return 0, nil, err
 		}
-		if _, err := os.Stat(filepath.Join(defaultRoot, sourceRel)); err != nil {
+		newSourcePath := filepath.Join(defaultRoot, sourceRel)
+		if _, err := os.Stat(newSourcePath); err != nil {
 			if !os.IsNotExist(err) {
 				return 0, nil, fmt.Errorf("cannot unpin %s: %w", source.Name, err)
 			}
@@ -232,6 +233,20 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 				seen[name] = true
 				absent = append(absent, name)
 			}
+			continue
+		}
+		if entry.Generated {
+			continue
+		}
+		// The path under the pinned checkout is the record's word, and
+		// the record is a file in the project. What stands at the same
+		// path in the default checkout is about to be copied, linked,
+		// or merged from, so it is held to what a mount holds a source
+		// file to: a plain file of the source's own, not git's, and
+		// not a link that leads out. The default branch can hold such
+		// a link where the pinned tag held a file.
+		if err := mount.CheckSourceFile(entry.SourceName+"/"+filepath.ToSlash(sourceRel), newSourcePath, filepath.ToSlash(sourceRel)); err != nil {
+			return 0, nil, fmt.Errorf("cannot unpin %s: %w. Nothing was changed", source.Name, err)
 		}
 	}
 	if len(absent) > 0 {
@@ -318,6 +333,9 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 			}
 
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+				return updated, movedHooks, err
+			}
+			if err := mount.CheckSourceFile(entry.SourceName+"/"+filepath.ToSlash(sourceRel), newSourcePath, filepath.ToSlash(sourceRel)); err != nil {
 				return updated, movedHooks, err
 			}
 			if err := linkmode.Create(lm, newSourcePath, targetPath); err != nil {

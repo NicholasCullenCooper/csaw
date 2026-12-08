@@ -79,7 +79,7 @@ func NewSource(name string, location string) (Source, error) {
 		// has no files there to read: registered as a folder it holds
 		// no profile, and every mount from it says so and nothing more.
 		if isBareRepository(abs) {
-			return Source{}, fmt.Errorf("%s is a bare git repository, with no checked-out files for csaw to read. Add it by URL and csaw clones it: csaw source add %s %s", abs, name, "file://"+filepath.ToSlash(abs))
+			return Source{}, fmt.Errorf("%s is a bare git repository, with no checked-out files for csaw to read. Add it by URL and csaw clones it: csaw source add %s %s", abs, name, fileURL(abs))
 		}
 		return Source{Name: name, Kind: KindLocal, Path: abs}, nil
 	}
@@ -94,6 +94,28 @@ func NewSource(name string, location string) (Source, error) {
 	}
 
 	return Source{Name: name, Kind: KindRemote, URL: location}, nil
+}
+
+// fileURL returns the file:// URL of a folder on this machine, in the form
+// git clones from and a shell takes as one word. git reads %xx in such a
+// URL as the character it stands for, so a space is written %20, and a
+// percent sign that is really in a name is written %25.
+func fileURL(abs string) string {
+	const plain = "-._~:@+=,/"
+	const hex = "0123456789ABCDEF"
+	var out strings.Builder
+	out.WriteString("file://")
+	for _, c := range []byte(filepath.ToSlash(abs)) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.IndexByte(plain, c) >= 0:
+			out.WriteByte(c)
+		default:
+			out.WriteByte('%')
+			out.WriteByte(hex[c>>4])
+			out.WriteByte(hex[c&15])
+		}
+	}
+	return out.String()
 }
 
 // isBareRepository reports whether dir is a git repository with no working
@@ -371,11 +393,18 @@ func parseDirtyFiles(porcelain string) []DirtyFile {
 	if strings.TrimSpace(porcelain) == "" {
 		return nil
 	}
-	// Don't trim the porcelain string itself — git status --porcelain uses
-	// fixed offsets (cols 0-1 = status, col 2 = space, col 3+ = path) and
-	// trimming would shift the first line's offsets.
+	// git status --porcelain uses fixed offsets (cols 0-1 = status, col 2 =
+	// space, col 3+ = path). Git.Run trims its output, so when the first
+	// line's status begins with a space (" M", a file changed and not
+	// staged, the usual case) that space is gone and the line sits one
+	// column to the left: the name lost its first letter. Such a line has
+	// a space in column 1 and none in column 2, which no whole line has,
+	// and the space is put back.
 	var files []DirtyFile
-	for _, line := range strings.Split(porcelain, "\n") {
+	for i, line := range strings.Split(porcelain, "\n") {
+		if i == 0 && len(line) >= 3 && line[1] == ' ' && line[2] != ' ' {
+			line = " " + line
+		}
 		if len(line) < 4 {
 			continue
 		}

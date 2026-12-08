@@ -42,6 +42,9 @@ func CheckSourceFile(label string, fullPath string, sourceRel string) error {
 		return nil
 	}
 
+	if workspace.TouchesGitDir(runtime.NormalizeRegistryPath(sourceRel)) {
+		return fmt.Errorf("%s is one of git's own files and not the source's, so csaw does not mount it", label)
+	}
 	resolved, inside, err := workspace.RegularFileInside(root, fullPath)
 	switch {
 	case err != nil && resolved != "":

@@ -933,3 +933,29 @@ func TestRunFailsWhenAMountedCopyWasEdited(t *testing.T) {
 	assertFinding(t, report, "mount.unhealthy", SeverityError)
 	assertFindingDetail(t, report, "mount.unhealthy", drift.IssueModifiedLocally)
 }
+
+// The policy arrives through git like the lock, and a link in its place is
+// not read: not one to a policy kept somewhere else, and not one to a
+// device. A link that leads nowhere is still a policy file someone put
+// there, so it is refused too and not taken for "no policy".
+func TestLoadPolicyTakesThePolicyOnlyFromAPlainFile(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "policy.yml")
+	if err := os.WriteFile(outside, []byte("require_lock: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{PolicyFileName, "policy.yaml"} {
+		for target, what := range map[string]string{outside: "a policy outside the project", os.DevNull: "the null device", filepath.Join(t.TempDir(), "gone"): "nothing"} {
+			project := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(project, PolicyDirName), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(project, PolicyDirName, name)); err != nil {
+				t.Skipf("symbolic links are not allowed here: %v", err)
+			}
+			_, _, found, err := LoadPolicy(project)
+			if err == nil || found || !strings.Contains(err.Error(), "is a link or a folder") {
+				t.Errorf("LoadPolicy(%s as a link to %s) = found %v, %v; want it refused as a link", name, what, found, err)
+			}
+		}
+	}
+}

@@ -32,7 +32,7 @@ These are limits of the design, not vulnerabilities:
 - **What an agent does.** Audit is a check, not a sandbox. It can't stop an agent from reading a file, and it doesn't see context a tool loads from outside the project.
 - **Who can read a source.** That is decided by the git host. csaw adds no authentication of its own.
 - **`--yes`.** It trusts the URLs in the lock. In CI, pair it with a policy that sets `allowed_sources`.
-- **Files that did not arrive through git.** A `.csaw-stash/` that git does not track is taken as this machine's own record of a mount: which files in the project csaw placed, and what to put back when they are unmounted. It cannot name a file elsewhere on your machine as a source: csaw reads the file a record names only when it is inside a source registered on this machine. Treat a project unpacked from an archive with the care you would give any archive.
+- **Files that did not arrive through git.** A `.csaw-stash/` that git does not track is taken as this machine's own record of a mount: which files in the project csaw placed, and what to put back when they are unmounted. It cannot name a file elsewhere on your machine as a source: csaw copies, links, merges, or shows the file a record names only when it is a plain file inside a source registered on this machine. And csaw's own files in a project (the lock, the policy, the records in `.csaw-stash/`) are read only as plain files: a link in their place, which git can carry for the lock and the policy, is refused by name and not followed. Treat a project unpacked from an archive with the care you would give any archive.
 
 ## Checking a download
 

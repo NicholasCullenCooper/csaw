@@ -154,6 +154,41 @@ func TestWorkflowsBuildTheWheelsWithOneUvAndOneGoToWheel(t *testing.T) {
 	}
 }
 
+// A release's bytes must not depend on what an earlier run left behind.
+// setup-go restores Go's module and build caches unless told not to, and
+// Go keeps in the module cache the version it worked out for a commit: a
+// cache saved by a build of that commit before it was tagged makes the
+// build at the tag stamp the untagged version, and the binary differs from
+// the one anybody else builds from the tag. So every job that builds what
+// a release publishes, and the CI job that rehearses it, starts with none.
+func TestReleaseBuildsStartWithNoGoCache(t *testing.T) {
+	checked := map[string]bool{}
+	for _, path := range workflowPaths(t) {
+		var workflow workflowFile
+		readYAML(t, path, &workflow)
+		for jobName, job := range workflow.Jobs {
+			where := filepath.Base(path) + " " + jobName
+			if filepath.Base(path) == "ci.yml" && jobName != "release-build" {
+				continue
+			}
+			for _, step := range job.Steps {
+				if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
+					continue
+				}
+				checked[where] = true
+				if cache, ok := step.With["cache"].(bool); !ok || cache {
+					t.Errorf("%s: setup-go must have cache: false, so that a Go cache from an earlier run cannot change the bytes of a release", where)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"release.yml release", "release.yml pypi", "ci.yml release-build"} {
+		if !checked[want] {
+			t.Errorf("%s has no setup-go step to check; if the job moved, move this test with it", want)
+		}
+	}
+}
+
 func TestWheelBuildPattern(t *testing.T) {
 	cases := []struct {
 		line string

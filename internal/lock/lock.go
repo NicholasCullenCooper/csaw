@@ -80,10 +80,16 @@ func Path(projectRoot string) string {
 
 // Read loads the project lock. found is false when there is none.
 func Read(projectRoot string) (File, bool, error) {
-	content, err := os.ReadFile(Path(projectRoot))
+	// The lock arrives through git, which can carry a link in its place.
+	// csaw never writes one, and a link can lead to a file outside the
+	// project or to a device that never ends.
+	content, err := runtime.ReadFileNoLink(Path(projectRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return File{}, false, nil
+		}
+		if errors.Is(err, runtime.ErrNotPlainFile) {
+			return File{}, false, fmt.Errorf("%w. csaw reads a lock only from a file of the project's own: restore it from git, or write it again with csaw use", err)
 		}
 		return File{}, false, err
 	}

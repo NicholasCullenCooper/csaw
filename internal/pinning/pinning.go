@@ -26,7 +26,7 @@ func PinStatePath(projectRoot string) string {
 }
 
 func Read(projectRoot string) (PinState, error) {
-	content, err := os.ReadFile(PinStatePath(projectRoot))
+	content, err := workspace.ReadRecord(PinStatePath(projectRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PinState{}, nil

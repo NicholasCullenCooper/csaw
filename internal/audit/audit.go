@@ -354,8 +354,14 @@ func LoadPolicy(projectRoot string) (Policy, string, bool, error) {
 		return Policy{}, "", false, nil
 	}
 
-	content, err := os.ReadFile(candidate)
+	// Like the lock, the policy arrives through git, and a link in its
+	// place is not read: the rules a project is held to are the ones in
+	// the project.
+	content, err := runtime.ReadFileNoLink(candidate)
 	if err != nil {
+		if errors.Is(err, runtime.ErrNotPlainFile) {
+			return Policy{}, "", false, fmt.Errorf("%w. csaw reads a policy only from a file of the project's own", err)
+		}
 		return Policy{}, "", false, err
 	}
 
@@ -373,7 +379,9 @@ func ExistingPolicyPath(projectRoot string) (string, bool, error) {
 	}
 
 	for _, candidate := range candidates {
-		_, err := os.Stat(candidate)
+		// Not followed: a link that leads nowhere is still a policy file
+		// someone put there, and not the same as no policy.
+		_, err := os.Lstat(candidate)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue

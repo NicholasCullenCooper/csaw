@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -155,6 +156,11 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	if len(unknownTools) > 0 {
 		return fmt.Errorf("--tools: %s; the tools are %s", mount.DescribeUnknownTools(unknownTools), strings.Join(mount.AllToolNames(), ", "))
 	}
+	// The flag given and naming no tool, as a script with an empty
+	// variable gives it, is not a request for the configured tools.
+	if flag := cmd.Flags().Lookup("tools"); flag != nil && flag.Changed && len(flagTools) == 0 {
+		return fmt.Errorf("--tools names no tool; the tools are %s. Leave the flag out to mount for the configured ones", strings.Join(mount.AllToolNames(), ", "))
+	}
 	options.toolsFlag = flagTools
 
 	release, err := holdMounts(cmd, projectRoot)
@@ -233,6 +239,25 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		entries = mount.EntriesFromMountedState(restored)
 		if len(entries) == 0 {
 			return errors.New("no previous mount state found to restore")
+		}
+		// The snapshot is kept under csaw's home, but it is a copy of
+		// the project's record, entries kept from an earlier mount
+		// included, and that record is a file in the project folder.
+		// What it names is read only where a record may point.
+		roots, err := recordedSourceRoots(manager)
+		if err != nil {
+			return err
+		}
+		for _, entry := range restored.Entries {
+			if entry.Generated || entry.SourcePath == "" {
+				continue
+			}
+			if _, err := os.Lstat(entry.SourcePath); err != nil {
+				continue // a file that is gone is reported by the mount itself
+			}
+			if err := mount.CheckRecordedSource(roots, entry.RelativePath, entry.SourcePath); err != nil {
+				return fmt.Errorf("cannot restore the last mount: %w", err)
+			}
 		}
 	} else {
 		entries, err = collectMountEntries(manager, paths, selection)

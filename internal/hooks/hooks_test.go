@@ -410,3 +410,43 @@ func TestMergeDoesNotRewriteAFileThatAlreadyHoldsEveryHook(t *testing.T) {
 		t.Fatalf("the file was rewritten:\n%s", after)
 	}
 }
+
+// The path Load is given can come from a record in a project folder, which
+// can name anything, and Load reads the file whole. A device is not
+// opened, and a file no hooks file could be is not read into memory.
+func TestLoadTakesOnlyAPlainFileOfASizeAHooksFileCanHave(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "hooks.json")
+	if err := os.WriteFile(good, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(good); err != nil {
+		t.Fatalf("Load(a hooks file) error = %v", err)
+	}
+
+	for name, path := range map[string]string{"the null device": os.DevNull, "a folder": dir} {
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "is not a file") {
+			t.Errorf("Load(%s) error = %v, want it refused as not a file", name, err)
+		}
+	}
+
+	// Sparse, so the test writes nothing of that size.
+	huge := filepath.Join(dir, "huge.json")
+	file, err := os.Create(huge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(MaxFileSize + 1); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	if _, err := Load(huge); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("Load(a file over the limit) error = %v, want it refused as too large", err)
+	}
+	if err := os.Truncate(huge, MaxFileSize); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(huge); err == nil || strings.Contains(err.Error(), "too large") {
+		t.Errorf("Load(a file at the limit) error = %v, want it read and found not to be JSON", err)
+	}
+}

@@ -223,8 +223,21 @@ func WriteRestoreState(paths runtime.Paths, projectRoot string, state MountState
 	return writeStateFile(restoreStatePath(paths, projectRoot), state)
 }
 
+// ReadRecord reads one of csaw's own records in a project: the mount
+// state, the list of what was set aside, the pins. csaw writes each as a
+// plain file, and they sit in the project, where a checkout or an archive
+// can put a link instead: one that leads to a file elsewhere, or to a
+// device that never ends. A link is not read.
+func ReadRecord(path string) ([]byte, error) {
+	content, err := runtime.ReadFileNoLink(path)
+	if errors.Is(err, runtime.ErrNotPlainFile) {
+		return nil, fmt.Errorf("%w. csaw keeps a plain file there and did not write this; remove it", err)
+	}
+	return content, err
+}
+
 func readStateFile(path string) (MountState, error) {
-	content, err := os.ReadFile(path)
+	content, err := ReadRecord(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return MountState{}, nil

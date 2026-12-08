@@ -1,0 +1,112 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A local source registered through a folder that is a link (a "current"
+// link, a folder kept on another disk) listed its profiles, and every
+// mount from it said no source file matched.
+func TestE2EUseMountsFromASourceRegisteredThroughALinkedFolder(t *testing.T) {
+	if canSymlink, reason := canCreateDiffSymlink(); !canSymlink {
+		t.Skip(reason)
+	}
+	env := newE2EEnv(t)
+	reg := env.createRegistry("real-team", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule v1",
+	})
+	link := filepath.Join(filepath.Dir(reg), "current")
+	if err := os.Symlink(reg, link); err != nil {
+		t.Fatal(err)
+	}
+	env.run("source", "add", "team", link)
+	env.run("use", "team/default", "--tools", "claude")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v1" {
+		t.Fatalf("the rule holds %q", got)
+	}
+
+	// The record names the files under the link, and an update reads them
+	// from there: the link's folder is the registered source.
+	if err := os.WriteFile(filepath.Join(reg, "rules", "go.md"), []byte("rule v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.run("update")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v2" {
+		t.Fatalf("after csaw update the rule holds %q", got)
+	}
+	env.run("check")
+	env.run("unmount")
+	if env.fileExists(".claude/rules/go.md") || env.fileExists("AGENTS.md") {
+		t.Fatal("csaw unmount left mounted files behind")
+	}
+}
+
+// csaw status lists the files changed in a source and not committed. The
+// first one was listed without the first letter of its name.
+func TestE2EStatusNamesTheFirstChangedSourceFileWhole(t *testing.T) {
+	env := newE2EEnv(t)
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule",
+	})
+	runGit(t, reg, "add", "-A")
+	runGit(t, reg, "commit", "-q", "-m", "seed")
+	env.run("source", "add", "reg", reg)
+	env.run("use", "reg/default", "--tools", "claude")
+	for _, rel := range []string{"AGENTS.md", "rules/go.md"} {
+		if err := os.WriteFile(filepath.Join(reg, filepath.FromSlash(rel)), []byte("edited"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out := env.run("status")
+	for _, want := range []string{"M AGENTS.md", "M rules/go.md"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("csaw status should list %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "M GENTS.md") {
+		t.Errorf("csaw status cut the first letter off a name:\n%s", out)
+	}
+}
+
+// --tools "" and --tools "," name no tool. A script whose variable is empty
+// gives the flag that way, and csaw used to mount for the configured tools
+// as if the flag had been left out.
+func TestE2EToolsFlagThatNamesNoToolIsRefused(t *testing.T) {
+	env := newE2EEnv(t)
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": "instructions",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("config", "set", "tools", "codex")
+
+	for _, value := range []string{"", ",", " , "} {
+		for _, command := range []string{"use", "mount"} {
+			args := []string{command, "reg/default", "--tools", value}
+			if command == "mount" {
+				args = []string{command, "--profile", "reg/default", "--tools", value}
+			}
+			_, err := env.runAllowError(args...)
+			if err == nil || !strings.Contains(err.Error(), "--tools names no tool") {
+				t.Errorf("csaw %s --tools %q: error = %v, want the flag refused", command, value, err)
+			}
+			if env.fileExists("AGENTS.md") {
+				t.Fatalf("csaw %s --tools %q mounted all the same", command, value)
+			}
+		}
+	}
+
+	// Left out, the configured tools are used, as before.
+	env.run("use", "reg/default")
+	if got := env.readFile("AGENTS.md"); got != "instructions" {
+		t.Fatalf("AGENTS.md = %q", got)
+	}
+}

@@ -57,7 +57,7 @@ func ManifestPath(projectRoot string) string {
 }
 
 func (FileStateStore) ReadManifest(projectRoot string) (Manifest, error) {
-	content, err := os.ReadFile(ManifestPath(projectRoot))
+	content, err := ReadRecord(ManifestPath(projectRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Manifest{}, nil

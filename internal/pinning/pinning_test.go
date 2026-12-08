@@ -3,6 +3,7 @@ package pinning
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,27 @@ func TestReadNonexistent(t *testing.T) {
 	}
 	if len(state.Pins) != 0 {
 		t.Fatalf("Pins = %v, want empty", state.Pins)
+	}
+}
+
+// The pins sit in the project folder beside csaw's other records, and are
+// read by every mount. A link where csaw keeps that file is not read.
+func TestReadWillNotReadPinsThroughALink(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "pins.json")
+	if err := os.WriteFile(outside, []byte(`{"pins":[{"source":"team","ref":"v1"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for target, what := range map[string]string{outside: "pins kept elsewhere", os.DevNull: "the null device"} {
+		project := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(PinStatePath(project)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, PinStatePath(project)); err != nil {
+			t.Skipf("symbolic links are not allowed here: %v", err)
+		}
+		state, err := Read(project)
+		if err == nil || len(state.Pins) != 0 || !strings.Contains(err.Error(), "is a link or a folder") {
+			t.Errorf("Read(a link to %s) = %v, %v; want it refused as a link", what, state.Pins, err)
+		}
 	}
 }
