@@ -44,7 +44,7 @@ Every release is built by this repository's release workflow on GitHub's runners
   gh attestation verify csaw_1.2.3_linux_amd64.tar.gz --repo NicholasCullenCooper/csaw
   ```
 
-  It passes only for a file a workflow in this repository built. Add `--signer-workflow NicholasCullenCooper/csaw/.github/workflows/release.yml` to accept the release workflow and no other.
+  It passes only for a file a workflow in this repository built. Add `--signer-workflow NicholasCullenCooper/csaw/.github/workflows/release.yml` to accept the release workflow and no other. The repository's attestation list holds one record that is not a release: a snapshot built on 2026-12-08 to try the signing (`csaw_0.10.0-SNAPSHOT-011cf29_*`). Those files were never published, and only the command with `--signer-workflow` sets a release apart from them.
 - **An SBOM for each archive.** `<archive>.sbom.json` is an SPDX list of the Go modules compiled into the binary. The signed record covers it too.
 - **Nothing of the build machine.** Binaries are built with `-trimpath`, and every file in an archive carries the commit's time and `root` as its owner. No path, account, or clock of the machine that built a release is recorded in an archive. (An SBOM carries the time it was written.)
 

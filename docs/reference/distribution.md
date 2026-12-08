@@ -77,13 +77,15 @@ The `attest` job gives `actions/attest` the `checksums.txt` GoReleaser wrote, an
 - The job holds the signing permission (`id-token: write`, `attestations: write`) alone. The `release` job, which runs GoReleaser with the token for the tap and the bucket, has `contents: write` and nothing else.
 - If `attest` fails, the release and PyPI are already out, and neither waits for it. Run the job again within 30 days, from the Actions page ("Re-run failed jobs") or with `gh run rerun <run-id> --failed`. Nothing is rebuilt: the job reads the checksums the `release` job handed on.
 - GoReleaser needs `syft` to write the SBOMs. The workflow installs it; a release run by hand needs it installed too.
-- The build keeps the machine out of what it makes (`-trimpath`, the commit's time on every archive member, `root` as the owner), so the same commit built in two folders gives the same archives. An SBOM carries the time it was written and is different on every run.
+- The build keeps the machine out of what it makes (`-trimpath`, the commit's time on every archive member, `root` as the owner), so the same commit gives the same archives on another machine: two folders on one machine, and a Linux and a macOS runner with the same Go and GoReleaser, were compared and gave the same six. An SBOM carries the time it was written and is different on every run.
 
 ### Checking the release build before a tag
 
 The release workflow runs only for a tag, so CI builds the release on every pull request without publishing it: the `release-build` job checks the GoReleaser configuration, runs `goreleaser release --snapshot`, and then tests what came out (every archive and SBOM is in `checksums.txt` with the right hash, the archives hold what they should, each SBOM lists csaw's modules). It also checks that nothing has changed the checked-out tree before or after the build: a real release refuses a changed tree, and a snapshot does not. `go test ./internal/docs` checks, on every run, that the jobs of the release workflow fit together.
 
-The one step no check can run ahead of a release is the signing itself. To try the rest by hand:
+The one step no check runs ahead of a release is the signing itself. It was tried once by hand, on 2026-12-08: a temporary workflow on a temporary branch built a snapshot, ran the `attest` job's steps on it, and checked an archive and its SBOM against the record. That left one record in the repository's attestation list for files that are not a release (`csaw_0.10.0-SNAPSHOT-011cf29_*`), signed by a workflow, `attest-check.yml`, that is no longer in the repository. Doing it again leaves another, so it is not something to repeat for each change.
+
+To try the rest by hand:
 
 ```bash
 goreleaser check
