@@ -75,6 +75,12 @@ func NewSource(name string, location string) (Source, error) {
 		if err != nil {
 			return Source{}, err
 		}
+		// A local source is read where it is, and a bare repository
+		// has no files there to read: registered as a folder it holds
+		// no profile, and every mount from it says so and nothing more.
+		if isBareRepository(abs) {
+			return Source{}, fmt.Errorf("%s is a bare git repository, with no checked-out files for csaw to read. Add it by URL and csaw clones it: csaw source add %s %s", abs, name, "file://"+filepath.ToSlash(abs))
+		}
 		return Source{Name: name, Kind: KindLocal, Path: abs}, nil
 	}
 
@@ -88,6 +94,24 @@ func NewSource(name string, location string) (Source, error) {
 	}
 
 	return Source{Name: name, Kind: KindRemote, URL: location}, nil
+}
+
+// isBareRepository reports whether dir is a git repository with no working
+// files, as git init --bare and git clone --bare make: git's own files at
+// the top, and no .git.
+func isBareRepository(dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		return false
+	}
+	if head, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil || !head.Mode().IsRegular() {
+		return false
+	}
+	for _, name := range []string{"objects", "refs"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func (s Source) CheckoutPath(paths runtime.Paths) string {

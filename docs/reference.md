@@ -9,7 +9,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | Command | Does |
 |---|---|
 | `csaw init [dir]` | Create a source: `csaw.yml`, `.csawignore`, `AGENTS.md`, two starter skills, `git init`, and a first commit when it created the repository. Never overwrites files. Flags: `--preset <name>`, `--list-presets`, `--adopt` (start from the AI files in the current project: they are copied in with their permissions, the starter `AGENTS.md` and skills are left out, a file already in the directory is kept and the project's is listed as left out, and a `csaw.yml` already there is kept), `--name`. |
-| `csaw source add <name> <path-or-url>` | Register a source. Accepts a local path, a git URL, or `gh:`/`gl:`/`bb:org/repo[#ref]`. Remote sources are cloned immediately; when the clone fails the source stays registered and `csaw pull <name>` clones it later. A URL that holds a password is refused. Flag: `--priority <n>`. |
+| `csaw source add <name> <path-or-url>` | Register a source. Accepts a local path, a git URL, or `gh:`/`gl:`/`bb:org/repo[#ref]`. A local path is used in place, so a path to a bare repository is refused, with the `file://` URL to add instead. Remote sources are cloned immediately; when the clone fails the source stays registered and `csaw pull <name>` clones it later. A URL that holds a password is refused. Flag: `--priority <n>`. |
 | `csaw source list` | List registered sources. |
 | `csaw source remove <name>` | Unregister a source. |
 | `csaw source clone <name> <dir>` | Clone a remote source to `<dir>` and switch the source to that working copy. |

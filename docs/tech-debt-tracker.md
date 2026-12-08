@@ -45,7 +45,6 @@ Debt that should not block the current change. Backlog-sized work belongs in Git
 - The built-in content check for symlinks in vendored files can no longer fire: a link is vendored as a plain file or left out before the check runs.
 - A project pin worktree that the user edited by hand is read as it is by `csaw sync`; only the shared checkout is worked around when it has uncommitted changes.
 - `csaw mcp sync codex` is outside the lock: MCP servers merged into `.codex/config.toml` are not recorded, reproduced by `csaw sync`, or seen by `csaw audit`.
-- `csaw source add <name> <path-to-a-bare-repo>` registers a local directory, and mounting then fails with an unknown profile; it should say the path is a bare repository and suggest a `file://` URL.
 - `csaw update` refreshes files already mounted, merged hooks included, but doesn't notice files added to or removed from the profile; that takes `csaw use <profile>`. A source that gains a `hooks/hooks.json` it did not have, or hook scripts beside it, is such a case.
 - `csaw unpin` needs the default checkout to have every file that is mounted from the pin. When one is missing it refuses and says to unmount, unpin, and mount again; it could do that itself by planning the profile again from the default checkout.
 - A `csaw unpin` stopped while it was bringing hooks over has already moved their record, so running it again finds nothing of theirs to move: it finishes, says the hooks are not in their file, and leaves them for `csaw update`.
