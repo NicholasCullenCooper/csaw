@@ -109,7 +109,7 @@ The words are used for eight things a platform or security team asks before a to
 | 7 | **Documented, and plain about its limits.** Every command and flag is in the reference; the README's claims for its three uses are checked by a script; a troubleshooting table gives the next step for each message; `SECURITY.md` says what is defended and what is left to the user; the debt list is in the repository. | The two reference tests; the walk-through's 35 checks; `docs/tech-debt-tracker.md`. | Met. One seam is written down, not closed: personal context on top of a team's committed lock (the debt list has it). |
 | 8 | **Proven in use.** A release that carries all of this; a period of ordinary work with it on real projects; a pass in a running Codex; a second person's machine. | Nothing yet. The latest release is v0.10.0, which predates every line above. | **Not met.** These are the owner's steps: merge, tag, use. |
 
-By this bar csaw is a release candidate. The engineering lines hold and are tested; it should not be called enterprise grade in public until line 8 is done.
+By this bar csaw is a release candidate. The engineering lines hold and are tested; it should not be called enterprise grade in public until line 8 is done. The owner accepted the identity ("AI context as a dependency: sourced from git, mounted per project, locked, and audited"), the three uses, and this bar as written on 2026-12-08.
 
 ## Workstreams
 
