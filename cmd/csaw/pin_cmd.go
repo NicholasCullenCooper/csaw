@@ -74,6 +74,15 @@ func newPinCommand() *cobra.Command {
 			}
 
 			output.Successf("pinned %s to %s", sourceName, ref)
+			// A pin says where the next mount reads from. What is mounted
+			// already was taken from another checkout and stays as it
+			// is, which the reader would otherwise have to find out.
+			if mounted, err := workspace.ReadMountState(projectRoot); err == nil {
+				if count := mountedOutsidePin(mounted, sourceName, manager.WorktreePath(source, projectRoot)); count > 0 {
+					output.Infof("%d %s mounted here from %s %s taken before the pin and %s as %s; %s mounts %s at %s",
+						count, pluralize("file", count), sourceName, wasOrWere(count), staysOrStay(count), itIsOrTheyAre(count), mountAgain(mounted.Profiles), sourceName, ref)
+				}
+			}
 			return nil
 		},
 	}
@@ -125,6 +134,10 @@ func newUnpinCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Read before anything moves: the commit on record for the
+			// source is the pinned one, which is what a file new in the
+			// default checkout is measured against once the pin is gone.
+			mountedBefore, _ := workspace.ReadMountState(projectRoot)
 			codexHooksBefore := codexHooksNow(projectRoot)
 			remapped, movedHooks, remapErr := remapPinnedMountsToDefault(projectRoot, manager.Paths, source, manager.WorktreePath(source, projectRoot))
 			// Merged hooks are made from the checkout's hooks file, so
@@ -175,9 +188,50 @@ func newUnpinCommand() *cobra.Command {
 					output.Warnf("could not update the lock: %v", err)
 				}
 			}
+			// What was mounted now comes from the default checkout. A
+			// file that checkout has and the pinned version did not is
+			// not mounted, and csaw update would not call it new: the
+			// commit on record is the default checkout's from here on.
+			if note := additionsNote(mountedBefore.Profiles, profileAdditions(manager, manager.Paths, mountedBefore), "csaw unpin moves what was mounted and adds nothing"); note != "" {
+				output.Infof("%s", note)
+			}
 			return nil
 		},
 	}
+}
+
+// mountedOutsidePin counts what is mounted here from a source and was not
+// taken from the checkout its pin holds: it was mounted before the pin, and
+// stays as it is until the profile is mounted again.
+func mountedOutsidePin(state workspace.MountState, sourceName string, worktreePath string) int {
+	count := 0
+	for _, entry := range state.Entries {
+		if entry.SourceName == sourceName && !runtime.PathStartsWith(entry.SourcePath, worktreePath) {
+			count++
+		}
+	}
+	return count
+}
+
+func wasOrWere(count int) string {
+	if count == 1 {
+		return "was"
+	}
+	return "were"
+}
+
+func staysOrStay(count int) string {
+	if count == 1 {
+		return "stays"
+	}
+	return "stay"
+}
+
+func itIsOrTheyAre(count int) string {
+	if count == 1 {
+		return "it is"
+	}
+	return "they are"
 }
 
 // hooksNotInPlace returns the hooks files that are missing hooks csaw has
@@ -251,8 +305,8 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 	}
 	if len(absent) > 0 {
 		sort.Strings(absent)
-		return 0, nil, fmt.Errorf("cannot unpin %s: the default checkout does not have %s, mounted here from the pinned one. Nothing was changed. Run csaw unmount, then csaw unpin %s, then mount again to get what the default checkout has",
-			source.Name, summarizePaths(absent), source.Name)
+		return 0, nil, fmt.Errorf("cannot unpin %s: the default checkout does not have %s, mounted here from the pinned one. Nothing was changed. Run csaw unmount, then csaw unpin %s, then %s to mount what the default checkout has",
+			source.Name, summarizePaths(absent), source.Name, mountAgain(state.Profiles))
 	}
 	// When a file cannot be replaced, the ones already moved to the
 	// default checkout are recorded as moved. Left with the pinned

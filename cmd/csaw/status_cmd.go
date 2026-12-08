@@ -12,6 +12,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 func newStatusCommand() *cobra.Command {
@@ -56,10 +57,16 @@ whether any mounted file needs a look.
 				return err
 			}
 
-			var names []string
+			// shown names a pinned source with its pin, as csaw pin takes it.
+			var names, shown []string
 			for _, source := range report.Sources {
 				if source.Registered {
 					names = append(names, source.Name)
+					if source.Pin != "" {
+						shown = append(shown, source.Name+"@"+source.Pin)
+					} else {
+						shown = append(shown, source.Name)
+					}
 				}
 			}
 
@@ -75,7 +82,7 @@ whether any mounted file needs a look.
 
 			sourcesSummary := fmt.Sprintf("%d", len(names))
 			if len(names) > 0 {
-				sourcesSummary += " " + output.Faint("("+strings.Join(names, ", ")+")")
+				sourcesSummary += " " + output.Faint("("+strings.Join(shown, ", ")+")")
 			}
 			label("sources:", sourcesSummary)
 
@@ -106,7 +113,15 @@ whether any mounted file needs a look.
 				if source.Mounted == 0 || source.MountedCommit == "" || source.Commit == "" || source.MountedCommit == source.Commit {
 					continue
 				}
-				label("", output.Faint(fmt.Sprintf("%s: mounted from %.12s, checkout is at %.12s", source.Name, source.MountedCommit, source.Commit)))
+				if source.Pin == "" {
+					label("", output.Faint(fmt.Sprintf("%s: mounted from %.12s, checkout is at %.12s", source.Name, source.MountedCommit, source.Commit)))
+					continue
+				}
+				line := fmt.Sprintf("%s: mounted from %.12s, pinned to %s at %.12s", source.Name, source.MountedCommit, source.Pin, source.Commit)
+				if mountedBeforePin(manager, projectRoot, source.Name) {
+					line += fmt.Sprintf(" (%s mounts the pinned files)", mountAgain(report.Profiles))
+				}
+				label("", output.Faint(line))
 			}
 
 			if next := statusNextStep(report, len(names)); next != "" {
@@ -171,6 +186,21 @@ whether any mounted file needs a look.
 // statusNextStep is the one command worth running when the project has
 // nothing mounted and the status alone would leave a new user guessing.
 // A lock with nothing mounted already names csaw sync on its own line.
+// mountedBeforePin reports whether anything mounted here from a pinned
+// source was taken from another checkout than the pin's: csaw pin was run
+// after the mount, and the profile has not been mounted since.
+func mountedBeforePin(manager sources.Manager, projectRoot string, sourceName string) bool {
+	source, err := manager.Get(sourceName)
+	if err != nil {
+		return false
+	}
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return false
+	}
+	return mountedOutsidePin(state, sourceName, manager.WorktreePath(source, projectRoot)) > 0
+}
+
 func statusNextStep(report inspect.Report, registeredSources int) string {
 	if report.Summary.Mounted > 0 || report.Lock.Present {
 		return ""

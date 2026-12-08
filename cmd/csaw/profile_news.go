@@ -86,6 +86,12 @@ func profileAdditions(manager sources.Manager, paths runtime.Paths, state worksp
 // profileAdditionsNote says what profileAdditions found and which command
 // brings it in.
 func profileAdditionsNote(profiles []string, added []string) string {
+	return additionsNote(profiles, added, "csaw update refreshes what is mounted and adds nothing")
+}
+
+// additionsNote is profileAdditionsNote for any command that leaves the
+// set of mounted files as it is; did says so in that command's words.
+func additionsNote(profiles []string, added []string, did string) string {
 	if len(added) == 0 || len(profiles) == 0 {
 		return ""
 	}
@@ -93,8 +99,8 @@ func profileAdditionsNote(profiles []string, added []string) string {
 	if len(profiles) > 1 {
 		covered = "the mounted profiles cover"
 	}
-	return fmt.Sprintf("%d new %s in the source that %s and this mount does not have: %s. csaw update refreshes what is mounted and adds nothing; %s mounts the %s as %s now",
-		len(added), pluralize("file", len(added)), covered, summarizePaths(added), mountAgain(profiles),
+	return fmt.Sprintf("%d new %s in the source that %s and this mount does not have: %s. %s; %s mounts the %s as %s now",
+		len(added), pluralize("file", len(added)), covered, summarizePaths(added), did, mountAgain(profiles),
 		pluralize("profile", len(profiles)), itOrThey(len(profiles)))
 }
 

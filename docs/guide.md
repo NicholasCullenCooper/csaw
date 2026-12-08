@@ -275,7 +275,7 @@ work:
 
 ```bash
 csaw pin team@v1.2.0     # branch, tag, or commit; this project only
-csaw use team/backend    # remount to pick up the pinned files
+csaw use team/backend    # mount the pinned files; until then what is mounted stays as it was
 csaw unpin team          # back to the default branch; mounted files and merged hooks are refreshed
 ```
 
@@ -283,7 +283,9 @@ Pinning applies to remote sources and uses a separate git worktree per project, 
 
 The lock records the pin (`ref_requested`) and the commit it resolved to. `csaw sync` on another machine sets up the same pin at the same commit, so a project pinned to a tag stays on that tag for everyone.
 
-`csaw unpin` moves what is mounted from the pinned version to the default checkout, and only that: files and hooks mounted before the pin stay as they are. It needs the default checkout to have every file that is mounted from the pin. When one is missing there it stops before changing anything and names the file; unmount, unpin, and mount again.
+A pin decides where the next mount reads from. `csaw pin` under a mount changes no file; it says how many files were taken before the pin, and `csaw status` shows the source as `team@v1.2.0` with the command that mounts the pinned files.
+
+`csaw unpin` moves what is mounted from the pinned version to the default checkout, and only that: files and hooks mounted before the pin stay as they are. It adds nothing, so when the default branch has files the pinned version did not, it names them and the `csaw use` that mounts them. It needs the default checkout to have every file that is mounted from the pin. When one is missing there it stops before changing anything and names the file; unmount, unpin, and mount again.
 
 ## Lockfile
 
