@@ -419,6 +419,6 @@ func writeDriftHints(cmd *cobra.Command, refreshable int, modified int, gone int
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("No longer in the source:", mountAgain(profiles)+"  (mounts the "+pluralize("profile", max(len(profiles), 1))+" as the source has "+itOrThem(len(profiles))+" now, without those files); csaw unmount <path> takes out one"))
 	}
 	if modified > 0 {
-		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Edited files:", "csaw diff <path> to review, csaw fork <source/path> to keep the edit, or csaw unmount <path> to drop it (edits are kept under .csaw-stash/modified/)"))
+		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Edited files:", "csaw diff <path> to review, csaw fork <path> --into <a source of yours> to keep the edit as your own variant, or csaw unmount <path> to drop it (edits are kept under .csaw-stash/modified/)"))
 	}
 }

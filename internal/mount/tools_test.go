@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -863,5 +864,57 @@ func TestScanAdoptableFilesFindsRulesAndAgentsInFolders(t *testing.T) {
 		if found[registryPath] != projectPath {
 			t.Errorf("%s is taken from %q, want %q", registryPath, found[registryPath], projectPath)
 		}
+	}
+}
+
+// RegistryPathFor undoes the projection: for every file csaw places as a
+// file of its own, the path it gives is the one the file has in its source.
+func TestRegistryPathForReversesTheProjection(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"AGENTS.md":               "instructions",
+		"rules/go.md":             "rule",
+		"rules/backend/style.md":  "rule",
+		"agents/reviewer.md":      "---\nname: reviewer\ndescription: Reviews.\n---\n",
+		"agents/ops/reviewer.md":  "---\nname: ops-reviewer\ndescription: Reviews ops.\n---\n",
+		"skills/review/SKILL.md":  "---\nname: review\ndescription: Reviews code.\n---\nbody\n",
+		"skills/review/ref/a.md":  "reference",
+		"hooks/scripts/format.sh": "#!/bin/sh\n",
+		"docs/notes.md":           "notes",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := EnumerateSourceEntries(sources.CatalogSource{Name: "team", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := ToolsByName([]string{"claude", "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed := map[string]bool{}
+	for _, entry := range ExpandToolTargets(entries, tools) {
+		if entry.Generated || entry.MergeHooks || entry.FullPath == "" {
+			continue
+		}
+		placed[entry.SourceRel] = true
+		if got := RegistryPathFor(entry.RelativePath); got != entry.SourceRel {
+			t.Errorf("RegistryPathFor(%q) = %q, and the file comes from %q", entry.RelativePath, got, entry.SourceRel)
+		}
+	}
+	for rel := range files {
+		if !placed[rel] {
+			t.Errorf("%s was not placed, so the test did not cover it", rel)
+		}
+	}
+	if got := RegistryPathFor(".mcp.json"); got != "mcp/claude-code.json" {
+		t.Errorf("RegistryPathFor(.mcp.json) = %q", got)
 	}
 }

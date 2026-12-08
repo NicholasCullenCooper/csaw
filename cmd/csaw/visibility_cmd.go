@@ -75,6 +75,13 @@ func newHideCommand() *cobra.Command {
 					continue
 				}
 
+				// git's exclude file is not read for a path git tracks, so
+				// an entry there would hide nothing and say it had.
+				if len(workspace.GitTracked(projectRoot, []string{path})) > 0 {
+					output.Warnf("git tracks %s, so it cannot be hidden: git shows a tracked file whatever is excluded. git rm --cached %s stops git tracking it and leaves the file", path, path)
+					continue
+				}
+
 				added, err := workspace.AddExclusion(projectRoot, path)
 				if err != nil {
 					return err

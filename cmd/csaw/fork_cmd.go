@@ -3,14 +3,17 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/fork"
+	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/profiles"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
@@ -19,9 +22,17 @@ func newForkCommand() *cobra.Command {
 	var into string
 
 	cmd := &cobra.Command{
-		Use:   "fork <source/path>",
+		Use:   "fork <source/path | mounted file>",
 		Short: "Copy a file from one source into another for personal editing",
-		Args:  cobra.ExactArgs(1),
+		Long: `Copy a file from one source into another, to make a variant of your own.
+
+Name the file as <source>/<path> (csaw fork team/rules/go.md --into personal)
+to take the source's version. Name a file mounted in this project
+(csaw fork .claude/rules/go.md --into personal) to take the mounted copy,
+with the edits you made to it here.
+
+A file the target source already has is never written over.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			manager, err := newSourcesManager()
 			if err != nil {
@@ -53,18 +64,87 @@ func newForkCommand() *cobra.Command {
 				return err
 			}
 
-			result, err := fork.Fork(args[0], into, catalog, resolver.ProtectedPaths())
+			var result fork.Result
+			what := ""
+			if entry, full, ok := mountedFileNamed(args[0]); ok {
+				result, what, err = forkMounted(entry, full, into, catalog, resolver.ProtectedPaths())
+			} else {
+				result, err = fork.Fork(args[0], into, catalog, resolver.ProtectedPaths())
+			}
 			if err != nil {
 				return err
 			}
 
-			output.Successf("forked %s/%s into %s", result.FromSource, result.RelativePath, result.IntoSource)
+			if result.Unchanged {
+				output.Infof("%s already has %s, and it is the same file; nothing to do", result.IntoSource, result.RelativePath)
+				return nil
+			}
+			output.Successf("forked %s/%s into %s%s", result.FromSource, result.RelativePath, result.IntoSource, what)
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&into, "into", "", "target source to fork into")
 	return cmd
+}
+
+// mountedFileNamed finds the file csaw mounted at a path the user typed,
+// in the project the current directory is in. It returns the record and
+// the file's full path.
+func mountedFileNamed(arg string) (workspace.MountedStateEntry, string, bool) {
+	projectRoot, err := runtime.FindRepoRoot(".")
+	if err != nil {
+		return workspace.MountedStateEntry{}, "", false
+	}
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return workspace.MountedStateEntry{}, "", false
+	}
+	abs, err := filepath.Abs(arg)
+	if err != nil {
+		return workspace.MountedStateEntry{}, "", false
+	}
+	for _, entry := range state.Entries {
+		full, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			continue
+		}
+		if runtime.PathsEqual(full, abs) {
+			return entry, full, true
+		}
+	}
+	return workspace.MountedStateEntry{}, "", false
+}
+
+// forkMounted forks the file mounted at a project path. A copy is taken
+// as it stands in the project, edits included; a link shows the source's
+// file, which is forked as csaw fork <source>/<path> would. what says
+// which, for the line the command prints.
+func forkMounted(entry workspace.MountedStateEntry, full string, into string, catalog []sources.CatalogSource, protected map[string]bool) (fork.Result, string, error) {
+	if entry.Generated || entry.IsMerge() || entry.SourceName == "" || entry.SourceRel == "" {
+		return fork.Result{}, "", fmt.Errorf("%s is not a copy of a source file (csaw writes it itself, from other files), so there is no file to fork. Fork the file it is made from: csaw fork <source>/<path>", entry.RelativePath)
+	}
+	qualified := entry.SourceName + "/" + entry.SourceRel
+	// The record is a file in the project, and what it says a mounted
+	// file came from decides where in a source of the reader's own the
+	// fork lands. It is taken only when it is where this csaw places
+	// that source file, which is worked out from the path alone.
+	if mount.RegistryPathFor(entry.RelativePath) != entry.SourceRel {
+		return fork.Result{}, "", fmt.Errorf("%s is on record as %s, which this csaw does not place there (a mount from an earlier version, or an experimental skill). Fork the source's file instead, csaw fork %s --into %s, and copy your edit over it", entry.RelativePath, qualified, qualified, into)
+	}
+	if entry.Protected {
+		return fork.Result{}, "", fmt.Errorf("cannot fork %q: source %q marks this file as protected", qualified, entry.SourceName)
+	}
+	if entry.Mode != "copy" {
+		result, err := fork.Fork(qualified, into, catalog, protected)
+		return result, "", err
+	}
+	content, err := runtime.ReadFileNoLink(full)
+	if err != nil {
+		return fork.Result{}, "", fmt.Errorf("cannot read the mounted copy to fork it: %w", err)
+	}
+	result, err := fork.ForkContent(qualified, into, catalog, protected, content)
+	return result, ", as it stands in " + entry.RelativePath, err
 }
 
 func newPromoteCommand() *cobra.Command {

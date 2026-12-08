@@ -1170,6 +1170,31 @@ func sameContent(projectRoot string, left string, right string) bool {
 	return err == nil && bytes.Equal(a, b)
 }
 
+// RegistryPathFor is the reverse of ExpandToolTargets for one path: the
+// path in a source whose file csaw places at projectPath. A path under no
+// tool's folder is one csaw places as it is. It goes by the path alone, so
+// a caller can hold what a record in the project says a file came from
+// against it.
+func RegistryPathFor(projectPath string) string {
+	projectPath = path.Clean(filepath.ToSlash(projectPath))
+	for _, target := range KnownMCPTargets {
+		if projectPath == target.ProjectPath {
+			return "mcp/" + target.RegistryFile
+		}
+	}
+	for _, folder := range []struct {
+		kind Kind
+		name string
+	}{{KindSkill, "skills"}, {KindRule, "rules"}, {KindAgent, "agents"}, {KindHook, "hooks"}} {
+		for _, dir := range readDirsForKind(folder.kind) {
+			if rest, ok := strings.CutPrefix(projectPath, dir+"/"); ok && rest != "" {
+				return path.Join(folder.name, rest)
+			}
+		}
+	}
+	return projectPath
+}
+
 // ScanAdoptableFiles scans a project directory for AI config files that can be
 // adopted into a csaw registry. This is the reverse of ExpandToolTargets —
 // it maps tool-native paths back to registry-standard paths. Every directory

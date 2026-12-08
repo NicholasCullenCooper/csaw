@@ -203,7 +203,7 @@ csaw diff AGENTS.md  # how a mounted file differs from its source (- mounted, + 
 | `csaw check` says | Meaning | What to do |
 |---|---|---|
 | `stale` | The source has a newer version; your copy is untouched | `csaw update` |
-| `modified-locally` | You edited the copy | Keep it, or delete it and run `csaw update` |
+| `modified-locally` | You edited the copy | Keep it here; `csaw fork <path> --into <your source>` to keep it as your own variant everywhere; or delete it and run `csaw update` |
 | `stale-and-modified` | Both changed | Review with `csaw diff`; delete the copy and `csaw update` to take the source version. If both changed to the same content, `csaw update` clears it |
 | `missing-file` | The copy was deleted | `csaw update` |
 | `protected-content-drift` | A protected file was edited | Delete it and `csaw update` |
@@ -232,10 +232,11 @@ With no source named, `csaw push` pushes the one source that has changes.
 To make your own variant of someone else's file, copy it into a source you own:
 
 ```bash
-csaw fork team/rules/go.md --into personal
+csaw fork team/rules/go.md --into personal      # the team's version
+csaw fork .claude/rules/go.md --into personal   # the copy mounted here, with your edits
 ```
 
-Give `personal` a higher priority than `team` and your copy wins. Protected files can't be forked, and neither can a file that is a link out of its source. Set a default with `csaw config set default_fork_target personal`.
+Give `personal` a higher priority than `team` and your copy wins. `csaw fork` never writes over a file your source already has: when the two differ it stops and names the file to compare and remove. Protected files can't be forked, and neither can a file that is a link out of its source. Set a default with `csaw config set default_fork_target personal`.
 
 ## Layer several sources
 

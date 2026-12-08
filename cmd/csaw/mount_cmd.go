@@ -473,7 +473,10 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	// An interactive run asks which tools to write for. An unattended one
 	// falls back to the neutral layout, and should say so: a Claude Code
 	// user would otherwise find nothing where Claude Code looks.
-	if len(configuredTools) == 0 && len(tools) == 1 && tools[0].Name == mount.StandardFallback.Name {
+	// A restore writes what the record names, for the tools it names: the
+	// tools resolved above were not used, and saying they were would be
+	// wrong whenever the record was made for Claude Code.
+	if !options.restore && len(configuredTools) == 0 && len(tools) == 1 && tools[0].Name == mount.StandardFallback.Name {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s no tools are set, so csaw wrote AGENTS.md and .agents/skills, which Codex reads. For Claude Code as well: csaw config set tools claude,codex, then run this again\n", output.SymbolWarn)
 	}
 	return nil

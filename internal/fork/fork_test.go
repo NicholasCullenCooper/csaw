@@ -154,7 +154,8 @@ func TestForkStaysInsideBothSources(t *testing.T) {
 		t.Fatal("the fork was written outside the target source")
 	}
 
-	// A target file that is a link: replaced, not written through.
+	// A target file that is a link: not written through, and not replaced
+	// either, since whatever is in the target source is left as it is.
 	if err := os.Remove(filepath.Join(personal, "rules")); err != nil {
 		t.Fatal(err)
 	}
@@ -164,13 +165,95 @@ func TestForkStaysInsideBothSources(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(personal, "rules", "go.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Fork("team/rules/go.md", "personal", catalog, nil); err != nil {
-		t.Fatalf("Fork() = %v", err)
+	if _, err := Fork("team/rules/go.md", "personal", catalog, nil); err == nil || !strings.Contains(err.Error(), "will not write over") {
+		t.Fatalf("Fork() = %v, want the link at the target left alone", err)
 	}
 	if got, _ := os.ReadFile(secret); string(got) != "a private key" {
 		t.Fatalf("the fork was written through the link: %q", got)
 	}
-	if got, _ := os.ReadFile(filepath.Join(personal, "rules", "go.md")); string(got) != "rule" {
+	if info, err := os.Lstat(filepath.Join(personal, "rules", "go.md")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link at the target was replaced (%v)", err)
+	}
+}
+
+// A fork lands in a source of the reader's own. A file that is already
+// there is theirs: an earlier fork with their edits in it, or a file of the
+// same name they wrote, committed or not. It used to be written over
+// without a word.
+func TestForkDoesNotWriteOverAFileTheTargetAlreadyHas(t *testing.T) {
+	root := t.TempDir()
+	team := filepath.Join(root, "team")
+	personal := filepath.Join(root, "personal")
+	for dir, content := range map[string]string{team: "the team's rule", personal: "my own rule, not committed"} {
+		if err := os.MkdirAll(filepath.Join(dir, "rules"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "rules", "go.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog := []sources.CatalogSource{{Name: "team", Root: team}, {Name: "personal", Root: personal}}
+	mine := filepath.Join(personal, "rules", "go.md")
+
+	_, err := Fork("team/rules/go.md", "personal", catalog, nil)
+	if err == nil {
+		t.Fatal("Fork() wrote over a file the target source already had")
+	}
+	for _, want := range []string{`source "personal" already has rules/go.md`, "does not write over a file of yours", "remove " + mine} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal should say %q: %v", want, err)
+		}
+	}
+	if got, _ := os.ReadFile(mine); string(got) != "my own rule, not committed" {
+		t.Fatalf("the target's file is now %q", got)
+	}
+
+	// The same bytes already there: nothing to do, and no error.
+	if err := os.WriteFile(mine, []byte("the team's rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Fork("team/rules/go.md", "personal", catalog, nil)
+	if err != nil || !result.Unchanged {
+		t.Fatalf("Fork() = %+v, %v, want it to find the same file already there", result, err)
+	}
+
+	// Removed, as the refusal says to: the fork goes in.
+	if err := os.Remove(mine); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Fork("team/rules/go.md", "personal", catalog, nil)
+	if err != nil || result.Unchanged {
+		t.Fatalf("Fork() = %+v, %v, want the file written", result, err)
+	}
+	if got, _ := os.ReadFile(mine); string(got) != "the team's rule" {
 		t.Fatalf("forked content = %q", got)
+	}
+}
+
+// ForkContent takes the bytes it is given, the mounted copy with its edits,
+// and needs nothing of the source the file came from.
+func TestForkContentTakesTheGivenBytes(t *testing.T) {
+	root := t.TempDir()
+	personal := filepath.Join(root, "personal")
+	if err := os.MkdirAll(personal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	catalog := []sources.CatalogSource{{Name: "personal", Root: personal}}
+
+	result, err := ForkContent("team/rules/go.md", "personal", catalog, nil, []byte("the rule as edited in a project"))
+	if err != nil {
+		t.Fatalf("ForkContent() = %v", err)
+	}
+	if result.RelativePath != "rules/go.md" || result.IntoSource != "personal" {
+		t.Fatalf("result = %+v", result)
+	}
+	if got, _ := os.ReadFile(filepath.Join(personal, "rules", "go.md")); string(got) != "the rule as edited in a project" {
+		t.Fatalf("forked content = %q", got)
+	}
+	if _, err := ForkContent("team/rules/go.md", "personal", catalog, map[string]bool{"team/rules/go.md": true}, []byte("x")); err == nil || !strings.Contains(err.Error(), "protected") {
+		t.Fatalf("ForkContent() of a protected file = %v, want it refused", err)
+	}
+	if _, err := ForkContent("team/../outside", "personal", catalog, nil, []byte("x")); err == nil {
+		t.Fatal("ForkContent() took a path that leaves the source")
 	}
 }

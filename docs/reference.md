@@ -15,7 +15,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw source clone <name> <dir>` | Clone a remote source to `<dir>` and switch the source to that working copy. |
 | `csaw pull [source]` | Update remote sources. Flag: `--stash` to stash uncommitted changes in the checkout first. A checkout that holds commits its remote lacks while the remote holds commits it lacks has diverged: csaw moves nothing and prints the command for each way out. |
 | `csaw push [source]` | Commit and push changes in a source. Flag: `-m <message>`. With no source, pushes the only one with changes. |
-| `csaw fork <source/path>` | Copy a file into another source. Flag: `--into <source>` (default: `default_fork_target`). Refuses protected files, and a file that is a link out of its source. |
+| `csaw fork <source/path>` / `csaw fork <mounted file>` | Copy a file into another source. Named as `<source>/<path>` it takes the source's version; named as a file mounted in this project (`.claude/rules/go.md`) it takes the mounted copy, with the edits made to it here. Flag: `--into <source>` (default: `default_fork_target`). Refuses protected files, a file that is a link out of its source, and a file csaw writes itself (the `CLAUDE.md` bridge, merged hooks). Never writes over a file the target source already has: the same file is left as it is, a different one stops the fork. A mounted file is forked only to the path this csaw places it from. |
 | `csaw promote <source>/skills/experimental/<name>` | Move a skill from `skills/experimental/` to `skills/`. |
 
 ### Profiles and mounting
@@ -32,7 +32,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw sync` | Mount exactly what `.csaw/lock.yml` describes: the locked files, from the locked source commits, for the locked tools. Verifies every file against the lock and never rewrites it. Flags: `--yes` (register and clone sources the lock names without asking), `--force` (move files that are in the way aside; they come back on unmount). See [How sync resolves sources](#how-sync-resolves-sources). |
 | `csaw unmount [pattern...]` | Remove mounted files (all, or those matching project paths) and put back the originals they displaced. A partial unmount rewrites the lock; a full unmount deletes it unless it is committed. Safe to run again after a mount or unmount that was cut short; see [Rules](#rules). |
 | `csaw pin <source>@<ref>` / `csaw unpin <source>` | Hold a remote source at a branch, tag, or commit for this project, in a git worktree of its own; run `csaw use` again to mount the pinned files. Files already mounted from the source stay as they are until then, and `pin` and `csaw status` say so. `unpin` goes back to the default checkout: it takes each copy you have not edited, and the merged hooks, from there, and rewrites the lock. It moves only what was mounted from the pin and adds nothing: a file the default checkout has and the pinned version did not is named, with the `csaw use` that mounts it. If the default checkout lacks a file that is mounted from the pin, it stops before it changes anything and names the file. |
-| `csaw show <path>...` / `csaw hide <path>...` | Remove a path from, or add it to, `.git/info/exclude`. |
+| `csaw show <path>...` / `csaw hide <path>...` | Remove a path from, or add it to, `.git/info/exclude`. `hide` adds nothing for a path git tracks, which git shows whatever is excluded, and says so. |
 
 Flags shared by `use` and `mount`:
 
