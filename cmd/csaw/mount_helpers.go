@@ -235,6 +235,32 @@ func codexHookNotes(projectRoot string, merged []string, before string) []string
 	return notes
 }
 
+// reportLinkedSkills says when the mount now in the project holds skills
+// where Codex looks that Codex will not load: it passes over a skill whose
+// SKILL.md is a link, and symlink mode makes links.
+func reportLinkedSkills(projectRoot string) {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return
+	}
+	if note := linkedSkillsNote(mount.SkillsCodexSkips(projectRoot, state)); note != "" {
+		output.Warnf("%s", note)
+	}
+}
+
+// linkedSkillsNote is the note for the skills named, or "" for none.
+func linkedSkillsNote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	subject := fmt.Sprintf("these %d skills", len(names))
+	if len(names) == 1 {
+		subject = "this skill"
+	}
+	return fmt.Sprintf("Codex will not load %s: %s. It passes over a skill whose SKILL.md is a link, which is what symlink mode places. For Codex, mount again with --mode copy, which places real files",
+		subject, summarizePaths(names))
+}
+
 // nothingNewLine is what a mount says when it placed no file. It returns
 // "" when files were placed.
 func nothingNewLine(result mount.Result) string {

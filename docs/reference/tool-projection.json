@@ -248,7 +248,7 @@
             "/etc/codex/skills/"
           ],
           "format": "markdown",
-          "notes": "Scanned from cwd up to the repo root. .codex/skills is no longer documented. Optional agents/openai.yaml sidecar per skill.",
+          "notes": "Scanned from cwd up to the repo root. .codex/skills is no longer documented. Optional agents/openai.yaml sidecar per skill. A SKILL.md that is a symbolic link is passed over, while a linked skill folder is followed (source at rust-v0.174.0: the walk in exec-server/src/local_file_system.rs and the test in ext/skills/src/loader/discovery_tests.rs; read, not run). csaw symlink mode links each file, so skills mounted that way do not load in Codex and csaw says so at mount.",
           "sources": [
             "https://learn.chatgpt.com/docs/build-skills"
           ]

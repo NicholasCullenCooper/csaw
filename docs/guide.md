@@ -535,7 +535,7 @@ csaw config set mount_mode symlink     # always
 csaw use team/backend --mode symlink   # once
 ```
 
-The cost: Claude Code doesn't load a rule file that links outside the project, and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`.
+The cost: Claude Code doesn't load a rule file that links outside the project, Codex doesn't load a skill whose `SKILL.md` is a link, and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Symlink mode links every file, so it gives Codex no skills at all; csaw says so when it mounts them and names the skills. If you use Codex and mount skills, stay with copy mode. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`.
 
 ## What csaw protects
 

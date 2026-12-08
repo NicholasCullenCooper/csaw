@@ -193,6 +193,40 @@ func (t ToolSpec) readsDir(kind Kind, dir string) bool {
 // other agents). Claude Code reads only .claude/skills.
 const neutralSkills = ".agents/skills"
 
+// SkillsCodexSkips returns the mounted skills Codex will not load because
+// their SKILL.md is a symbolic link, by name and in order.
+//
+// Codex finds skills by walking .agents/skills, and its walk leaves out a
+// link to a file; a link to a folder it follows. That is read from Codex's
+// source at rust-v0.174.0 (the walk in exec-server, and the skills loader's
+// own test that a linked SKILL.md is ignored), not seen in a running Codex.
+// Symlink mode links each file, so every skill it mounts there is one.
+// Copies are plain files and load, and so are the hard links symlink mode
+// falls back to where it may not make symbolic ones, which is why this
+// looks at the disk and not at the mode the mount was asked for.
+func SkillsCodexSkips(projectRoot string, state workspace.MountState) []string {
+	var names []string
+	for _, entry := range state.Entries {
+		if entry.IsCopy() || entry.IsMerge() {
+			continue
+		}
+		rest, inSkills := strings.CutPrefix(filepath.ToSlash(entry.RelativePath), neutralSkills+"/")
+		if !inSkills || path.Base(rest) != "SKILL.md" || path.Dir(rest) == "." {
+			continue
+		}
+		target, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Lstat(target); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		names = append(names, path.Dir(rest))
+	}
+	sort.Strings(names)
+	return names
+}
+
 // ToolRegistry maps short tool names to their read and write specs.
 //
 // Paths were verified against vendor docs on 2026-09-14/15; see

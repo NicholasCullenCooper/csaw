@@ -99,7 +99,7 @@ Set `CSAW_HOME` to use a different directory.
 | `config.yml` key | Values |
 |---|---|
 | `tools` | `claude`, `codex`, or both. |
-| `mount_mode` | `copy` (default) or `symlink`. |
+| `mount_mode` | `copy` (default) or `symlink`. Symlink mode links each file to the source. Codex passes over a skill whose `SKILL.md` is a link, so skills mounted this way do not load in Codex; `mount`, `use`, and `sync` name them when they place them. |
 | `default_fork_target` | Source name used by `csaw fork` without `--into`. |
 | `scanner` | Command run over vendored files on `csaw vendor sync`; `{dir}` is replaced by the directory. |
 
