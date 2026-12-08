@@ -287,6 +287,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		for _, path := range append(kept, result.KeptModified...) {
 			output.Warnf("kept your edits at %s", path)
 		}
+		reportHookNotes(projectRoot, result, codexHooksBefore)
 		return result, nil, partWayError(err, result, replacedEarlier)
 	}
 	reportMountNotes(result)

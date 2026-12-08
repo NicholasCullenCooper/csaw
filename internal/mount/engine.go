@@ -735,6 +735,11 @@ func alreadyMounted(lm linkmode.Mode, mode MountMode, targetPath string, entry S
 // not at all. Anything else was put there since by the user, the record is
 // dropped, and the file is the project's from then on.
 //
+// Hooks share their file with the project, so a hooks file that holds none
+// of the hooks on record is the empty path, not the user's file in the
+// way: the record stays and the hooks are still to go in. What it no longer
+// says is that csaw made the file.
+//
 // The one case this cannot tell apart is a file the user made at such a
 // path with exactly the bytes csaw would have written. It is taken for
 // csaw's; the same bytes are still in the source.
@@ -767,11 +772,21 @@ func settlePending(projectRoot string, lm linkmode.Mode, state workspace.MountSt
 				continue
 			}
 			if present == 0 {
-				// The hooks never went in. The file is someone else's.
-				void = append(void, entry.RelativePath)
-			} else {
-				entry.Pending = false
+				// The hooks never went in, and they are still owed:
+				// an update that had taken the earlier ones out to
+				// put these in has nothing else to make them from.
+				// The record stays, so check reports them missing
+				// and update puts them in. The file is someone
+				// else's all the same: csaw did not make what is
+				// there, nothing in it is csaw's, and git is not
+				// asked to hide it.
+				if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
+					continue
+				}
+				entry.CreatedFile = false
+				entry.AlreadyThere = ""
 			}
+			entry.Pending = false
 			changed = true
 			continue
 		}
@@ -1263,13 +1278,21 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 	return repair(projectRoot, nil)
 }
 
-// RepairHooks is Repair for the hooks merged from one source and nothing
-// else. A command that has moved that source's records to another checkout
-// calls it to bring the hooks to what the checkout holds, without taking
-// newer versions of anything the command was not asked about.
-func RepairHooks(projectRoot string, sourceName string) (Result, error) {
+// RepairHooks is Repair for the hooks files named and nothing else. A
+// command that has moved those files' records to another checkout calls it
+// to bring the hooks to what that checkout holds, without taking newer
+// versions of anything the command was not asked about: not other files,
+// and not hooks whose record it did not move.
+func RepairHooks(projectRoot string, relativePaths []string) (Result, error) {
+	if len(relativePaths) == 0 {
+		return Result{}, nil
+	}
+	named := make(map[string]bool, len(relativePaths))
+	for _, relativePath := range relativePaths {
+		named[relativePath] = true
+	}
 	result, _, err := repair(projectRoot, func(entry workspace.MountedStateEntry) bool {
-		return entry.IsMerge() && entry.SourceName == sourceName
+		return entry.IsMerge() && named[entry.RelativePath]
 	})
 	return result, err
 }
@@ -1347,8 +1370,10 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 			// they are made again from that file as it is now, the way
 			// a copy is taken again from a file that changed.
 			now, notes, known := hooksFromSourceNow(*entry)
-			if known && now != entry.Content {
+			if !known || now != entry.Content {
 				result.Notes = append(result.Notes, notes...)
+			}
+			if known && now != entry.Content {
 				if now == "" {
 					// The source gives this tool nothing to run any
 					// more. csaw's hooks come out, as they would on
@@ -1404,6 +1429,28 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 				if err != nil {
 					return result, statuses, err
 				}
+				if _, missing, err := hooks.Inspect(targetPath, owned); err == nil && missing == 0 {
+					// Every hook on record is in the file. What is
+					// wrong is in the source, which cannot be read
+					// as it is now, and nothing here changes that.
+					continue
+				}
+				// Hooks the file held before csaw came to it are the
+				// project's, and unmount leaves them. One of those
+				// that has since been deleted is put back here by
+				// csaw, and is csaw's from now on. The record says so
+				// before the hook goes in.
+				still, err := stillThere(targetPath, entry.AlreadyThere)
+				if err != nil {
+					return result, statuses, err
+				}
+				if still != entry.AlreadyThere {
+					entry.AlreadyThere = still
+					stateChanged = true
+					if err := workspace.WriteMountState(projectRoot, state); err != nil {
+						return result, statuses, err
+					}
+				}
 				created, err := hooks.Merge(targetPath, owned)
 				if err != nil {
 					return result, statuses, err
@@ -1415,6 +1462,11 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 					entry.AlreadyThere = ""
 					stateChanged = true
 				}
+			}
+			if entry.Pending {
+				// A record a stopped run made ahead: its hooks are in now.
+				entry.Pending = false
+				stateChanged = true
 			}
 			result.MergedHooks = append(result.MergedHooks, entry.RelativePath)
 			if entry.CreatedFile && !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
@@ -1491,8 +1543,12 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 // file they were made from and for the same tool. content is what a mount
 // would record today, "" when the file gives the tool nothing it can run,
 // and notes say what was left out. known is false when there is nothing to
-// plan from: the record names no tool csaw merges hooks for, or the source
-// file is gone, and what is merged stays as it is.
+// plan from, and what is merged stays as it is: the record names no tool
+// csaw merges hooks for, the source file is gone, or the file cannot be
+// read as hooks today. A file that does not parse, or that has become a
+// link out of its source, is a mistake in the source and not a decision to
+// have no hooks, and hooks are often what keeps an agent from something:
+// taking them out over a typing error would fail open. The note says so.
 func hooksFromSourceNow(entry workspace.MountedStateEntry) (content string, notes []string, known bool) {
 	tool, ok := hooksToolAt(entry.RelativePath)
 	if !ok || entry.SourcePath == "" {
@@ -1500,6 +1556,16 @@ func hooksFromSourceNow(entry workspace.MountedStateEntry) (content string, note
 	}
 	if _, err := os.Lstat(entry.SourcePath); err != nil {
 		return "", nil, false
+	}
+	qualified := entry.SourceName + "/" + entry.SourceRel
+	err := CheckSourceFile(qualified, entry.SourcePath, entry.SourceRel)
+	if err == nil {
+		if _, loadErr := hooks.Load(entry.SourcePath); loadErr != nil {
+			err = fmt.Errorf("%s: %w", qualified, loadErr)
+		}
+	}
+	if err != nil {
+		return "", []string{fmt.Sprintf("%v. The hooks in %s were left as they are; fix the source and run csaw update again", err, entry.RelativePath)}, false
 	}
 	planned := planHookMerges(SourceEntry{
 		SourceName:    entry.SourceName,
@@ -1516,6 +1582,26 @@ func hooksFromSourceNow(entry workspace.MountedStateEntry) (content string, note
 		}
 	}
 	return content, notes, true
+}
+
+// stillThere returns the part of a record's AlreadyThere, the hooks a file
+// held before csaw merged the same ones, that the file holds now.
+func stillThere(targetPath string, alreadyThere string) (string, error) {
+	if alreadyThere == "" {
+		return "", nil
+	}
+	was, err := hooks.Decode(alreadyThere)
+	if err != nil {
+		return "", err
+	}
+	now, err := hooks.Present(targetPath, was)
+	if err != nil {
+		return "", err
+	}
+	if hooks.Count(now) == 0 {
+		return "", nil
+	}
+	return hooks.Encode(now), nil
 }
 
 // scriptsNotMounted says which scripts the hooks just merged call that are

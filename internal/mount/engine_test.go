@@ -891,7 +891,7 @@ func TestRepairTakesHooksOutWhenTheSourceGivesTheToolNone(t *testing.T) {
 		note   string
 	}{
 		{"an event the tool lacks", `{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"first.sh"}]}]}}`, "Notification"},
-		{"a file that does not parse", `{"hooks":`, "hooks not projected"},
+		{"no hooks at all", `{"hooks":{}}`, "nothing"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -975,10 +975,10 @@ func TestRepairPutsBackRecordedHooksWhenTheirSourceIsGone(t *testing.T) {
 	}
 }
 
-// RepairHooks brings one source's merged hooks up to date and leaves every
-// other entry as it is: another source's hooks, and the same source's
-// copies, are for csaw update.
-func TestRepairHooksTouchesOnlyTheNamedSourcesHooks(t *testing.T) {
+// RepairHooks brings the hooks files named up to date and leaves every
+// other entry as it is: another hooks file, and the same source's copies,
+// are for csaw update.
+func TestRepairHooksTouchesOnlyTheHooksFilesNamed(t *testing.T) {
 	root := t.TempDir()
 	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
 	project := filepath.Join(root, "project")
@@ -1010,7 +1010,15 @@ func TestRepairHooksTouchesOnlyTheNamedSourcesHooks(t *testing.T) {
 	plannedHooksEntry(t, otherDir, "claude", hook("other-second.sh"))
 	os.WriteFile(rule, []byte("rule v2"), 0o644)
 
-	result, err := RepairHooks(project, "team")
+	// No file named, nothing done; a path that is not a hooks file is not
+	// repaired by being named.
+	if result, err := RepairHooks(project, nil); err != nil || result.Linked != 0 {
+		t.Fatalf("RepairHooks(none) = %#v, err %v", result, err)
+	}
+	if result, err := RepairHooks(project, []string{".claude/rules/go.md"}); err != nil || result.Linked != 0 {
+		t.Fatalf("RepairHooks(a copy) = %#v, err %v", result, err)
+	}
+	result, err := RepairHooks(project, []string{".codex/hooks.json"})
 	if err != nil || result.Linked != 1 {
 		t.Fatalf("RepairHooks() = %#v, err %v", result, err)
 	}

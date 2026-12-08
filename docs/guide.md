@@ -264,6 +264,8 @@ Pinning applies to remote sources and uses a separate git worktree per project, 
 
 The lock records the pin (`ref_requested`) and the commit it resolved to. `csaw sync` on another machine sets up the same pin at the same commit, so a project pinned to a tag stays on that tag for everyone.
 
+`csaw unpin` moves what is mounted from the pinned version to the default checkout, and only that: files and hooks mounted before the pin stay as they are. It needs the default checkout to have every file that is mounted from the pin. When one is missing there it stops before changing anything and names the file; unmount, unpin, and mount again.
+
 ## Lockfile
 
 csaw rewrites `.csaw/lock.yml` whenever it changes the mount, through `use`, `mount`, `update`, or a partial `unmount`. It records:
@@ -470,7 +472,7 @@ Include `hooks/**` in the profile. On mount, csaw:
 
 Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added: a hook your file already had stays, even when the source brings the same one, and the file itself is deleted only if csaw created it. Mounting more with `--keep` replaces an earlier mount's hooks with the later one's, as it does for a file at the same path.
 
-A hook is context like any other file of the source. When the source's `hooks/hooks.json` changes, `csaw check` shows each tool's hooks file as `stale`, and `csaw update` takes out the entries csaw merged before and puts in the new ones; your own entries stay. If the source no longer has a hook a tool can run, `csaw update` takes csaw's entries out of that tool's file and says so. `csaw update` takes changed files, not new ones: when the changed hooks call a script that was added to the source with them, it says which, and `csaw use <profile>` mounts it.
+A hook is context like any other file of the source. When the source's `hooks/hooks.json` changes, `csaw check` shows each tool's hooks file as `stale`, and `csaw update` takes out the entries csaw merged before and puts in the new ones; your own entries stay. If the source no longer has a hook a tool can run, `csaw update` takes csaw's entries out of that tool's file and says so; should the source get hooks again later, `csaw use <profile>` brings them back, not `csaw update`. A `hooks/hooks.json` that cannot be read as hooks, because it does not parse or has become a link out of its source, is treated as a mistake and not as a source with no hooks: `csaw update` says what is wrong and leaves the hooks you have in place until the source is fixed. `csaw update` takes changed files, not new ones: when the changed hooks call a script that was added to the source with them, it says which, and `csaw use <profile>` mounts it.
 
 **Codex and hooks.** Codex does three things with a project's hooks that csaw cannot do for you. They are read from Codex's source (`rust-v0.174.0`) and have not been tried in a running Codex:
 
@@ -535,7 +537,7 @@ csaw config set mount_mode symlink     # always
 csaw use team/backend --mode symlink   # once
 ```
 
-The cost: Claude Code doesn't load a rule file that links outside the project, Codex doesn't load a skill whose `SKILL.md` is a link, and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Symlink mode links every file, so it gives Codex no skills at all; csaw says so when it mounts them and names the skills. If you use Codex and mount skills, stay with copy mode. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`.
+The cost: Claude Code doesn't load a rule file that links outside the project, Codex doesn't load a skill whose `SKILL.md` is a link, and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Symlink mode links every file, so where the links are symbolic ones Codex loads none of the skills mounted for it; csaw names them when it mounts them. If you use Codex and mount skills, stay with copy mode. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`.
 
 ## What csaw protects
 

@@ -211,6 +211,10 @@ func Plan(cfg Config, target Target) (owned Config, notes []string) {
 	return owned, notes
 }
 
+// largestWholeNumber is the largest float64 below which every whole number
+// can be told from its neighbours: 2 to the 53rd.
+const largestWholeNumber = 1 << 53
+
 // fitCodex holds a handler to what Codex reads. Codex parses hooks.json
 // strictly: a handler with no "type", or with a field of the wrong kind,
 // fails the whole file, and then none of its hooks load. A handler that
@@ -243,8 +247,16 @@ func fitCodex(handler map[string]any) (map[string]any, string) {
 			return ""
 		}
 		number, ok := value.(float64)
-		if !ok || number < 0 || number != math.Trunc(number) {
+		// Codex reads these as unsigned 64-bit integers. Minus zero is
+		// written back as "-0", which is not one.
+		if !ok || number < 0 || math.Signbit(number) || number != math.Trunc(number) {
 			return fmt.Sprintf("%q is not a whole number", key)
+		}
+		// Past this a number no longer holds every integer, and Go writes
+		// the largest ones with an exponent or with more digits than an
+		// unsigned 64-bit integer has.
+		if number > largestWholeNumber {
+			return fmt.Sprintf("%q is too large a number", key)
 		}
 		return ""
 	}
@@ -255,6 +267,13 @@ func fitCodex(handler map[string]any) (map[string]any, string) {
 	switch kind {
 	case "command":
 		checks = append(checks, text("command", true), text("commandWindows", false), text("command_windows", false))
+		// Codex reads the two spellings as one field, and a field given
+		// twice fails the file like any other it cannot read.
+		if _, camel := out["commandWindows"]; camel {
+			if _, snake := out["command_windows"]; snake {
+				checks = append(checks, `it has both "commandWindows" and "command_windows", which are one field`)
+			}
+		}
 		if value, present := out["async"]; present {
 			if _, ok := value.(bool); !ok {
 				checks = append(checks, `"async" is neither true nor false`)

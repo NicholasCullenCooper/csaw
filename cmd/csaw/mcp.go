@@ -64,8 +64,10 @@ Examples:
 Source fragments live at <source>/mcp/<fragment-name>. For codex, the
 fragment is mcp/codex.toml — a TOML file containing one or more
 [mcp_servers.<name>] tables. Literal secrets in sensitive-named fields
-(token, password, api_key, etc.) are refused at parse time; use Codex's
-env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
+(token, password, api_key, etc.) are refused at parse time. Codex passes
+a value in env as it is written and reads no variable named in it, so a
+secret goes in by name: env_vars = ["VAR_NAME"] for a server Codex starts,
+bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			targetName := args[0]

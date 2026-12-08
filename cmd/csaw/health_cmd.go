@@ -16,6 +16,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
@@ -149,17 +150,23 @@ func newUpdateCommand() *cobra.Command {
 				// stand today, so that is what the lock should say.
 				if manager, err := newSourcesManager(); err == nil {
 					if state, err := recordProvenance(manager, manager.Paths, projectRoot, result.Sources); err == nil {
-						writeLock(manager, manager.Paths, projectRoot, state)
+						if len(state.Entries) == 0 {
+							nothingLeftMounted(manager, projectRoot)
+						} else {
+							writeLock(manager, manager.Paths, projectRoot, state)
+						}
 					} else {
 						output.Warnf("could not update %s: %v", lock.RelPath, err)
 					}
 				}
 			}
+			// Said before any error: a hook that changed before the
+			// update stopped is changed all the same.
+			reportHookNotes(projectRoot, result, codexHooksBefore)
 
 			if repairErr != nil {
 				return repairErr
 			}
-			reportHookNotes(projectRoot, result, codexHooksBefore)
 
 			unresolved := 0
 			for _, status := range statuses {
@@ -177,7 +184,7 @@ func newUpdateCommand() *cobra.Command {
 				output.Successf("refreshed %d mounted file(s)", result.Linked)
 			}
 			if result.Removed > 0 {
-				output.Successf("took csaw's hooks out of %d file(s): the source no longer has any the tool can run", result.Removed)
+				output.Successf("took csaw's hooks out of %d file(s): the source no longer has any the tool can run. If it gets some again, csaw update will not bring them in; run csaw use <profile> again for that", result.Removed)
 			}
 			if unresolved > 0 {
 				output.Warnf("%d file(s) left untouched", unresolved)
@@ -190,6 +197,25 @@ func newUpdateCommand() *cobra.Command {
 			}
 			return nil
 		},
+	}
+}
+
+// nothingLeftMounted finishes an update that took out the last thing
+// mounted: hooks whose source no longer has any. What is left is what a
+// full unmount leaves, so the same is done: csaw's own records go, and so
+// does a lock the project has not committed. A committed lock is the
+// team's and stays, but it now lists what no source can give, and the
+// update says so.
+func nothingLeftMounted(manager sources.Manager, projectRoot string) {
+	removed, err := mount.Unmount(projectRoot, mount.Selection{})
+	reportNotRestored(projectRoot, removed)
+	if err != nil {
+		output.Warnf("nothing is mounted now, and csaw could not clear its records: %v. Run csaw unmount", err)
+		return
+	}
+	syncLockAfterUnmount(projectRoot, true)
+	if tracked, err := lock.Tracked(context.Background(), manager.Git, projectRoot); err == nil && tracked {
+		output.Warnf("nothing is mounted now, and the committed %s still lists what was taken out, so csaw sync cannot reproduce it. Mount a profile again and commit the lock, or remove the lock from git", lock.RelPath)
 	}
 }
 

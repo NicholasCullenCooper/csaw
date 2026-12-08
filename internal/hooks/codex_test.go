@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,13 @@ func TestFitCodex(t *testing.T) {
 		{"a timeout with a fraction", map[string]any{"type": "command", "command": "run", "timeout": 1.5}, `"timeout" is not a whole number`},
 		{"a timeout in quotes", map[string]any{"type": "command", "command": "run", "timeout": "30"}, `"timeout" is not a whole number`},
 		{"a timeout below zero", map[string]any{"type": "command", "command": "run", "timeout": float64(-1)}, `"timeout" is not a whole number`},
+		{"a timeout of minus zero, written back as -0", map[string]any{"type": "command", "command": "run", "timeout": math.Copysign(0, -1)}, `"timeout" is not a whole number`},
+		{"a timeout written back with an exponent", map[string]any{"type": "command", "command": "run", "timeout": 1e21}, `"timeout" is too large a number`},
+		{"a timeout past sixty-four bits", map[string]any{"type": "command", "command": "run", "timeout": 2e19}, `"timeout" is too large a number`},
+		{"the largest timeout a JSON number holds exactly", map[string]any{"type": "command", "command": "run", "timeout": float64(1 << 53)}, ""},
+		{"a context limit past sixty-four bits", map[string]any{"type": "command", "command": "run", "additionalContextLimit": 2e19}, `"additionalContextLimit" is too large a number`},
+		{"both spellings of the Windows command", map[string]any{"type": "command", "command": "run", "commandWindows": "a.cmd", "command_windows": "b.cmd"}, `both "commandWindows" and "command_windows"`},
+		{"the other spelling of the Windows command", map[string]any{"type": "command", "command": "run", "command_windows": "b.cmd"}, ""},
 		{"async in quotes", map[string]any{"type": "command", "command": "run", "async": "true"}, `"async" is neither true nor false`},
 		{"async null", map[string]any{"type": "command", "command": "run", "async": nil}, `"async" is neither true nor false`},
 		{"a status that is a number", map[string]any{"type": "command", "command": "run", "statusMessage": float64(3)}, `"statusMessage" is not text`},

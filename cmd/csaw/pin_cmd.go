@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/NicholasCullenCooper/csaw/internal/drift"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
@@ -121,21 +122,26 @@ func newUnpinCommand() *cobra.Command {
 			}
 
 			codexHooksBefore := codexHooksNow(projectRoot)
-			remapped, err := remapPinnedMountsToDefault(projectRoot, manager.Paths, source, manager.WorktreePath(source, projectRoot))
-			if err != nil {
-				return err
-			}
+			remapped, movedHooks, remapErr := remapPinnedMountsToDefault(projectRoot, manager.Paths, source, manager.WorktreePath(source, projectRoot))
 			// Merged hooks are made from the checkout's hooks file, so
-			// they are made again from the default checkout's, as each
-			// copy above was taken again from it.
-			hooksResult, err := mount.RepairHooks(projectRoot, sourceName)
+			// the ones whose record just moved are made again from the
+			// default checkout's, as each copy above was taken again
+			// from it. Hooks that were never mounted from the pin are
+			// not this command's to change. This is done even when a
+			// later file stopped the move: a record that has moved is
+			// not moved again, so the next run would pass its hooks by.
+			hooksResult, err := mount.RepairHooks(projectRoot, movedHooks)
 			for _, note := range hooksResult.Notes {
 				output.Warnf("%s", note)
 			}
+			// Said before any error: hooks already changed stay changed.
+			reportHookNotes(projectRoot, hooksResult, codexHooksBefore)
+			if remapErr != nil {
+				return remapErr
+			}
 			if err != nil {
 				return err
 			}
-			reportHookNotes(projectRoot, hooksResult, codexHooksBefore)
 
 			if err := manager.WorktreeRemove(context.Background(), source, projectRoot); err != nil {
 				output.Warnf("could not remove worktree: %v", err)
@@ -150,9 +156,14 @@ func newUnpinCommand() *cobra.Command {
 			if remapped > 0 {
 				output.Infof("updated %d mounted file(s) to the default checkout", remapped)
 			}
-			// A run that was stopped after it moved the records finds
-			// none left to move, and may still have hooks to bring over.
-			if remapped > 0 || hooksResult.Linked+hooksResult.Removed > 0 {
+			// An unpin that was stopped while it brought hooks over has
+			// moved their record already, so this run found nothing of
+			// theirs to move and left them out. Said, not mended: hooks
+			// this run did not move are for csaw update.
+			for _, file := range hooksNotInPlace(projectRoot, sourceName) {
+				output.Warnf("the hooks from %s are not in %s. Run csaw update to put them in", sourceName, file)
+			}
+			if remapped > 0 {
 				// The source's files now come from the default checkout.
 				if state, err := recordProvenance(manager, manager.Paths, projectRoot, []string{sourceName}); err == nil {
 					writeLock(manager, manager.Paths, projectRoot, state)
@@ -165,17 +176,65 @@ func newUnpinCommand() *cobra.Command {
 	}
 }
 
-func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source sources.Source, worktreePath string) (updated int, err error) {
+// hooksNotInPlace returns the hooks files that are missing hooks csaw has
+// on record for a source.
+func hooksNotInPlace(projectRoot string, sourceName string) []string {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
-		return 0, err
+		return nil
+	}
+	var files []string
+	for _, status := range drift.InspectMountState(projectRoot, state, linkmode.Detect()) {
+		if status.Merge && status.SourceName == sourceName && status.Issue == drift.IssueHooksMissing {
+			files = append(files, status.RelativePath)
+		}
+	}
+	return files
+}
+
+// remapPinnedMountsToDefault moves what is mounted from a source's pinned
+// checkout to its default one. It returns how many records it moved, and
+// which of them are hooks files: their hooks are still the pinned
+// checkout's, for mount.RepairHooks to bring over.
+func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source sources.Source, worktreePath string) (updated int, movedHooks []string, err error) {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return 0, nil, err
 	}
 	if len(state.Entries) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 
 	lm := linkmode.Detect()
 	defaultRoot := source.CheckoutPath(paths)
+	// Looked at before anything moves: a file the default checkout does
+	// not have cannot be moved to it, and stopping there half way would
+	// leave some of the mount on each checkout and the pin in place.
+	var absent []string
+	seen := make(map[string]bool)
+	for _, entry := range state.Entries {
+		if entry.SourceName != source.Name || !runtime.PathStartsWith(entry.SourcePath, worktreePath) {
+			continue
+		}
+		sourceRel, err := filepath.Rel(worktreePath, entry.SourcePath)
+		if err != nil {
+			return 0, nil, err
+		}
+		if _, err := os.Stat(filepath.Join(defaultRoot, sourceRel)); err != nil {
+			if !os.IsNotExist(err) {
+				return 0, nil, fmt.Errorf("cannot unpin %s: %w", source.Name, err)
+			}
+			if name := filepath.ToSlash(sourceRel); !seen[name] {
+				seen[name] = true
+				absent = append(absent, name)
+			}
+		}
+	}
+	if len(absent) > 0 {
+		sort.Strings(absent)
+		return 0, nil, fmt.Errorf("cannot unpin %s: the default checkout does not have %s, mounted here from the pinned one. Nothing was changed. Run csaw unmount, then csaw unpin %s, then mount again to get what the default checkout has",
+			source.Name, summarizePaths(absent), source.Name)
+	}
 	// When a file cannot be replaced, the ones already moved to the
 	// default checkout are recorded as moved. Left with the pinned
 	// version's hash on record, a copy written here would look like the
@@ -194,16 +253,16 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 
 		sourceRel, err := filepath.Rel(worktreePath, entry.SourcePath)
 		if err != nil {
-			return updated, err
+			return updated, movedHooks, err
 		}
 		newSourcePath := filepath.Join(defaultRoot, sourceRel)
 		if _, err := os.Stat(newSourcePath); err != nil {
-			return updated, fmt.Errorf("cannot update %s after unpin: %w", entry.RelativePath, err)
+			return updated, movedHooks, fmt.Errorf("cannot update %s after unpin: %w", entry.RelativePath, err)
 		}
 
 		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
 		if err != nil {
-			return updated, err
+			return updated, movedHooks, err
 		}
 		switch {
 		case entry.Generated:
@@ -215,56 +274,57 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 			// what the default checkout's file gives by mount.RepairHooks,
 			// once every record is saved.
 			entry.SourcePath = newSourcePath
+			movedHooks = append(movedHooks, entry.RelativePath)
 		case entry.IsCopy():
 			// Copies follow the default checkout only if the user has not
 			// edited them; an edited copy is left alone and reported by check.
 			if info, err := os.Lstat(targetPath); err == nil && info.Mode().IsRegular() {
 				actualHash, err := workspace.FileSHA256(targetPath)
 				if err != nil {
-					return updated, err
+					return updated, movedHooks, err
 				}
 				if actualHash == entry.ContentSHA256 {
 					if err := mount.CheckSourceFile(entry.SourceName+"/"+filepath.ToSlash(sourceRel), newSourcePath, filepath.ToSlash(sourceRel)); err != nil {
-						return updated, err
+						return updated, movedHooks, err
 					}
 					if err := os.Remove(targetPath); err != nil {
-						return updated, err
+						return updated, movedHooks, err
 					}
 					hash, err := workspace.CopyFile(newSourcePath, targetPath)
 					if err != nil {
-						return updated, err
+						return updated, movedHooks, err
 					}
 					entry.ContentSHA256 = hash
 					entry.SourceSHA256 = hash
 				}
 			} else if err != nil && !os.IsNotExist(err) {
-				return updated, err
+				return updated, movedHooks, err
 			}
 			entry.SourcePath = newSourcePath
 		default:
 			if _, err := os.Lstat(targetPath); err == nil {
 				if !mount.IsMountedLink(lm, targetPath, entry.SourcePath) {
-					return updated, fmt.Errorf("cannot update %s after unpin: target is no longer the expected csaw link", entry.RelativePath)
+					return updated, movedHooks, fmt.Errorf("cannot update %s after unpin: target is no longer the expected csaw link", entry.RelativePath)
 				}
 				if err := os.Remove(targetPath); err != nil {
-					return updated, err
+					return updated, movedHooks, err
 				}
 			} else if !os.IsNotExist(err) {
-				return updated, err
+				return updated, movedHooks, err
 			}
 
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-				return updated, err
+				return updated, movedHooks, err
 			}
 			if err := linkmode.Create(lm, newSourcePath, targetPath); err != nil {
-				return updated, err
+				return updated, movedHooks, err
 			}
 
 			entry.SourcePath = newSourcePath
 			if entry.Protected {
 				hash, err := workspace.FileSHA256(newSourcePath)
 				if err != nil {
-					return updated, err
+					return updated, movedHooks, err
 				}
 				entry.SourceSHA256 = hash
 			}
@@ -273,17 +333,17 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 	}
 
 	if updated == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 
 	sort.Slice(state.Entries, func(i, j int) bool {
 		return state.Entries[i].RelativePath < state.Entries[j].RelativePath
 	})
 	if err := workspace.WriteMountState(projectRoot, state); err != nil {
-		return updated, err
+		return updated, movedHooks, err
 	}
 	if err := workspace.WriteRestoreState(paths, projectRoot, state); err != nil {
-		return updated, err
+		return updated, movedHooks, err
 	}
-	return updated, nil
+	return updated, movedHooks, nil
 }

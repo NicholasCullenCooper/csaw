@@ -333,7 +333,10 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 	if err != nil {
 		// A mount that stops after it began has changed the project,
-		// and the error alone does not say so.
+		// and the error alone does not say so. Hooks that went in
+		// before it stopped are in, and what a tool does with them is
+		// said as it would be after a whole mount.
+		reportHookNotes(projectRoot, result, codexHooksBefore)
 		return partWayError(err, result, replacedEarlier)
 	}
 
