@@ -120,11 +120,42 @@ func addMountFlags(cmd *cobra.Command, options *mountRunOptions, includeProfile 
 	cmd.Flags().StringSliceVar(&options.kindsFlag, "kind", nil, "filter by kind: instructions, rules, agents, skills, hooks, mcp, ignore (repeatable)")
 }
 
+// configToolsNote says which names in config.yml's tools setting csaw
+// leaves out, why, and the command that takes them out of the setting.
+func configToolsNote(kept []string, left []string) string {
+	set := kept
+	if len(set) == 0 {
+		set = mount.AllToolNames()
+	}
+	note := fmt.Sprintf("the tools setting in config.yml names %s: %s. Nothing is mounted for %s",
+		strings.Join(left, ", "), mount.DescribeUnknownTools(left), pronounFor(left))
+	if len(kept) == 0 {
+		note += ", which leaves no tool configured"
+	}
+	return note + fmt.Sprintf(". To set the tools csaw mounts for: csaw config set tools %s", strings.Join(set, ","))
+}
+
+func pronounFor(names []string) string {
+	if len(names) == 1 {
+		return "it"
+	}
+	return "them"
+}
+
 func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions) error {
 	projectRoot, err := runtime.FindRepoRoot(".")
 	if err != nil {
 		return err
 	}
+
+	// A name given by hand that csaw does not mount for is a mistake to
+	// say, before anything is changed, not one to pass by: passed by, the
+	// mount would be made for some other set of tools.
+	flagTools, unknownTools := mount.SplitToolNames(options.toolsFlag)
+	if len(unknownTools) > 0 {
+		return fmt.Errorf("--tools: %s; the tools are %s", mount.DescribeUnknownTools(unknownTools), strings.Join(mount.AllToolNames(), ", "))
+	}
+	options.toolsFlag = flagTools
 
 	release, err := holdMounts(cmd, projectRoot)
 	if err != nil {
@@ -216,7 +247,14 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	configuredTools := options.toolsFlag
 	if len(configuredTools) == 0 {
 		cfg, _ := manager.Load()
-		configuredTools = cfg.Tools
+		// The setting can be older than this csaw: v0.10.0 mounted for
+		// tools this one does not. Such a name is left out, and said, so
+		// that files that used to be mounted do not just stop appearing.
+		var left []string
+		configuredTools, left = mount.SplitToolNames(cfg.Tools)
+		if len(left) > 0 {
+			output.Warnf("%s", configToolsNote(configuredTools, left))
+		}
 	}
 
 	if len(configuredTools) == 0 && isInteractive() {

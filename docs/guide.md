@@ -21,6 +21,7 @@ Task-by-task instructions. Start with the [README quickstart](../README.md#quick
 - [Publish a source as a plugin](#publish-a-source-as-a-plugin)
 - [Symlink mode](#symlink-mode)
 - [What csaw protects](#what-csaw-protects)
+- [Coming from v0.10.0](#coming-from-v0100)
 - [Troubleshooting](#troubleshooting)
 
 ## Concepts
@@ -586,6 +587,15 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Access is git's job.** Who can read a source is decided by the git host. csaw adds no authentication of its own.
 - **A machine's own configuration is its owner's.** The policy governs what a project accepts, not what else a person mounts in other projects.
 
+## Coming from v0.10.0
+
+A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `check`, `update`, `unpin`, and `unmount` read what it left, and `unmount` puts back a file of the project's that v0.10.0 set aside. What is different:
+
+- **Two tools.** csaw mounts for Claude Code and Codex. v0.10.0 also mounted for `antigravity`, `copilot`, `cursor`, `goose`, and `opencode`. A `tools` setting that names one of them still loads; each mount says which names it leaves out, until you run `csaw config set tools claude,codex`. What v0.10.0 mounted for those tools stays in a project until you unmount it or mount again.
+- **Copies, not links.** v0.10.0 linked each mounted file to the source. Those links stay, and `csaw update` leaves them, until you run `csaw use` or `csaw mount` in the project again. That replaces them with copies, writes `.csaw/lock.yml`, and adds a `CLAUDE.md` that points Claude Code at `AGENTS.md`. To keep links, see [Symlink mode](#symlink-mode).
+- **Skills for Codex.** v0.10.0 wrote each skill to `.codex/skills` as well as `.agents/skills`. csaw now writes `.agents/skills` only, and mounting again removes the other.
+- **`csaw mount --restore`**, run before you have mounted anything with the new csaw, brings back what v0.10.0 last mounted, at the paths it used. Run `csaw use <profile>` instead to get the current layout.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -608,6 +618,7 @@ Context files steer an agent that can read your code and run commands, so where 
 | csaw says it cannot set a file aside because `.csaw-stash` uses that name | The project has its own `manifest.json`, `mount-state.json`, `pins.json`, or `modified/` folder at its top level, and a source mounts a file to the same path. csaw keeps its records under those names and won't store your file there. Move your file yourself, or mount with `--skip-conflicts` |
 | Mounted files were left behind after you deleted `.csaw-stash/` by hand | That folder held csaw's record of which files it placed. Without it csaw treats them as yours and will not remove them. Delete them yourself (`git clean -n` lists untracked files), then mount again |
 | `unknown profile` | The source isn't registered on this machine, or the name is mistyped. The message lists the profiles there are; `csaw profile list` shows them with their sources |
+| csaw says the `tools` setting names a tool nothing is mounted for | The setting was saved by v0.10.0, which mounted for more tools, or edited by hand. `csaw config set tools claude,codex` |
 | csaw says no tools are set | An unattended mount with no `tools` configured writes only `AGENTS.md` and `.agents/skills`, which Codex reads. `csaw config set tools claude,codex`, then mount again |
 | `ambiguous mount selection` | Two sources provide the same file at the same priority; change one with `csaw source remove` and `csaw source add ... --priority` |
 | Claude Code ignores the instructions | Check that `claude` is in `csaw config get tools` and that `CLAUDE.md` was mounted (`csaw inspect`) |

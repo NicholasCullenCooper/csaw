@@ -334,6 +334,59 @@ func AllToolNames() []string {
 	return names
 }
 
+// retiredTools are the tools csaw mounted for through v0.10.0 and no longer
+// does. A config.yml one of those releases wrote can still name them.
+var retiredTools = map[string]bool{
+	"antigravity": true,
+	"copilot":     true,
+	"cursor":      true,
+	"goose":       true,
+	"opencode":    true,
+}
+
+// SplitToolNames sorts the names of a tools setting into the tools this csaw
+// mounts for and the names it does not, each in the order given and without
+// repeats. Spaces around a name are dropped, and an empty name is passed by.
+func SplitToolNames(names []string) (known []string, unknown []string) {
+	seen := make(map[string]bool)
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, ok := ToolRegistry[name]; ok {
+			known = append(known, name)
+		} else {
+			unknown = append(unknown, name)
+		}
+	}
+	return known, unknown
+}
+
+// DescribeUnknownTools says, for names csaw does not mount for, what each
+// is: a tool it mounted for through v0.10.0, or no tool it has known.
+func DescribeUnknownTools(names []string) string {
+	var retired, never []string
+	for _, name := range names {
+		if retiredTools[name] {
+			retired = append(retired, name)
+		} else {
+			never = append(never, fmt.Sprintf("%q", name))
+		}
+	}
+	var parts []string
+	if len(retired) > 0 {
+		parts = append(parts, fmt.Sprintf("csaw mounted for %s through v0.10.0 and no longer does", strings.Join(retired, ", ")))
+	}
+	if len(never) == 1 {
+		parts = append(parts, never[0]+" is not a tool csaw knows")
+	} else if len(never) > 1 {
+		parts = append(parts, strings.Join(never, ", ")+" are not tools csaw knows")
+	}
+	return strings.Join(parts, "; ")
+}
+
 // ToolDisplayName returns the human-readable name for a tool key, or the key
 // itself when unknown.
 func ToolDisplayName(key string) string {

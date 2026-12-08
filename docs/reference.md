@@ -38,7 +38,7 @@ Flags shared by `use` and `mount`:
 
 | Flag | Effect |
 |---|---|
-| `--tools claude,codex` | Tools to write for, overriding config. |
+| `--tools claude,codex` | Tools to write for, overriding config. A name csaw does not mount for is refused before anything changes. |
 | `--kind <kinds>` | Only these kinds: `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, `ignore`. |
 | `--mode copy\|symlink` | Placement mode, overriding config. Default `copy`. |
 | `--keep` | Add to the current mount instead of replacing it. |
@@ -98,7 +98,7 @@ Set `CSAW_HOME` to use a different directory.
 
 | `config.yml` key | Values |
 |---|---|
-| `tools` | `claude`, `codex`, or both. |
+| `tools` | `claude`, `codex`, or both. `csaw config set tools` refuses any other name. A `config.yml` saved by v0.10.0 can name a tool csaw no longer mounts for (`antigravity`, `copilot`, `cursor`, `goose`, `opencode`): the name is left out, and `use` and `mount` say so each time. |
 | `mount_mode` | `copy` (default) or `symlink`. Symlink mode links each file to the source. Codex passes over a skill whose `SKILL.md` is a link, so skills mounted this way do not load in Codex; `mount`, `use`, and `sync` name them when they place them. |
 | `default_fork_target` | Source name used by `csaw fork` without `--into`. |
 | `scanner` | Command run over vendored files on `csaw vendor sync`; `{dir}` is replaced by the directory. |
