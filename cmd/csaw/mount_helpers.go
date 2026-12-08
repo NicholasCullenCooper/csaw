@@ -607,6 +607,15 @@ func sameFileOtherSpelling(projectRoot string, relPath string, mounted map[strin
 }
 
 func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection mount.Selection) ([]mount.SourceEntry, error) {
+	return collectEntries(manager, paths, selection, false)
+}
+
+// collectEntries lists the source files a selection covers. A mount checks
+// each pinned source out at its pin first, which fetches. With asTheyStand
+// nothing is fetched, moved, or printed: a pinned source is read from the
+// worktree it already has, and one with no worktree is left out. That is
+// for a command that only wants to know what a mount would cover now.
+func collectEntries(manager sources.Manager, paths runtime.Paths, selection mount.Selection, asTheyStand bool) ([]mount.SourceEntry, error) {
 	catalog, err := manager.ExistingCatalog()
 	if err != nil {
 		return nil, err
@@ -622,13 +631,24 @@ func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection
 		if err != nil {
 			return nil, err
 		}
+		standing := catalog[:0:0]
 		for i, entry := range catalog {
 			ref, ok := pinning.Get(pinState, entry.Name)
 			if !ok || entry.Kind != sources.KindRemote {
+				standing = append(standing, entry)
 				continue
 			}
 			source, err := manager.Get(entry.Name)
 			if err != nil {
+				standing = append(standing, entry)
+				continue
+			}
+			if asTheyStand {
+				worktreePath := manager.WorktreePath(source, projectRoot)
+				if _, err := os.Stat(worktreePath); err == nil {
+					entry.Root = worktreePath
+					standing = append(standing, entry)
+				}
 				continue
 			}
 			worktreePath, err := manager.WorktreeCheckout(context.Background(), source, ref, projectRoot)
@@ -637,6 +657,9 @@ func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection
 			}
 			catalog[i].Root = worktreePath
 		}
+		if asTheyStand {
+			catalog = standing
+		}
 	}
 
 	// Always build resolver so we can read policies (protected paths)
@@ -644,7 +667,9 @@ func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection
 	if err != nil {
 		return nil, err
 	}
-	warnAboutProfiles(resolver)
+	if !asTheyStand {
+		warnAboutProfiles(resolver)
+	}
 	protectedPaths := resolver.ProtectedPaths()
 
 	if selection.Profile != "" {

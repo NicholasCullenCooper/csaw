@@ -204,12 +204,16 @@ func lockStatusLine(report inspect.Report) string {
 // driftStatusLine counts the mounted files that are not simply fine.
 func driftStatusLine(report inspect.Report) string {
 	var parts []string
-	if count := report.Summary.Behind; count > 0 {
+	gone := report.GoneFromSource()
+	if count := report.Summary.Behind - gone; count > 0 {
 		if report.Settled() {
 			parts = append(parts, fmt.Sprintf("%d newer in source (csaw update moves the project and the lock)", count))
 		} else {
 			parts = append(parts, fmt.Sprintf("%d stale (csaw update)", count))
 		}
+	}
+	if gone > 0 {
+		parts = append(parts, fmt.Sprintf("%d no longer in the source (%s)", gone, mountAgain(report.Profiles)))
 	}
 	if count := report.Summary.Repairable; count > 0 {
 		parts = append(parts, fmt.Sprintf("%d missing (csaw update)", count))

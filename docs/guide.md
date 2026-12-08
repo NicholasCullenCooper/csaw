@@ -206,8 +206,9 @@ csaw diff AGENTS.md  # see how a mounted file differs from its source
 | `missing-file` | The copy was deleted | `csaw update` |
 | `protected-content-drift` | A protected file was edited | Delete it and `csaw update` |
 | `hooks-missing` | A hook csaw merged was removed | `csaw update` |
+| `missing-source` | The file is no longer in its source, or the source is no longer on this machine | `csaw use <profile>` mounts the profile as it is now, without the file; `csaw unmount <path>` takes out one |
 
-`csaw update` refreshes files that are already mounted and rewrites the lock. Merged hooks count as files here: when the source's `hooks/hooks.json` changes, the tool's hooks file is `stale` and `csaw update` merges the new hooks. If the profile now includes new files, or a file was removed from the source, run `csaw use <profile>` again.
+`csaw update` refreshes files that are already mounted and rewrites the lock. Merged hooks count as files here: when the source's `hooks/hooks.json` changes, the tool's hooks file is `stale` and `csaw update` merges the new hooks. It adds nothing and takes nothing out. When a source has a new file that the mounted profile covers, `csaw update` names it and gives the command that mounts it, `csaw use <profile>`; a file that is gone from its source is listed as `missing-source` with the same command. A file you left out when you mounted (`--exclude`, `--skip-conflicts`, `csaw unmount <path>`) is not called new.
 
 **With a committed lock, a newer version in the source is not a fault.** The lock says which version the project uses, so when the mount matches it, `csaw check` lists such files as `newer in source` and still exits zero, and `csaw audit` reports them inside `mount.healthy`. Taking the newer version is a decision someone makes with `csaw update`, and it shows up as a change to the lock. Without a committed lock nothing says which version is wanted, so `csaw check` reports `stale` and exits non-zero.
 

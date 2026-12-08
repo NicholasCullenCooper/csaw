@@ -86,7 +86,11 @@ version is wanted, and a newer one is an update on offer.
 				switch {
 				case file.Needs == inspect.FileOK:
 				case file.Needs == inspect.FileBehind && settled:
-					fmt.Fprintf(out, "  %s %s %s\n", output.Faint("·"), file.Path, output.Faint("newer in source"))
+					what := "newer in source"
+					if file.Detail == drift.IssueMissingSource {
+						what = "no longer in the source"
+					}
+					fmt.Fprintf(out, "  %s %s %s\n", output.Faint("·"), file.Path, output.Faint(what))
 				default:
 					fmt.Fprintf(out, "  %s %s %s\n", output.SymbolWarn, file.Path, output.Warn(file.Detail))
 				}
@@ -100,8 +104,11 @@ version is wanted, and a newer one is an update on offer.
 			}
 
 			output.Successf("%d files healthy", report.Summary.Mounted)
-			if settled && report.Summary.Behind > 0 {
-				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and have a newer version in their source; csaw update moves the project and the lock forward", report.Summary.Behind)))
+			if gone := report.GoneFromSource(); settled && report.Summary.Behind-gone > 0 {
+				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and have a newer version in their source; csaw update moves the project and the lock forward", report.Summary.Behind-gone)))
+			}
+			if gone := report.GoneFromSource(); settled && gone > 0 {
+				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and are no longer in their source; %s mounts without them and moves the lock forward", gone, mountAgain(report.Profiles))))
 			}
 			return nil
 		},
@@ -143,6 +150,19 @@ func newUpdateCommand() *cobra.Command {
 			roots, err := recordedSourceRoots(manager)
 			if err != nil {
 				return err
+			}
+			// What the profiles have gained is asked before the update: it
+			// moves the record on to where the sources stand now, and the
+			// question is about the commit the mount came from.
+			var mountedProfiles, additions []string
+			if before, err := workspace.ReadMountState(projectRoot); err == nil {
+				mountedProfiles = before.Profiles
+				additions = profileAdditions(manager, manager.Paths, before)
+			}
+			sayAdditions := func() {
+				if note := profileAdditionsNote(mountedProfiles, additions); note != "" {
+					output.Warnf("%s", note)
+				}
 			}
 			codexHooksBefore := codexHooksNow(projectRoot)
 			result, statuses, err := mount.Repair(projectRoot, roots)
@@ -188,6 +208,7 @@ func newUpdateCommand() *cobra.Command {
 
 			if changed == 0 && unresolved == 0 {
 				output.Infof("all mounted files are already up to date")
+				sayAdditions()
 				return nil
 			}
 
@@ -204,8 +225,9 @@ func newUpdateCommand() *cobra.Command {
 						fmt.Fprintf(cmd.OutOrStdout(), "  %s %s %s\n", output.SymbolWarn, status.RelativePath, output.Warn(status.Issue))
 					}
 				}
-				printUpdateHints(cmd, statuses)
+				printUpdateHints(cmd, statuses, mountedProfiles)
 			}
+			sayAdditions()
 			return nil
 		},
 	}
@@ -294,33 +316,50 @@ func newDiffCommand() *cobra.Command {
 // printDriftHints explains what to do about the files csaw check listed:
 // csaw never overwrites an edit, so the user has to choose.
 func printDriftHints(cmd *cobra.Command, report inspect.Report) {
-	refreshable := report.Summary.Repairable
+	refreshable, gone := report.Summary.Repairable, 0
 	if !report.Settled() {
-		refreshable += report.Summary.Behind
+		gone = report.GoneFromSource()
+		refreshable += report.Summary.Behind - gone
 	}
-	writeDriftHints(cmd, refreshable, report.Summary.Edited)
+	// A link to a source file that is gone, or a copy that was also
+	// edited away, is broken and not behind; the way out is the same.
+	for _, file := range report.Files {
+		if file.Needs == inspect.FileBroken && file.Detail == drift.IssueMissingSource {
+			gone++
+		}
+	}
+	writeDriftHints(cmd, refreshable, report.Summary.Edited, gone, report.Profiles)
 }
 
 // printUpdateHints does the same for what csaw update left untouched.
-func printUpdateHints(cmd *cobra.Command, statuses []drift.Status) {
-	modified, refreshable := 0, 0
+func printUpdateHints(cmd *cobra.Command, statuses []drift.Status, profiles []string) {
+	modified, refreshable, gone := 0, 0, 0
 	for _, status := range statuses {
-		if status.LocallyModified() {
+		switch {
+		case status.LocallyModified():
 			modified++
-		} else if status.NeedsUpdate() {
+		case status.NeedsUpdate():
 			refreshable++
+		case status.Issue == drift.IssueMissingSource:
+			gone++
 		}
 	}
-	writeDriftHints(cmd, refreshable, modified)
+	writeDriftHints(cmd, refreshable, modified, gone, profiles)
 }
 
-func writeDriftHints(cmd *cobra.Command, refreshable int, modified int) {
-	if modified == 0 && refreshable == 0 {
+// writeDriftHints names the command for each kind of trouble. A file whose
+// source file is gone is none of csaw update's: there is nothing to refresh
+// it from, and sending the user there would send them round in a circle.
+func writeDriftHints(cmd *cobra.Command, refreshable int, modified int, gone int, profiles []string) {
+	if modified == 0 && refreshable == 0 && gone == 0 {
 		return
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
 	if refreshable > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Refresh:", "csaw update  (rewrites missing and stale copies from their sources)"))
+	}
+	if gone > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("No longer in the source:", mountAgain(profiles)+"  (mounts the "+pluralize("profile", max(len(profiles), 1))+" as the source has "+itOrThem(len(profiles))+" now, without those files); csaw unmount <path> takes out one"))
 	}
 	if modified > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Edited files:", "csaw diff <path> to review, csaw fork <source/path> to keep the edit, or csaw unmount <path> to drop it (edits are kept under .csaw-stash/modified/)"))

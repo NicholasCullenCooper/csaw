@@ -57,7 +57,7 @@ Flags shared by `use` and `mount`:
 | `csaw status` | Sources, what is mounted and for which tools, how the mount relates to the lock, drift counts, the commit mounted files came from next to each checkout's current commit, and uncommitted edits in source checkouts. Flag: `--json`. |
 | `csaw inspect` | Sources, pins, and every mounted file grouped by source and kind. Flag: `--source <name>`. |
 | `csaw check` | List mounted files that are edited, missing, broken, or behind their source. Exits non-zero if any needs attention; a file that is only behind does not when a committed lock matches the mount. Flag: `--json` (same exit status). |
-| `csaw update` | Refresh missing and stale files, re-merge missing hooks, and merge again the hooks of a source whose `hooks/hooks.json` changed; never overwrites edits. A copy that already holds what its source holds is recorded as current. Rewrites the lock when it changes anything, also when it fails part-way. When the hooks it takes out were the last thing mounted, it leaves the project as `csaw unmount` does: its records go, and so does a lock that is not committed. |
+| `csaw update` | Refresh missing and stale files, re-merge missing hooks, and merge again the hooks of a source whose `hooks/hooks.json` changed; never overwrites edits. A copy that already holds what its source holds is recorded as current. Rewrites the lock when it changes anything, also when it fails part-way. When the hooks it takes out were the last thing mounted, it leaves the project as `csaw unmount` does: its records go, and so does a lock that is not committed. It adds no file and removes none: it names the files that are new in a source since the mount and that a mounted profile covers, and the files whose source file is gone, and gives the command for both (`csaw use <profile>`). It fetches nothing to find them, and a source with no commit on record (a plain folder) is not asked. |
 | `csaw diff <path>` | Unified diff of a mounted file against its source. |
 | `csaw audit [path]` | Check the mounted context against `.csaw/policy.yml`. Flags: `--lock` (check `.csaw/lock.yml` against the policy instead, without looking at any mount, sources, or network), `--strict` (fail on warnings), `--json`, `--init` (write a starter policy), `--force` (with `--init`, overwrite). |
 
@@ -238,7 +238,7 @@ Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed 
 | `sources[].commit`, `mounted_commit` | Where the source's checkout is now, and the commit the mounted files came from. They differ after `csaw pull` until `csaw update`, and after `csaw sync` to an older lock. |
 | `sources[].uncommitted` | Files with uncommitted changes in the source's checkout. |
 | `files[].kind` | `instruction`, `rule`, `agent`, `skill`, `hook`, `mcp`, `ignore`, or `other`. |
-| `files[].needs` | `ok`; `behind` (source has a newer version, `csaw update` takes it); `edited` (changed in the project, csaw won't overwrite it); `repairable` (missing or unlinked, `csaw update` restores it); `broken` (anything else). |
+| `files[].needs` | `ok`; `behind` (the source has a newer version, which `csaw update` takes, or no longer has the file: `detail` is then `missing-source`, and `csaw use <profile>` mounts without it); `edited` (changed in the project, csaw won't overwrite it); `repairable` (missing or unlinked, `csaw update` restores it); `broken` (anything else). |
 | `files[].detail` | The exact [mount state](#mount-states) when `needs` is not `ok`. |
 | `files[].tracked_by_git` | `true` when git tracks the path in the project, so csaw can't hide it and git shows a change whenever the mounted copy differs from the commit. Left out otherwise. |
 | `summary.stashed` | Project files csaw moved aside to mount over them. |
@@ -280,10 +280,10 @@ Reported by `csaw check`, as `files[].detail` in the JSON report, and by `csaw a
 | `stale-and-modified` | Both changed | Leaves alone, unless both now hold the same content: then it only brings its record up to date |
 | `protected-content-drift` | A protected file was edited | Leaves alone |
 | `replaced-file` | Path is no longer a regular file | Leaves alone |
-| `missing-source` | The source file is gone, or the source is no longer on this machine. For a tool's hooks file: the source's `hooks/hooks.json` is gone and every merged hook is still in place | Leaves alone |
+| `missing-source` | The source file is gone, or the source is no longer on this machine. For a tool's hooks file: the source's `hooks/hooks.json` is gone and every merged hook is still in place | Leaves alone; `csaw use <profile>` mounts the profile as it is now, without it |
 | `missing-link`, `drifted-link`, `replaced-link` | Symlink mode only | Recreates missing and drifted links |
 
-A file that is `stale`, or `missing-source` with its copy intact, is exactly what csaw put there; only its source has changed. When a committed lock matches the mount, such a file is not a fault: `csaw check` lists it as `newer in source` and exits zero, and `csaw audit` counts it as healthy. Otherwise `csaw check` exits non-zero and `csaw audit` reports the warning `mount.stale`.
+A file that is `stale`, or `missing-source` with its copy intact, is exactly what csaw put there; only its source has changed. When a committed lock matches the mount, such a file is not a fault: `csaw check` lists it as `newer in source` and exits zero, and `csaw audit` counts it as healthy. Otherwise `csaw check` exits non-zero and `csaw audit` reports the warning `mount.stale`. In symlink mode a file that is gone from its source leaves a link to nothing: `csaw status`, `csaw check`, and `csaw audit` report it (`missing-source`, and `lock.mismatch` with `its source file is gone`), and a command that would write the lock says it cannot describe that link and how to take it out.
 
 ## Rules
 

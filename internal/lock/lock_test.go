@@ -534,3 +534,51 @@ func TestRemoveUntrackedWithNoLockKeepsWhatIsNotItsOwn(t *testing.T) {
 		}
 	})
 }
+
+// A link whose source file is gone has no content. A lock about to be
+// written cannot hold it, and the error says what to do; a command that
+// only compares gets it with no content, and Diff says the file is gone.
+// csaw status, check and audit stopped at this with a bare stat error.
+func TestALinkWhoseSourceFileIsGoneIsDescribedForComparingAndRefusedForWriting(t *testing.T) {
+	sourceRoot := t.TempDir()
+	kept := filepath.Join(sourceRoot, "go.md")
+	if err := os.WriteFile(kept, []byte("go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keptHash, err := workspace.FileSHA256(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(sourceRoot, "py.md")
+	state := workspace.MountState{Entries: []workspace.MountedStateEntry{
+		{RelativePath: ".claude/rules/go.md", SourceName: "team", SourcePath: kept, SourceRel: "go.md"},
+		{RelativePath: ".claude/rules/py.md", SourceName: "team", SourcePath: gone, SourceRel: "py.md"},
+	}}
+
+	_, err = FromState(state, nil)
+	if err == nil {
+		t.Fatal("FromState described a link to a file that is gone")
+	}
+	for _, want := range []string{".claude/rules/py.md", "no longer in its source", "csaw use <profile>", "csaw unmount .claude/rules/py.md"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("FromState error = %v, want it to say %q", err, want)
+		}
+	}
+
+	have, err := FromStateToCompare(state, nil)
+	if err != nil {
+		t.Fatalf("FromStateToCompare() error = %v", err)
+	}
+	if len(have.Entries) != 2 || have.Entries[0].ContentSHA256 != keptHash || have.Entries[1].ContentSHA256 != "" {
+		t.Fatalf("entries = %+v, want the kept file hashed and the gone one with no content", have.Entries)
+	}
+
+	want := File{Version: Version, Sources: have.Sources, Entries: []EntryLock{
+		{Path: ".claude/rules/go.md", Source: "team", SourcePath: "go.md", Mode: "symlink", ContentSHA256: keptHash},
+		{Path: ".claude/rules/py.md", Source: "team", SourcePath: "py.md", Mode: "symlink", ContentSHA256: "0123456789abcdef0123"},
+	}}
+	diffs := Diff(want, have)
+	if len(diffs) != 1 || diffs[0] != ".claude/rules/py.md: its source file is gone, locked 0123456789ab" {
+		t.Fatalf("Diff = %q, want one line saying the source file is gone", diffs)
+	}
+}

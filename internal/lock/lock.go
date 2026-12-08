@@ -374,8 +374,23 @@ func Provenance(name string, info SourceInfo) workspace.MountedSource {
 // the provenance the state recorded when its files were mounted; infos, the
 // sources as they stand now, fill in for state written before provenance was
 // recorded. Symlink-mode entries carry no content hash in state, so the
-// source file is hashed now.
+// source file is hashed now. A link whose source file is gone has no
+// content, and a lock that is going to be written cannot hold it: that is
+// an error here.
 func FromState(state workspace.MountState, infos map[string]SourceInfo) (File, error) {
+	return fromState(state, infos, false)
+}
+
+// FromStateToCompare is FromState for a command that compares the result
+// with a lock and never writes it. A link whose source file is gone is
+// described with no content, which no lock matches and Diff names for what
+// it is. csaw status, check and audit report on a mount in that state;
+// they used to stop at it.
+func FromStateToCompare(state workspace.MountState, infos map[string]SourceInfo) (File, error) {
+	return fromState(state, infos, true)
+}
+
+func fromState(state workspace.MountState, infos map[string]SourceInfo, toCompare bool) (File, error) {
 	file := File{Version: Version}
 	file.Tools = append(file.Tools, state.Tools...)
 	sort.Strings(file.Tools)
@@ -410,10 +425,16 @@ func FromState(state workspace.MountState, infos map[string]SourceInfo) (File, e
 		}
 		if locked.ContentSHA256 == "" {
 			hash, err := workspace.FileSHA256(entry.SourcePath)
-			if err != nil {
+			switch {
+			case err == nil:
+				locked.ContentSHA256 = hash
+			case toCompare && errors.Is(err, os.ErrNotExist):
+				// Left empty: the file it links to is gone.
+			case errors.Is(err, os.ErrNotExist):
+				return File{}, fmt.Errorf("%s links to %s, which is no longer in its source, so a lock cannot say what it holds. Mount the profile again to go on without it (csaw use <profile>), or take it out (csaw unmount %s)", entry.RelativePath, entry.SourcePath, entry.RelativePath)
+			default:
 				return File{}, fmt.Errorf("hash %s: %w", entry.SourcePath, err)
 			}
-			locked.ContentSHA256 = hash
 		}
 		if entry.SourceRel != "" {
 			locked.SourcePath = entry.SourceRel
@@ -497,7 +518,11 @@ func Diff(want File, have File) []string {
 			if w.Mode != h.Mode {
 				diffs = append(diffs, fmt.Sprintf("%s: mode %s, locked %s", path, h.Mode, w.Mode))
 			}
-			if w.ContentSHA256 != h.ContentSHA256 {
+			switch {
+			case w.ContentSHA256 == h.ContentSHA256:
+			case h.ContentSHA256 == "":
+				diffs = append(diffs, fmt.Sprintf("%s: its source file is gone, locked %s", path, short(w.ContentSHA256)))
+			default:
 				diffs = append(diffs, fmt.Sprintf("%s: content %s, locked %s", path, short(h.ContentSHA256), short(w.ContentSHA256)))
 			}
 		}

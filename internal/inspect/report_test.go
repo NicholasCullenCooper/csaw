@@ -98,3 +98,18 @@ func assertKeys(t *testing.T, what string, object map[string]any, want ...string
 		}
 	}
 }
+
+// A file that is behind because its source file is gone is counted apart:
+// csaw update has nothing to refresh it from.
+func TestGoneFromSourceCountsOnlyIntactFilesWhoseSourceFileIsGone(t *testing.T) {
+	report := Report{Files: []FileReport{
+		{Path: "a", Needs: FileBehind, Detail: drift.IssueStale},
+		{Path: "b", Needs: FileBehind, Detail: drift.IssueMissingSource},
+		{Path: ".claude/settings.json", Needs: FileBehind, Detail: drift.IssueMissingSource, Kind: "hook"},
+		{Path: "c", Needs: FileBroken, Detail: drift.IssueMissingSource},
+		{Path: "d", Needs: FileOK},
+	}}
+	if got := report.GoneFromSource(); got != 2 {
+		t.Fatalf("GoneFromSource() = %d, want 2", got)
+	}
+}

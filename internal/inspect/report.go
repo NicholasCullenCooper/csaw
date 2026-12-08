@@ -128,6 +128,21 @@ func (r Report) NeedsAttention() int {
 	return count
 }
 
+// GoneFromSource counts the files that are still exactly what csaw put
+// there and whose source file is no longer in the source. They are among
+// the files counted as behind, and `csaw update` has nothing to refresh
+// them from: mounting the profile again takes them out. Hooks merged from
+// a hooks file that is gone are among them.
+func (r Report) GoneFromSource() int {
+	count := 0
+	for _, file := range r.Files {
+		if file.Needs == FileBehind && file.Detail == drift.IssueMissingSource {
+			count++
+		}
+	}
+	return count
+}
+
 // TrackedByGit lists the mounted paths git tracks in the project.
 func (r Report) TrackedByGit() []string {
 	var paths []string
@@ -306,7 +321,7 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		report.Lock.State = LockUnmounted
 		return report, nil
 	}
-	current, err := lock.FromState(state, infos)
+	current, err := lock.FromStateToCompare(state, infos)
 	if err != nil {
 		return Report{}, err
 	}

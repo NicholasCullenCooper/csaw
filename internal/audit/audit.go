@@ -769,7 +769,7 @@ func (r *Report) checkLock(projectRoot string, state workspace.MountState, infos
 		return false, nil
 	}
 
-	current, err := lock.FromState(state, infos)
+	current, err := lock.FromStateToCompare(state, infos)
 	if err != nil {
 		return false, err
 	}
