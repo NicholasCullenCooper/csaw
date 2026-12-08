@@ -276,3 +276,107 @@ func TestE2EUpdateSaysWhenChangedHooksCallAScriptThatIsNotMounted(t *testing.T) 
 		t.Fatal("mounting again should bring the new script")
 	}
 }
+
+// A project pinned to a release, with hooks mounted from it, can be
+// unpinned: the hooks move to what the default checkout has, as the files
+// do. Before, unpin took a hooks file for a link it had made, stopped with
+// "target is no longer the expected csaw link" after it had already moved
+// the files, and could not be finished without unmounting first.
+func TestE2EUnpinMovesMergedHooksToTheDefaultCheckout(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, url := env.remoteSource("team", map[string]string{
+		"csaw.yml":         "backend:\n  include:\n    - rules/**\n    - hooks/**\n",
+		"rules/go.md":      "rule at v1",
+		"hooks/hooks.json": stopHook("echo at v1"),
+	})
+	runGit(t, work, "tag", "v1")
+	runGit(t, work, "push", "-q", "origin", "v1")
+	head := env.pushSource(work, map[string]string{
+		"rules/go.md":      "rule after v1",
+		"hooks/hooks.json": stopHook("echo after v1"),
+	}, "move on")
+
+	env.run("source", "add", "team", url)
+	env.run("pin", "team@v1")
+	env.run("use", "team/backend", "--tools", "claude,codex")
+	for _, file := range hooksFiles {
+		if content := env.readFile(file); !strings.Contains(content, "echo at v1") {
+			t.Fatalf("%s should hold the pinned hook:\n%s", file, content)
+		}
+	}
+
+	out := printed(t, func() { env.run("unpin", "team") })
+	if got := env.readFile(".claude/rules/go.md"); got != "rule after v1" {
+		t.Fatalf("the rule should come from the default checkout, got %q", got)
+	}
+	for _, file := range hooksFiles {
+		content := env.readFile(file)
+		if !strings.Contains(content, "echo after v1") || strings.Contains(content, "echo at v1") {
+			t.Fatalf("%s should hold the default checkout's hook and not the pinned one:\n%s", file, content)
+		}
+	}
+	if !strings.Contains(out, codexTrustNote) {
+		t.Fatalf("unpin changed a hook in Codex's file and should say Codex asks again:\n%s", out)
+	}
+	if env.fileExists(".csaw-stash/pins.json") {
+		if pins := env.readFile(".csaw-stash/pins.json"); strings.Contains(pins, `"v1"`) {
+			t.Fatalf("the pin should be gone:\n%s", pins)
+		}
+	}
+	lockText := env.readFile(".csaw/lock.yml")
+	if strings.Contains(lockText, "ref_requested: v1") || !strings.Contains(lockText, "ref_resolved: "+head) {
+		t.Fatalf("the lock should name the default checkout's commit %s and no pin:\n%s", head, lockText)
+	}
+	for _, file := range env.statusReport().Files {
+		if file.Needs != inspect.FileOK {
+			t.Fatalf("%s needs %q after unpin", file.Path, file.Needs)
+		}
+	}
+	env.run("check")
+
+	// The lock unpin wrote is one a teammate can reproduce.
+	env.commitLock()
+	env.teammate("mate", env.projectDir)
+	env.run("sync", "--yes")
+	for _, file := range hooksFiles {
+		if content := env.readFile(file); !strings.Contains(content, "echo after v1") {
+			t.Fatalf("the teammate's %s should hold the hook the lock names:\n%s", file, content)
+		}
+	}
+}
+
+// Unpinning one source leaves the others as they are: a newer hook waiting
+// in another source is a decision for csaw update, not for this command.
+func TestE2EUnpinLeavesAnotherSourcesHooksAlone(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, url := env.remoteSource("team", map[string]string{
+		"csaw.yml":    "backend:\n  include:\n    - rules/**\n",
+		"rules/go.md": "rule at v1",
+	})
+	runGit(t, work, "tag", "v1")
+	runGit(t, work, "push", "-q", "origin", "v1")
+	env.pushSource(work, map[string]string{"rules/go.md": "rule after v1"}, "move on")
+	mine := env.createRegistry("mine", map[string]string{
+		"csaw.yml":         "default:\n  include:\n    - hooks/**\n",
+		"hooks/hooks.json": stopHook("echo mine first"),
+	})
+
+	env.run("source", "add", "team", url)
+	env.run("source", "add", "mine", mine)
+	env.run("pin", "team@v1")
+	env.run("use", "team/backend", "--tools", "claude,codex")
+	env.run("mount", "--keep", "--profile", "mine/default", "--tools", "claude,codex")
+	if err := os.WriteFile(filepath.Join(mine, "hooks", "hooks.json"), []byte(stopHook("echo mine second")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env.run("unpin", "team")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule after v1" {
+		t.Fatalf("the rule should come from the default checkout, got %q", got)
+	}
+	if content := env.readFile(".codex/hooks.json"); !strings.Contains(content, "echo mine first") || strings.Contains(content, "echo mine second") {
+		t.Fatalf("unpinning team should not take a newer hook from mine:\n%s", content)
+	}
+}

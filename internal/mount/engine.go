@@ -1260,6 +1260,23 @@ func EntriesFromMountedState(state workspace.MountState) []SourceEntry {
 // links are recreated, missing generated files are rewritten. Locally
 // modified files are left alone and reported in the returned statuses.
 func Repair(projectRoot string) (result Result, statuses []drift.Status, err error) {
+	return repair(projectRoot, nil)
+}
+
+// RepairHooks is Repair for the hooks merged from one source and nothing
+// else. A command that has moved that source's records to another checkout
+// calls it to bring the hooks to what the checkout holds, without taking
+// newer versions of anything the command was not asked about.
+func RepairHooks(projectRoot string, sourceName string) (Result, error) {
+	result, _, err := repair(projectRoot, func(entry workspace.MountedStateEntry) bool {
+		return entry.IsMerge() && entry.SourceName == sourceName
+	})
+	return result, err
+}
+
+// repair is Repair for the entries only picks, or for all of them when it
+// is nil.
+func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (result Result, statuses []drift.Status, err error) {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return Result{}, nil, err
@@ -1297,6 +1314,9 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 			continue
 		}
 		entry := &state.Entries[index]
+		if only != nil && !only(*entry) {
+			continue
+		}
 		if holdsSourceAlready(status) {
 			// The copy is already what update would write: an update
 			// that was killed after writing it, or the same change made

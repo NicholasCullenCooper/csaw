@@ -257,7 +257,7 @@ work:
 ```bash
 csaw pin team@v1.2.0     # branch, tag, or commit; this project only
 csaw use team/backend    # remount to pick up the pinned files
-csaw unpin team          # back to the default branch; mounted files are refreshed
+csaw unpin team          # back to the default branch; mounted files and merged hooks are refreshed
 ```
 
 Pinning applies to remote sources and uses a separate git worktree per project, so other projects are unaffected. To pin a source everywhere, add it with `#ref`, as in `gh:acme/ai-team#v1.2.0`.

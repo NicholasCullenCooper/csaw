@@ -974,3 +974,70 @@ func TestRepairPutsBackRecordedHooksWhenTheirSourceIsGone(t *testing.T) {
 		t.Fatalf("the recorded hook should be back:\n%s", content)
 	}
 }
+
+// RepairHooks brings one source's merged hooks up to date and leaves every
+// other entry as it is: another source's hooks, and the same source's
+// copies, are for csaw update.
+func TestRepairHooksTouchesOnlyTheNamedSourcesHooks(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	project := filepath.Join(root, "project")
+	os.MkdirAll(filepath.Join(project, ".git", "info"), 0o755)
+
+	hook := func(command string) string {
+		return `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`
+	}
+	teamDir := filepath.Join(root, "team")
+	otherDir := filepath.Join(root, "other")
+	teamHooks := plannedHooksEntry(t, teamDir, "codex", hook("team-first.sh"))
+	otherHooks := plannedHooksEntry(t, otherDir, "claude", hook("other-first.sh"))
+	rule := filepath.Join(teamDir, "rules", "go.md")
+	os.MkdirAll(filepath.Dir(rule), 0o755)
+	os.WriteFile(rule, []byte("rule v1"), 0o644)
+	copyEntry := SourceEntry{
+		SourceName:    "team",
+		RelativePath:  ".claude/rules/go.md",
+		QualifiedPath: "team/rules/go.md",
+		FullPath:      rule,
+		SourceRel:     "rules/go.md",
+	}
+	if _, err := ApplyWithOptions(project, paths, []SourceEntry{teamHooks, otherHooks, copyEntry}, staticResolver{action: ConflictSkip}, ApplyOptions{Mode: ModeCopy}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+
+	// Everything moves on in its source.
+	plannedHooksEntry(t, teamDir, "codex", hook("team-second.sh"))
+	plannedHooksEntry(t, otherDir, "claude", hook("other-second.sh"))
+	os.WriteFile(rule, []byte("rule v2"), 0o644)
+
+	result, err := RepairHooks(project, "team")
+	if err != nil || result.Linked != 1 {
+		t.Fatalf("RepairHooks() = %#v, err %v", result, err)
+	}
+	if len(result.Sources) != 1 || result.Sources[0] != "team" {
+		t.Fatalf("Sources = %v", result.Sources)
+	}
+	read := func(rel string) string {
+		t.Helper()
+		content, err := os.ReadFile(filepath.Join(project, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+	if got := read(".codex/hooks.json"); !strings.Contains(got, "team-second.sh") || strings.Contains(got, "team-first.sh") {
+		t.Fatalf("team's hooks should be the new ones:\n%s", got)
+	}
+	if got := read(".claude/settings.local.json"); !strings.Contains(got, "other-first.sh") || strings.Contains(got, "other-second.sh") {
+		t.Fatalf("other's hooks should be left as they were:\n%s", got)
+	}
+	if got := read(".claude/rules/go.md"); got != "rule v1" {
+		t.Fatalf("team's copy should be left as it was, got %q", got)
+	}
+
+	// What was left is still there for csaw update to take.
+	everything, _, err := Repair(project)
+	if err != nil || everything.Linked != 2 {
+		t.Fatalf("Repair() = %#v, err %v", everything, err)
+	}
+}

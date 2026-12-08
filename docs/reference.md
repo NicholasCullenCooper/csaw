@@ -31,6 +31,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw mount --restore` | Mount the previous selection again. |
 | `csaw sync` | Mount exactly what `.csaw/lock.yml` describes: the locked files, from the locked source commits, for the locked tools. Verifies every file against the lock and never rewrites it. Flags: `--yes` (register and clone sources the lock names without asking), `--force` (move files that are in the way aside; they come back on unmount). See [How sync resolves sources](#how-sync-resolves-sources). |
 | `csaw unmount [pattern...]` | Remove mounted files (all, or those matching project paths) and put back the originals they displaced. A partial unmount rewrites the lock; a full unmount deletes it unless it is committed. Safe to run again after a mount or unmount that was cut short; see [Rules](#rules). |
+| `csaw pin <source>@<ref>` / `csaw unpin <source>` | Hold a remote source at a branch, tag, or commit for this project, in a git worktree of its own; run `csaw use` again to mount the pinned files. `unpin` goes back to the default checkout: it takes each copy you have not edited, and the merged hooks, from there, and rewrites the lock. |
 | `csaw show <path>...` / `csaw hide <path>...` | Remove a path from, or add it to, `.git/info/exclude`. |
 
 Flags shared by `use` and `mount`:

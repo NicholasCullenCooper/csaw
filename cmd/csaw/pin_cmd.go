@@ -120,10 +120,22 @@ func newUnpinCommand() *cobra.Command {
 				return nil
 			}
 
+			codexHooksBefore := codexHooksNow(projectRoot)
 			remapped, err := remapPinnedMountsToDefault(projectRoot, manager.Paths, source, manager.WorktreePath(source, projectRoot))
 			if err != nil {
 				return err
 			}
+			// Merged hooks are made from the checkout's hooks file, so
+			// they are made again from the default checkout's, as each
+			// copy above was taken again from it.
+			hooksResult, err := mount.RepairHooks(projectRoot, sourceName)
+			for _, note := range hooksResult.Notes {
+				output.Warnf("%s", note)
+			}
+			if err != nil {
+				return err
+			}
+			reportHookNotes(projectRoot, hooksResult, codexHooksBefore)
 
 			if err := manager.WorktreeRemove(context.Background(), source, projectRoot); err != nil {
 				output.Warnf("could not remove worktree: %v", err)
@@ -137,6 +149,10 @@ func newUnpinCommand() *cobra.Command {
 			output.Successf("unpinned %s", sourceName)
 			if remapped > 0 {
 				output.Infof("updated %d mounted file(s) to the default checkout", remapped)
+			}
+			// A run that was stopped after it moved the records finds
+			// none left to move, and may still have hooks to bring over.
+			if remapped > 0 || hooksResult.Linked+hooksResult.Removed > 0 {
 				// The source's files now come from the default checkout.
 				if state, err := recordProvenance(manager, manager.Paths, projectRoot, []string{sourceName}); err == nil {
 					writeLock(manager, manager.Paths, projectRoot, state)
@@ -193,6 +209,11 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 		case entry.Generated:
 			// Generated content does not depend on the checkout; only the
 			// provenance path moves.
+			entry.SourcePath = newSourcePath
+		case entry.IsMerge():
+			// The record moves here. The hooks themselves are brought to
+			// what the default checkout's file gives by mount.RepairHooks,
+			// once every record is saved.
 			entry.SourcePath = newSourcePath
 		case entry.IsCopy():
 			// Copies follow the default checkout only if the user has not
