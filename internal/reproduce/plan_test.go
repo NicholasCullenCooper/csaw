@@ -270,3 +270,72 @@ func TestMode(t *testing.T) {
 		})
 	}
 }
+
+// A lock written by a csaw that laid files out differently names a file at
+// a path this one does not use. The source has the file, so saying it does
+// not would send the reader after the wrong thing.
+func TestPlanTellsAFilePlacedElsewhereFromOneTheSourceLacks(t *testing.T) {
+	root := writeSource(t, map[string]string{"rules/top.md": "top", "rules/backend/style.md": "backend"})
+	locked := lockFor(t, "team", root, []string{"claude"}, everything)
+	moved := false
+	for i := range locked.Entries {
+		if locked.Entries[i].Path == ".claude/rules/backend/style.md" {
+			locked.Entries[i].Path = ".claude/rules/style.md"
+			moved = true
+		}
+	}
+	if !moved {
+		t.Fatalf("the lock does not name .claude/rules/backend/style.md: %+v", locked.Entries)
+	}
+
+	_, _, err := Plan(locked, []sources.CatalogSource{{Name: "team", Root: root}}, nil)
+	var mismatch *Mismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Plan() error = %v, want a *Mismatch", err)
+	}
+	if len(mismatch.Missing)+len(mismatch.Changed) != 0 {
+		t.Fatalf("Missing = %+v, Changed = %+v, want neither: the source has the file as locked", mismatch.Missing, mismatch.Changed)
+	}
+	if len(mismatch.Elsewhere) != 1 || mismatch.Elsewhere[0].Entry.Path != ".claude/rules/style.md" {
+		t.Fatalf("Elsewhere = %+v, want .claude/rules/style.md", mismatch.Elsewhere)
+	}
+	if got := mismatch.Elsewhere[0].Now; !reflect.DeepEqual(got, []string{".claude/rules/backend/style.md"}) {
+		t.Fatalf("Now = %v, want [.claude/rules/backend/style.md]", got)
+	}
+	if got := mismatch.Sources(); len(got) != 0 {
+		t.Fatalf("Sources() = %v, want none: no file of the source is missing or changed", got)
+	}
+	want := ".claude/rules/style.md: this csaw places rules/backend/style.md from source team at .claude/rules/backend/style.md"
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q should say %q", err.Error(), want)
+	}
+	if strings.Contains(err.Error(), "has no") {
+		t.Fatalf("error %q says the source lacks a file it has", err.Error())
+	}
+}
+
+// Hooks are merged, not placed: when the source's hooks file is there and
+// does not give the locked path, what it says has changed.
+func TestPlanCallsHooksThatDoNotGiveTheLockedPathChanged(t *testing.T) {
+	hooksFile := `{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]}]}}`
+	root := writeSource(t, map[string]string{"hooks/hooks.json": hooksFile})
+	locked := lockFor(t, "team", root, []string{"claude"}, everything)
+	if len(locked.Entries) == 0 {
+		t.Fatal("the lock names no merged hooks")
+	}
+	for i := range locked.Entries {
+		locked.Entries[i].Path = ".claude/other.json"
+	}
+
+	_, _, err := Plan(locked, []sources.CatalogSource{{Name: "team", Root: root}}, nil)
+	var mismatch *Mismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Plan() error = %v, want a *Mismatch", err)
+	}
+	if len(mismatch.Changed) != 1 || len(mismatch.Missing)+len(mismatch.Elsewhere) != 0 {
+		t.Fatalf("mismatch = %+v, want the hooks file as changed and nothing else", mismatch)
+	}
+	if !strings.Contains(err.Error(), "hooks/hooks.json in source team is not the locked content") {
+		t.Fatalf("error %q should say the hooks file is not the locked content", err.Error())
+	}
+}

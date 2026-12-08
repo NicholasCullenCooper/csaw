@@ -421,6 +421,9 @@ func explainMismatch(mismatch *reproduce.Mismatch, resolved *reproduce.Resolved,
 			fmt.Fprintf(&b, "Source %s is a directory of your own and the lock records no commit for it. Run csaw use <profile> to mount what you have and move the lock.", name)
 		}
 	}
+	if len(mismatch.Elsewhere) > 0 {
+		fmt.Fprintf(&b, "\nWhere the lock has a file at a path this csaw does not put it, the lock was written by another version of csaw (csaw version says which this is). Whoever keeps the lock should mount again with the newer one (%s) and commit the lock.", mountAgain(locked.Profiles))
+	}
 	b.WriteString("\nNothing was changed.")
 	return errors.New(b.String())
 }

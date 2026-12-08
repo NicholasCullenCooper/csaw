@@ -787,3 +787,81 @@ func TestToolsByName(t *testing.T) {
 		t.Fatalf("ToolsByName(unknown) error = %v, want one naming the tool", err)
 	}
 }
+
+// A source that sorts its rules and agents into folders has files of one
+// name in several. Each keeps its folder in the project, where Claude Code
+// reads them; placed by file name alone, two met at one path and the mount
+// stopped with advice about source priority that could not apply.
+func TestExpandToolTargetsKeepsTheFoldersBelowRulesAndAgents(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "team", RelativePath: "rules/top.md", FullPath: "/team/rules/top.md"},
+		{SourceName: "team", RelativePath: "rules/backend/style.md", FullPath: "/team/rules/backend/style.md"},
+		{SourceName: "team", RelativePath: "rules/frontend/style.md", FullPath: "/team/rules/frontend/style.md"},
+		{SourceName: "team", RelativePath: "rules/frontend/web/forms.md", FullPath: "/team/rules/frontend/web/forms.md"},
+		{SourceName: "team", RelativePath: "agents/reviewer.md", FullPath: "/team/agents/reviewer.md"},
+		{SourceName: "team", RelativePath: "agents/ops/reviewer.md", FullPath: "/team/agents/ops/reviewer.md"},
+	}
+	tools, err := ToolsByName([]string{"claude", "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, entry := range ExpandToolTargets(entries, tools) {
+		if entry.FullPath != "" {
+			got[entry.RelativePath] = entry.FullPath
+		}
+	}
+	want := map[string]string{
+		".claude/rules/top.md":                "/team/rules/top.md",
+		".claude/rules/backend/style.md":      "/team/rules/backend/style.md",
+		".claude/rules/frontend/style.md":     "/team/rules/frontend/style.md",
+		".claude/rules/frontend/web/forms.md": "/team/rules/frontend/web/forms.md",
+		".claude/agents/reviewer.md":          "/team/agents/reviewer.md",
+		".claude/agents/ops/reviewer.md":      "/team/agents/ops/reviewer.md",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("projected %d paths, want %d: %v", len(got), len(want), got)
+	}
+	for path, source := range want {
+		if got[path] != source {
+			t.Errorf("%s comes from %q, want %q", path, got[path], source)
+		}
+	}
+}
+
+// Adopting a project takes its rules and agents from the folders below too,
+// to the same folders in the source. Only the ones at the top were found.
+func TestScanAdoptableFilesFindsRulesAndAgentsInFolders(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{
+		".claude/rules/top.md", ".claude/rules/backend/api.md", ".claude/rules/backend/db/queries.md",
+		".claude/rules/backend/notes.txt", ".claude/agents/reviewer.md", ".claude/agents/ops/reviewer.md",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := map[string]string{}
+	for _, file := range ScanAdoptableFiles(dir) {
+		found[file.RegistryPath] = file.ProjectPath
+	}
+	want := map[string]string{
+		"rules/top.md":                ".claude/rules/top.md",
+		"rules/backend/api.md":        ".claude/rules/backend/api.md",
+		"rules/backend/db/queries.md": ".claude/rules/backend/db/queries.md",
+		"agents/reviewer.md":          ".claude/agents/reviewer.md",
+		"agents/ops/reviewer.md":      ".claude/agents/ops/reviewer.md",
+	}
+	if len(found) != len(want) {
+		t.Fatalf("found %d files, want %d: %v", len(found), len(want), found)
+	}
+	for registryPath, projectPath := range want {
+		if found[registryPath] != projectPath {
+			t.Errorf("%s is taken from %q, want %q", registryPath, found[registryPath], projectPath)
+		}
+	}
+}

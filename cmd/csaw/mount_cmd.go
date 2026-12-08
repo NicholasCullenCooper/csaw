@@ -39,7 +39,12 @@ func newUseCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "use <profile>",
 		Short: "Mount a profile, replacing what is mounted",
-		Args:  cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return errors.New("csaw use takes the profile to mount: csaw use <source>/<profile>. csaw profile list shows the ones you can mount here")
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			options.profile = args[0]
 			return runMountCommand(cmd, nil, options)

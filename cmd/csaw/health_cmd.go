@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 
 	"github.com/spf13/cobra"
 
@@ -207,7 +208,11 @@ func newUpdateCommand() *cobra.Command {
 			}
 
 			if changed == 0 && unresolved == 0 {
-				output.Infof("all mounted files are already up to date")
+				if relockLinks(manager, projectRoot) {
+					output.Successf("the linked files are what their sources hold now; moved %s to match", lock.RelPath)
+				} else {
+					output.Infof("all mounted files are already up to date")
+				}
 				sayAdditions()
 				return nil
 			}
@@ -231,6 +236,44 @@ func newUpdateCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// relockLinks brings the record and the lock up to a mount of links. A
+// link is always what its source holds now, so such a mount moves with its
+// sources and no file is ever refreshed: an update that only acted on
+// refreshed files left the lock at the content and the commit of the day
+// the links were made, while csaw status went on saying that csaw update
+// moves it. It reports whether the lock changed.
+func relockLinks(manager sources.Manager, projectRoot string) bool {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return false
+	}
+	linked := map[string]bool{}
+	for _, entry := range state.Entries {
+		if !entry.Generated && entry.SourceName != "" && (entry.Mode == "" || entry.Mode == string(mount.ModeSymlink)) {
+			linked[entry.SourceName] = true
+		}
+	}
+	if len(linked) == 0 {
+		return false
+	}
+	names := make([]string, 0, len(linked))
+	for name := range linked {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	before, had, err := lock.Read(projectRoot)
+	if err != nil || !had {
+		return false
+	}
+	state, err = recordProvenance(manager, manager.Paths, projectRoot, names)
+	if err != nil {
+		return false
+	}
+	writeLock(manager, manager.Paths, projectRoot, state)
+	after, found, err := lock.Read(projectRoot)
+	return err == nil && found && !lock.Equivalent(before, after)
 }
 
 // nothingLeftMounted finishes an update that took out the last thing

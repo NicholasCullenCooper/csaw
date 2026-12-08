@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -103,8 +104,29 @@ csaw unmount puts the project back exactly as it was.`,
 	)
 	cmd.SetHelpCommandGroupID(groupOther)
 	cmd.SetCompletionCommandGroupID(groupOther)
+	sayUsage(cmd)
 
 	return cmd
+}
+
+// sayUsage makes a wrong number of arguments name what the command takes.
+// The message that comes with the check ("accepts 1 arg(s), received 0")
+// says what went wrong and not what to type.
+func sayUsage(cmd *cobra.Command) {
+	for _, child := range cmd.Commands() {
+		sayUsage(child)
+	}
+	check := cmd.Args
+	if check == nil {
+		return
+	}
+	cmd.Args = func(c *cobra.Command, args []string) error {
+		err := check(c, args)
+		if err == nil || !(strings.HasPrefix(err.Error(), "accepts ") || strings.HasPrefix(err.Error(), "requires ")) {
+			return err
+		}
+		return fmt.Errorf("%s %w. Usage: %s (%s --help says more)", c.CommandPath(), err, c.UseLine(), c.CommandPath())
+	}
 }
 
 func newVersionCommand() *cobra.Command {

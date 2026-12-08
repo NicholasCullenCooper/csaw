@@ -127,8 +127,8 @@ csaw audit --lock --strict  # in CI: is the committed lock allowed? needs no sou
 source (a git repo you control)            project (any git repo)
   csaw.yml         ← profiles
   AGENTS.md        ──────────────────────▶  AGENTS.md  +  generated CLAUDE.md
-  rules/*.md       ──────────────────────▶  .claude/rules/
-  agents/*.md      ──────────────────────▶  .claude/agents/
+  rules/**/*.md    ──────────────────────▶  .claude/rules/   (folders kept)
+  agents/**/*.md   ──────────────────────▶  .claude/agents/  (folders kept)
   skills/<name>/   ──────────────────────▶  .claude/skills/<name>/  and  .agents/skills/<name>/
   hooks/hooks.json ── merged into ───────▶  .claude/settings.local.json  and  .codex/hooks.json
   mcp/claude-code.json ──────────────────▶  .mcp.json

@@ -21,6 +21,19 @@ type Mismatch struct {
 	Missing []lock.EntryLock
 	// Changed are locked paths whose source file has different content.
 	Changed []lock.EntryLock
+	// Elsewhere are locked paths whose source file is there and which this
+	// csaw places at another path: the lock was written by a csaw that
+	// lays files out differently, not from different files.
+	Elsewhere []Placed
+}
+
+// Placed is a locked file this csaw puts somewhere other than where the
+// lock has it.
+type Placed struct {
+	Entry lock.EntryLock
+	// Now are the project paths this csaw places the file at for the
+	// lock's tools, sorted. There is at least one.
+	Now []string
 }
 
 func (m *Mismatch) Error() string {
@@ -31,10 +44,16 @@ func (m *Mismatch) Error() string {
 	for _, entry := range m.Changed {
 		lines = append(lines, fmt.Sprintf("%s: %s in source %s is not the locked content", entry.Path, orPath(entry), entry.Source))
 	}
+	for _, placed := range m.Elsewhere {
+		entry := placed.Entry
+		lines = append(lines, fmt.Sprintf("%s: this csaw places %s from source %s at %s", entry.Path, orPath(entry), entry.Source, strings.Join(placed.Now, ", ")))
+	}
 	return "the sources cannot reproduce the lock:\n  - " + strings.Join(lines, "\n  - ")
 }
 
-// Sources lists the sources the mismatch involves, sorted.
+// Sources lists the sources whose files are missing or changed, sorted. A
+// source whose files are only placed elsewhere is not among them: its
+// files are the locked ones.
 func (m *Mismatch) Sources() []string {
 	seen := make(map[string]bool)
 	for _, entry := range append(append([]lock.EntryLock(nil), m.Missing...), m.Changed...) {
@@ -46,6 +65,11 @@ func (m *Mismatch) Sources() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// fileKey names one file of one source.
+func fileKey(source string, sourceRel string) string {
+	return source + "\x00" + sourceRel
 }
 
 func orPath(entry lock.EntryLock) string {
@@ -176,8 +200,24 @@ func Plan(locked lock.File, roots []sources.CatalogSource, protected map[string]
 
 	// Project for the lock's tools, then keep only what the lock lists: a
 	// path the lock's author skipped as a conflict stays skipped here.
+	// placedAt remembers where each source file lands as a file of its own,
+	// to tell a file the source no longer has from one this csaw places
+	// somewhere else. A file merged into a tool's own (hooks) is left out:
+	// what it gives each tool depends on what it says, not on a layout.
+	inSource := make(map[string]bool, len(selected))
+	for _, entry := range selected {
+		inSource[fileKey(entry.SourceName, entry.SourceRel)] = true
+	}
+	placedAt := make(map[string][]string, len(selected))
+	merged := make(map[string]bool)
 	var entries []mount.SourceEntry
 	for _, entry := range mount.ExpandToolTargets(selected, tools) {
+		key := fileKey(entry.SourceName, entry.SourceRel)
+		if entry.MergeHooks {
+			merged[key] = true
+		} else {
+			placedAt[key] = append(placedAt[key], entry.RelativePath)
+		}
 		if want, ok := lockedByPath[entry.RelativePath]; ok && want.Source == entry.SourceName {
 			entries = append(entries, entry)
 		}
@@ -201,12 +241,24 @@ func Plan(locked lock.File, roots []sources.CatalogSource, protected map[string]
 		got, ok := haveByPath[want.Path]
 		switch {
 		case !ok:
-			mismatch.Missing = append(mismatch.Missing, want)
+			key := fileKey(want.Source, want.SourcePath)
+			now := append([]string(nil), placedAt[key]...)
+			sort.Strings(now)
+			switch {
+			case !inSource[key]:
+				mismatch.Missing = append(mismatch.Missing, want)
+			case merged[key] || len(now) == 0:
+				// The file is there and does not give this path: hooks
+				// that no longer hold anything this tool runs, say.
+				mismatch.Changed = append(mismatch.Changed, want)
+			default:
+				mismatch.Elsewhere = append(mismatch.Elsewhere, Placed{Entry: want, Now: now})
+			}
 		case got.ContentSHA256 != want.ContentSHA256 || got.Mode != want.Mode:
 			mismatch.Changed = append(mismatch.Changed, want)
 		}
 	}
-	if len(mismatch.Missing)+len(mismatch.Changed) > 0 {
+	if len(mismatch.Missing)+len(mismatch.Changed)+len(mismatch.Elsewhere) > 0 {
 		return nil, "", mismatch
 	}
 	return entries, mode, nil

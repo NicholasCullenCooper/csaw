@@ -44,7 +44,7 @@ cd ~/code/my-app && csaw init ~/ai-config --adopt   # import the AI files this p
 
 `csaw init` creates the directory, runs `git init`, and commits the starter files. It never overwrites existing files. Inside a directory that is already a git repository, it leaves committing to you.
 
-`--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/`, agents from `.claude/agents/`, and MCP files such as `.mcp.json`. The source then holds your files and not the starter ones, and a script that was executable stays executable. A file the directory already has is never replaced: csaw lists the project files it left out for that reason. A `csaw.yml` already in the directory is kept, and csaw tells you to add the adopted paths to it. A file that is a link to something outside the project is left out and named in a warning, because a source is meant to be shared; copy it in yourself if it belongs there. When the project keeps the same file under two tools' folders (`.claude/skills/review/` and `.agents/skills/review/`) and the two differ, the source has one place for it: csaw adopts one copy and names the other in a warning, so you can compare them.
+`--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/` and agents from `.claude/agents/` with the folders below them, and MCP files such as `.mcp.json`. The source then holds your files and not the starter ones, and a script that was executable stays executable. A file the directory already has is never replaced: csaw lists the project files it left out for that reason. A `csaw.yml` already in the directory is kept, and csaw tells you to add the adopted paths to it. A file that is a link to something outside the project is left out and named in a warning, because a source is meant to be shared; copy it in yourself if it belongs there. When the project keeps the same file under two tools' folders (`.claude/skills/review/` and `.agents/skills/review/`) and the two differ, the source has one place for it: csaw adopts one copy and names the other in a warning, so you can compare them.
 
 ### Move a project's own files into a source
 
@@ -146,12 +146,14 @@ Where files land:
 | Source path | Claude Code | Codex |
 |---|---|---|
 | `AGENTS.md` | `CLAUDE.md`, generated to import `AGENTS.md` | `AGENTS.md` |
-| `rules/*.md` | `.claude/rules/` | none; put Codex rules in `AGENTS.md` |
-| `agents/*.md` | `.claude/agents/` | none |
+| `rules/**/*.md` | `.claude/rules/`, in the same folders | none; put Codex rules in `AGENTS.md` |
+| `agents/**/*.md` | `.claude/agents/`, in the same folders | none |
 | `skills/<name>/` | `.claude/skills/<name>/` | `.agents/skills/<name>/` |
 | `hooks/hooks.json` | merged into `.claude/settings.local.json` | merged into `.codex/hooks.json` |
 | `hooks/scripts/*` | `.claude/hooks/scripts/` | `.codex/hooks/scripts/` |
 | `mcp/claude-code.json` | `.mcp.json` | none; see [MCP servers](#mcp-servers) |
+
+Folders below `rules/` and `agents/` are kept: `rules/backend/style.md` lands at `.claude/rules/backend/style.md`, so a source can sort its rules by area and have a `style.md` in each. Claude Code reads both folders through their subfolders.
 
 Codex has no folder for rules or agents. If Claude Code isn't among your tools, csaw skips `rules/` and `agents/` files and prints how many it skipped. Put anything Codex must follow in `AGENTS.md`. Codex reads at most 32 KiB of project instructions unless its `project_doc_max_bytes` is raised, and where an `AGENTS.override.md` sits beside `AGENTS.md` it reads that one instead.
 
@@ -556,7 +558,7 @@ csaw config set mount_mode symlink     # always
 csaw use team/backend --mode symlink   # once
 ```
 
-The cost: Claude Code doesn't load a rule file that links outside the project, Codex doesn't load a skill whose `SKILL.md` is a link, and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Symlink mode links every file, so where the links are symbolic ones Codex loads none of the skills mounted for it; csaw names them when it mounts them. If you use Codex and mount skills, stay with copy mode. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`.
+The cost: Claude Code's documentation says it loads a rule that links outside the project only after you approve external imports for that project, which it asks once in an interactive session, and never when the rule has a `paths` field; Codex doesn't load a skill whose `SKILL.md` is a link; and on Windows symlinks need Developer Mode, without which csaw falls back to hardlinks. Symlink mode links every file, so where the links are symbolic ones Codex loads none of the skills mounted for it; csaw names them when it mounts them. If you use Codex and mount skills, stay with copy mode. Edits to a linked file change the source checkout; `csaw status` lists them so you can `csaw push` or `csaw fork`. Links always show what the source holds now, so nothing is ever stale: `csaw update` has no file to refresh and moves the lock, and the commit on record, to where the source stands.
 
 ## What csaw protects
 
@@ -632,6 +634,7 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | `csaw sync` says the lock uses a source not registered on this machine | Run the `csaw source add` line it prints, or `csaw sync --yes` |
 | `csaw sync` says a source name is registered for a different repository | Two repositories share a name on your machine. `csaw source remove <name>` and sync again, or ask the lock's author which repository is meant |
 | `csaw sync` says the lock holds a value csaw will not act on, or `csaw audit` reports `lock.invalid` | The lock was edited by hand, or is not one csaw wrote. Restore it from git, or have its author run `csaw use <profile>` and commit the result. Treat an unexpected one as you would any suspicious change in review |
+| `csaw sync` says `this csaw places <file> from source <name> at <path>` | The lock was written by another version of csaw, which put that file somewhere else (builds before rules and agents kept their folders, for one). `csaw version` on both machines says which is newer; whoever keeps the lock mounts again with that one (`csaw use <profile>`) and commits the lock |
 | csaw says git tracks `.csaw-stash` in this project | That folder is one machine's record and should never be committed. If you committed it by mistake, run the `git rm -r --cached` line csaw prints and commit. If it came from someone else's branch, delete the folder and mount again; don't untrack it and carry on, because csaw would then act on what it says. csaw says the same of a folder git tracks under another name (`.CSAW-STASH`, or a look-alike spelling) when your disk opens it as `.csaw-stash` |
 | csaw says a path goes through a link to somewhere outside the project | A folder csaw writes into (`.claude`, `.agents`, `.codex`, `.csaw`, `.csaw-stash`) is a symlink that leaves the project. csaw won't write through it. Replace the link with a real folder, or point it somewhere inside the project |
 | csaw says a path is inside git's own directory | Something would have csaw write into `.git`: a folder csaw writes into is a link to `.git`, or a state file or lock lists a path there. Neither is anything csaw sets up. Remove the link, or delete `.csaw-stash` and mount again; treat one that arrived with a branch as you would any suspicious change in review |

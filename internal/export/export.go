@@ -191,7 +191,11 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 				omittedKinds["agents"]++
 				continue
 			}
-			if err := copyFile(path.Join("agents", path.Base(rel)), entry); err != nil {
+			// The folders below agents/ are kept, as a mount keeps them.
+			// Placed by file name alone, two agents of one name in two
+			// folders became one file and the other was lost unsaid.
+			// Claude Code names a plugin's agent by its folders too.
+			if err := copyFile(rel, entry); err != nil {
 				return result, err
 			}
 		case kind == mount.KindRule:

@@ -142,3 +142,24 @@ func TestE2EUpdateKnowsASourceFolderRegisteredUnderAnotherSpelling(t *testing.T)
 	}
 	env.run("check")
 }
+
+// A command given the wrong number of arguments says what it takes. The
+// bare "accepts 1 arg(s), received 0" left the user to guess.
+func TestE2EAWrongNumberOfArgumentsNamesWhatTheCommandTakes(t *testing.T) {
+	env := newE2EEnv(t)
+	_, err := env.runAllowError("use")
+	if err == nil || !strings.Contains(err.Error(), "csaw use <source>/<profile>") || !strings.Contains(err.Error(), "csaw profile list") {
+		t.Errorf("csaw use with no profile: %v", err)
+	}
+	for args, want := range map[string]string{
+		"diff":       "Usage: csaw diff",
+		"use a b":    "Usage: csaw use <profile>",
+		"pin":        "Usage: csaw pin",
+		"source add": "Usage: csaw source add",
+	} {
+		_, err := env.runAllowError(strings.Fields(args)...)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "--help says more") {
+			t.Errorf("csaw %s: error = %v, want it to give %q", args, err, want)
+		}
+	}
+}

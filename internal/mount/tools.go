@@ -725,13 +725,13 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 				unread[KindAgent]++
 				continue
 			}
-			expanded = appendProjected(expanded, entry, targets[KindAgent])
+			expanded = appendProjected(expanded, entry, targets[KindAgent], "agents/")
 		case isRuleEntry(entry):
 			if len(targets[KindRule]) == 0 {
 				unread[KindRule]++
 				continue
 			}
-			expanded = appendProjected(expanded, entry, targets[KindRule])
+			expanded = appendProjected(expanded, entry, targets[KindRule], "rules/")
 		case isHookEntry(entry):
 			// Scripts keep their path under hooks/ (hooks/scripts/x.sh →
 			// .claude/hooks/scripts/x.sh) so rewritten commands find them.
@@ -906,15 +906,20 @@ func projectEntry(entry SourceEntry, rel string) SourceEntry {
 	}
 }
 
-// appendProjected projects a single-file registry entry into each target
-// directory. With no targets the entry is kept at its original path.
-func appendProjected(expanded []SourceEntry, entry SourceEntry, dirs []string) []SourceEntry {
+// appendProjected projects a file of a kind the source keeps in one folder
+// (rules/, agents/) into each target directory, with its path below that
+// folder kept: rules/backend/style.md goes to .claude/rules/backend/style.md.
+// Claude Code reads both folders through their subfolders, and a source that
+// sorts its rules by area has files of the same name in several of them;
+// placed by file name alone, two of those met at one path and the mount
+// stopped. With no targets the entry is kept at its original path.
+func appendProjected(expanded []SourceEntry, entry SourceEntry, dirs []string, kindDir string) []SourceEntry {
 	if len(dirs) == 0 {
 		return append(expanded, entry)
 	}
-	base := filepath.Base(entry.RelativePath)
+	below := strings.TrimPrefix(entry.RelativePath, kindDir)
 	for _, dir := range dirs {
-		expanded = append(expanded, projectEntry(entry, path.Join(dir, base)))
+		expanded = append(expanded, projectEntry(entry, path.Join(dir, below)))
 	}
 	return expanded
 }
@@ -1226,16 +1231,17 @@ func ScanAdoptableFiles(projectRoot string) []AdoptableFile {
 		}
 	}
 
-	// Rules (reverse: .claude/rules/go.md → rules/go.md)
+	// Rules (reverse: .claude/rules/go.md → rules/go.md), with the
+	// folders below kept: .claude/rules/backend/api.md → rules/backend/api.md.
 	for _, dir := range readDirsForKind(KindRule) {
-		for _, name := range markdownFilesIn(filepath.Join(projectRoot, filepath.FromSlash(dir))) {
+		for _, name := range markdownFilesBelow(filepath.Join(projectRoot, filepath.FromSlash(dir))) {
 			add(path.Join(dir, name), path.Join("rules", name))
 		}
 	}
 
 	// Subagent definitions (reverse: .claude/agents/reviewer.md → agents/reviewer.md)
 	for _, dir := range readDirsForKind(KindAgent) {
-		for _, name := range markdownFilesIn(filepath.Join(projectRoot, filepath.FromSlash(dir))) {
+		for _, name := range markdownFilesBelow(filepath.Join(projectRoot, filepath.FromSlash(dir))) {
 			add(path.Join(dir, name), path.Join("agents", name))
 		}
 	}
@@ -1250,19 +1256,30 @@ func ScanAdoptableFiles(projectRoot string) []AdoptableFile {
 	return files
 }
 
-// markdownFilesIn lists .md files directly inside dir, sorted.
-func markdownFilesIn(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
+// markdownFilesBelow lists the .md files in dir and in the folders below
+// it, as slash paths from dir, sorted. Claude Code reads its rules and
+// agents folders through their subfolders, so a project keeps files there,
+// and only the ones at the top used to be found. A folder below that is a
+// link is not gone into.
+func markdownFilesBelow(dir string) []string {
 	var names []string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
+	var walk func(below string)
+	walk = func(below string) {
+		entries, err := os.ReadDir(filepath.Join(dir, filepath.FromSlash(below)))
+		if err != nil {
+			return
 		}
-		names = append(names, entry.Name())
+		for _, entry := range entries {
+			name := path.Join(below, entry.Name())
+			switch {
+			case entry.IsDir():
+				walk(name)
+			case strings.HasSuffix(entry.Name(), ".md"):
+				names = append(names, name)
+			}
+		}
 	}
+	walk("")
 	sort.Strings(names)
 	return names
 }

@@ -57,7 +57,7 @@ Flags shared by `use` and `mount`:
 | `csaw status` | Sources, what is mounted and for which tools, how the mount relates to the lock, drift counts, the commit mounted files came from next to each checkout's current commit, and uncommitted edits in source checkouts. Flag: `--json`. |
 | `csaw inspect` | Sources, pins, and every mounted file grouped by source and kind. Flag: `--source <name>`. |
 | `csaw check` | List mounted files that are edited, missing, broken, or behind their source. Exits non-zero if any needs attention; a file that is only behind does not when a committed lock matches the mount. Flag: `--json` (same exit status). |
-| `csaw update` | Refresh missing and stale files, re-merge missing hooks, and merge again the hooks of a source whose `hooks/hooks.json` changed; never overwrites edits. A copy that already holds what its source holds is recorded as current. Rewrites the lock when it changes anything, also when it fails part-way. When the hooks it takes out were the last thing mounted, it leaves the project as `csaw unmount` does: its records go, and so does a lock that is not committed. It adds no file and removes none: it names the files that are new in a source since the mount and that a mounted profile covers, and the files whose source file is gone, and gives the command for both (`csaw use <profile>`). It fetches nothing to find them, and a source with no commit on record (a plain folder) is not asked. |
+| `csaw update` | Refresh missing and stale files, re-merge missing hooks, and merge again the hooks of a source whose `hooks/hooks.json` changed; never overwrites edits. A copy that already holds what its source holds is recorded as current. Rewrites the lock when it changes anything, also when it fails part-way. When the hooks it takes out were the last thing mounted, it leaves the project as `csaw unmount` does: its records go, and so does a lock that is not committed. For a mount of links, which has nothing to refresh, it moves the lock and the commit on record to what the sources hold now. It adds no file and removes none: it names the files that are new in a source since the mount and that a mounted profile covers, and the files whose source file is gone, and gives the command for both (`csaw use <profile>`). It fetches nothing to find them, and a source with no commit on record (a plain folder) is not asked. |
 | `csaw diff <path>` | Unified diff of a mounted file against its source. |
 | `csaw audit [path]` | Check the mounted context against `.csaw/policy.yml`. Flags: `--lock` (check `.csaw/lock.yml` against the policy instead, without looking at any mount, sources, or network), `--strict` (fail on warnings), `--json`, `--init` (write a starter policy), `--force` (with `--init`, overwrite). |
 
@@ -99,7 +99,7 @@ Set `CSAW_HOME` to use a different directory.
 | `config.yml` key | Values |
 |---|---|
 | `tools` | `claude`, `codex`, or both. `csaw config set tools` refuses any other name. A `config.yml` saved by v0.10.0 can name a tool csaw no longer mounts for (`antigravity`, `copilot`, `cursor`, `goose`, `opencode`): the name is left out, and `use` and `mount` say so each time. |
-| `mount_mode` | `copy` (default) or `symlink`. Symlink mode links each file to the source. Codex passes over a skill whose `SKILL.md` is a link, so skills mounted this way do not load in Codex; `mount`, `use`, and `sync` name them when they place them. |
+| `mount_mode` | `copy` (default) or `symlink`. Symlink mode links each file to the source. Codex passes over a skill whose `SKILL.md` is a link, so skills mounted this way do not load in Codex; `mount`, `use`, and `sync` name them when they place them. Claude Code's documentation says a rule that links outside the project loads only once external imports are approved for that project, and not at all when it has a `paths` field; csaw does not name those. `csaw update` moves the lock and the commit on record to what the links show now. |
 | `default_fork_target` | Source name used by `csaw fork` without `--into`. |
 | `scanner` | Command run over vendored files on `csaw vendor sync`; `{dir}` is replaced by the directory. |
 
@@ -250,8 +250,8 @@ Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed 
 |---|---|---|---|
 | `AGENTS.md` | instructions | `CLAUDE.md` containing `@AGENTS.md`, generated unless the source has a `CLAUDE.md` | `AGENTS.md` |
 | `CLAUDE.md`, `GEMINI.md`, `AGENT.md`, `QWEN.md`, `.goosehints` | instructions | same path | same path |
-| `rules/*.md` | rules | `.claude/rules/` | not read |
-| `agents/*.md` | agents | `.claude/agents/` | not read |
+| `rules/**/*.md` | rules | `.claude/rules/`, with the folders below `rules/` kept | not read |
+| `agents/**/*.md` | agents | `.claude/agents/`, with the folders below `agents/` kept | not read |
 | `skills/<name>/**` | skills | `.claude/skills/<name>/` | `.agents/skills/<name>/` |
 | `hooks/hooks.json` | hooks | merged into `.claude/settings.local.json` | merged into `.codex/hooks.json` |
 | `hooks/<other>` | hooks | `.claude/hooks/<other>` | `.codex/hooks/<other>` |
@@ -337,4 +337,4 @@ For each source the lock names, `csaw sync` does the first of these that applies
 
 Before any of that, sync checks the lock itself and stops if it holds a value csaw will not act on: a source name that is not a plain name, a `ref_resolved` that is not a full commit id, a URL or ref that begins with a dash, a URL that runs a command instead of naming a repository (`ext::...`), a password in a URL, a path that leaves its directory, or a source no file comes from. Nothing is fetched for such a lock, and `csaw audit` reports it as `lock.invalid`.
 
-Sync then plans the mount from those files and compares it with the lock entry by entry. Any missing file or different hash stops it before the project is touched. In a linked git worktree with no lock, sync mounts what the main checkout has mounted instead, after checking that git does not track the main checkout's `.csaw-stash/` on the branch it has checked out.
+Sync then plans the mount from those files and compares it with the lock entry by entry. Any missing file or different hash stops it before the project is touched, and so does a file the lock has at a path this csaw would not put it: that lock was written by a csaw that lays files out differently, and sync says where this one places the file and to mount again with the newer version. In a linked git worktree with no lock, sync mounts what the main checkout has mounted instead, after checking that git does not track the main checkout's `.csaw-stash/` on the branch it has checked out.

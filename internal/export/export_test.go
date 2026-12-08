@@ -307,3 +307,36 @@ func TestMarketplaceExportStaysInsideItsOutputFolder(t *testing.T) {
 		}
 	})
 }
+
+// Two agents of one file name in two folders of the source are two files in
+// the plugin. They used to be written to one path, the second over the
+// first, with the count still saying two.
+func TestPluginKeepsAgentsOfOneNameInTwoFoldersApart(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"agents/reviewer.md":      "---\nname: reviewer\n---\nthe general one",
+		"agents/ops/reviewer.md":  "---\nname: ops-reviewer\n---\nthe ops one",
+		"agents/team/reviewer.md": "---\nname: team-reviewer\n---\nthe team one",
+	}
+	var entries []mount.SourceEntry
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, mount.SourceEntry{SourceName: "team", RelativePath: rel, SourceRel: rel, QualifiedPath: "team/" + rel, FullPath: full})
+	}
+	out := filepath.Join(t.TempDir(), "plugin")
+	if _, err := Plugin(FormatClaudeCode, Input{Name: "team-tools", Version: "1.0.0", Entries: entries}, out, false); err != nil {
+		t.Fatalf("Plugin() error = %v", err)
+	}
+	for rel, want := range files {
+		got, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(rel)))
+		if err != nil || string(got) != want {
+			t.Errorf("%s in the plugin = %q, %v; want the source's file", rel, got, err)
+		}
+	}
+}
