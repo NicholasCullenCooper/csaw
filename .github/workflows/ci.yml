@@ -93,6 +93,20 @@ jobs:
       - name: Check the archives, their SBOMs, and the checksums
         run: CSAW_RELEASE_DIST="$PWD/dist" go test -count=1 -v -run 'TestReleaseBuild' ./internal/docs
 
+      # The release's PyPI job builds its wheels with these two tools at
+      # these versions. Built here with the snapshot's version, so that the
+      # binary in each wheel can be compared with the one in the archive.
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.13"
+          enable-cache: false
+
+      - name: Build the PyPI wheels without publishing them
+        run: uv run --with go-to-wheel==0.2 python scripts/build-pypi-wheels.py "$(jq -r .version dist/metadata.json)"
+
+      - name: Check the wheels against the archives
+        run: CSAW_RELEASE_DIST="$PWD/dist" CSAW_RELEASE_WHEELS="$PWD/dist/pypi" go test -count=1 -v -run 'TestReleaseWheels' ./internal/docs
+
       - name: Check the checksums survive the way the release hands them on
         run: base64 -w0 dist/checksums.txt | base64 -d | cmp - dist/checksums.txt
 

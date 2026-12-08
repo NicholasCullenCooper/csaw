@@ -93,6 +93,135 @@ func TestWorkflowsBuildTheReleaseWithOneGoReleaser(t *testing.T) {
 	}
 }
 
+// The PyPI job builds its wheels with two tools no action brings: uv, which
+// the setup action installs at whatever version it is told, and go-to-wheel,
+// which uv fetches from PyPI. Left unnamed, both are the newest on the day
+// of a release, in the job that publishes under csaw's name. CI builds the
+// wheels on every push, which stands in for the release only while both
+// use the same versions.
+var wheelBuild = regexp.MustCompile(`^uv run --with go-to-wheel==(\d+(?:\.\d+)+) python scripts/build-pypi-wheels\.py "[^"]+"$`)
+
+func TestWorkflowsBuildTheWheelsWithOneUvAndOneGoToWheel(t *testing.T) {
+	exact := regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	uv := map[string][]string{}
+	goToWheel := map[string][]string{}
+	for _, path := range workflowPaths(t) {
+		var workflow workflowFile
+		readYAML(t, path, &workflow)
+		for jobName, job := range workflow.Jobs {
+			where := filepath.Base(path) + " " + jobName
+			for _, step := range job.Steps {
+				if strings.HasPrefix(step.Uses, "astral-sh/setup-uv@") {
+					version, _ := step.With["version"].(string)
+					if !exact.MatchString(version) {
+						t.Errorf("%s: uv's version is %q; name one exact version (1.2.3)", where, version)
+					} else {
+						uv[version] = append(uv[version], where)
+					}
+					if cache, ok := step.With["enable-cache"].(bool); !ok || cache {
+						t.Errorf("%s: setup-uv must have enable-cache: false, so that nothing an earlier run left goes into the wheels", where)
+					}
+				}
+				for _, line := range strings.Split(step.Run, "\n") {
+					line = strings.TrimSpace(line)
+					if !strings.Contains(line, "uv ") && !strings.Contains(line, "build-pypi-wheels") {
+						continue
+					}
+					match := wheelBuild.FindStringSubmatch(line)
+					if match == nil {
+						t.Errorf("%s: %q is not the wheel build with go-to-wheel at an exact version (uv run --with go-to-wheel==1.2 python scripts/build-pypi-wheels.py \"<version>\")", where, line)
+						continue
+					}
+					goToWheel[match[1]] = append(goToWheel[match[1]], where)
+				}
+			}
+		}
+	}
+	for tool, versions := range map[string]map[string][]string{"uv": uv, "go-to-wheel": goToWheel} {
+		if len(versions) != 1 {
+			t.Errorf("the workflows use more than one %s, or none: %v", tool, versions)
+		}
+		for _, where := range versions {
+			ci, release := false, false
+			for _, job := range where {
+				ci = ci || strings.HasPrefix(job, "ci.yml ")
+				release = release || strings.HasPrefix(job, "release.yml ")
+			}
+			if !ci || !release {
+				t.Errorf("both ci.yml and release.yml should build the wheels with %s, got %v", tool, where)
+			}
+		}
+	}
+}
+
+func TestWheelBuildPattern(t *testing.T) {
+	cases := []struct {
+		line string
+		ok   bool
+	}{
+		{`uv run --with go-to-wheel==0.2 python scripts/build-pypi-wheels.py "${{ steps.version.outputs.version }}"`, true},
+		{`uv run --with go-to-wheel==0.2 python scripts/build-pypi-wheels.py "$(jq -r .version dist/metadata.json)"`, true},
+		{`uv run --with go-to-wheel==1.4.2 python scripts/build-pypi-wheels.py "1.0.0"`, true},
+		{`uv run --with go-to-wheel python scripts/build-pypi-wheels.py "1.0.0"`, false},
+		{`uv run --with go-to-wheel>=0.2 python scripts/build-pypi-wheels.py "1.0.0"`, false},
+		{`uv run --with go-to-wheel==0.2 --with requests python scripts/build-pypi-wheels.py "1.0.0"`, false},
+		{`uvx go-to-wheel . --name csaw`, false},
+		{`pip install go-to-wheel && python scripts/build-pypi-wheels.py "1.0.0"`, false},
+	}
+	for _, tc := range cases {
+		if got := wheelBuild.MatchString(tc.line); got != tc.ok {
+			t.Errorf("wheelBuild.MatchString(%q) = %v, want %v", tc.line, got, tc.ok)
+		}
+	}
+}
+
+// A step that runs tests by name passes when the name matches nothing: go
+// test says there were no tests to run and exits 0. So a test that CI runs
+// by name has to exist under that name.
+func TestWorkflowsRunTestsThatExist(t *testing.T) {
+	byName := regexp.MustCompile(`go test\b.* -run '([^']+)' (\./\S+)`)
+	declared := regexp.MustCompile(`(?m)^func (Test\w+)\(`)
+	found := 0
+	for _, path := range workflowPaths(t) {
+		var workflow workflowFile
+		readYAML(t, path, &workflow)
+		for jobName, job := range workflow.Jobs {
+			for _, step := range job.Steps {
+				for _, match := range byName.FindAllStringSubmatch(step.Run, -1) {
+					found++
+					where := filepath.Base(path) + " " + jobName
+					pattern, err := regexp.Compile(match[1])
+					if err != nil {
+						t.Errorf("%s: -run '%s' is not a pattern: %v", where, match[1], err)
+						continue
+					}
+					files, err := filepath.Glob(filepath.Join(repoRoot(t), filepath.FromSlash(match[2]), "*_test.go"))
+					if err != nil || len(files) == 0 {
+						t.Errorf("%s: -run '%s' names %s, which has no tests (err %v)", where, match[1], match[2], err)
+						continue
+					}
+					matched := false
+					for _, file := range files {
+						data, err := os.ReadFile(file)
+						if err != nil {
+							t.Fatalf("read %s: %v", file, err)
+						}
+						for _, name := range declared.FindAllStringSubmatch(string(data), -1) {
+							matched = matched || pattern.MatchString(name[1])
+						}
+					}
+					if !matched {
+						t.Errorf("%s: -run '%s' matches no test in %s, so the step would pass having run nothing", where, match[1], match[2])
+					}
+				}
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("found no step that runs tests by name; the test is not reading the workflows")
+	}
+}
+
 func TestPinnedUsesPattern(t *testing.T) {
 	cases := []struct {
 		line string

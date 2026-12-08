@@ -3,6 +3,10 @@
 
 Uses go-to-wheel as a library, working around its assumption that the
 Go main package lives at the module root (csaw's is at ./cmd/csaw).
+
+The binary is built the way .goreleaser.yml builds it (-trimpath, the same
+ldflags, no cgo), so the binary in a wheel is byte for byte the one in the
+release archive for the same system. CI builds both and compares them.
 """
 
 import subprocess
@@ -29,7 +33,7 @@ def _patched(go_dir, output_path, goos, goarch, go_binary="go", ldflags=None):
     ldflags_value = "-s -w"
     if ldflags:
         ldflags_value += " " + ldflags
-    cmd = [go_binary, "build", f"-ldflags={ldflags_value}", "-o", output_path, "./cmd/csaw"]
+    cmd = [go_binary, "build", "-trimpath", f"-ldflags={ldflags_value}", "-o", output_path, "./cmd/csaw"]
     result = subprocess.run(cmd, cwd=go_dir, env=env, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"Go compilation failed for {goos}/{goarch}:\\n{result.stderr}")
@@ -54,6 +58,12 @@ wheels = go_to_wheel.build_wheels(
 print(f"Built {len(wheels)} wheel(s):")
 for w in wheels:
     print(f"  {w}")
+
+# go-to-wheel prints a warning and carries on when a platform fails to
+# build, which would publish a release with a platform missing.
+expected = len(go_to_wheel.DEFAULT_PLATFORMS)
+if len(wheels) != expected:
+    sys.exit(f"built {len(wheels)} wheel(s), want {expected}: a platform failed to build, see the warnings above")
 """,
         version,
     ]

@@ -53,7 +53,7 @@ Every release is built by this repository's release workflow on GitHub's runners
 What this leaves out:
 
 - **Homebrew and Scoop** install the same archives and check each against the SHA-256 in the cask or manifest, which the release workflow writes. They do not check the signed record.
-- **PyPI** wheels are built by a separate job of the same workflow and are not the archives above. PyPI publishes its own signed record for each wheel, shown on the file's page there.
+- **PyPI** wheels are built by a separate job of the same workflow, and the signed record above does not name them. PyPI publishes its own signed record for each wheel, shown on the file's page there. The binary inside a wheel is built with the same flags as the one in the archive for that system and is meant to be the same file, byte for byte: CI builds both on every push and fails when they differ. The release itself does not compare them, so to be sure of a published wheel, unpack it and the archive you have checked, and compare `csaw/bin/csaw` in the wheel with `csaw` in the archive (`cmp`). This holds for releases after v0.10.0, whose wheels were built another way.
 - **`go install`** builds from source on your machine. Go's checksum database checks the source.
 - **macOS and Windows** do not know csaw's publisher: the binaries carry no Apple notarization and no Authenticode signature.
 

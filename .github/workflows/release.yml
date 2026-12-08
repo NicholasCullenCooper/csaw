@@ -78,14 +78,18 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # No cache: nothing an earlier run left behind goes into a release.
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.13"
+          enable-cache: false
 
       - name: Extract version from tag
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build PyPI wheels
-        run: uv run --with go-to-wheel python scripts/build-pypi-wheels.py ${{ steps.version.outputs.version }}
+        run: uv run --with go-to-wheel==0.2 python scripts/build-pypi-wheels.py "${{ steps.version.outputs.version }}"
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
