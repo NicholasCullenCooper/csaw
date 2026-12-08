@@ -36,7 +36,7 @@ These are limits of the design, not vulnerabilities:
 
 ## Checking a download
 
-Every release is built by this repository's release workflow on GitHub's runners. From the first release after v0.10.0, each one is published with three things you can check.
+Every release is built by this repository's release workflow on GitHub's runners. The workflow names every action it runs by commit and the build tool by exact version, so what builds a release is what was reviewed here. From the first release after v0.10.0, each one is published with three things you can check.
 
 - **A signed record of the build.** GitHub signs a statement that names the commit, the workflow, and the SHA-256 of every archive and SBOM in the release. To check a file you downloaded against it:
 
