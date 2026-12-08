@@ -133,8 +133,16 @@ func newUpdateCommand() *cobra.Command {
 			// An update that fails part-way has still refreshed files, and
 			// the lock is brought up to date for those before the error
 			// is reported.
+			manager, err := newSourcesManager()
+			if err != nil {
+				return err
+			}
+			roots, err := recordedSourceRoots(manager)
+			if err != nil {
+				return err
+			}
 			codexHooksBefore := codexHooksNow(projectRoot)
-			result, statuses, err := mount.Repair(projectRoot)
+			result, statuses, err := mount.Repair(projectRoot, roots)
 			// Hooks taken out because their source no longer gives the
 			// tool any are a change to the mount as well.
 			changed := result.Linked + result.Removed
@@ -247,6 +255,11 @@ func newDiffCommand() *cobra.Command {
 				for _, entry := range state.Entries {
 					entryPath := filepath.Join(projectRoot, filepath.FromSlash(entry.RelativePath))
 					if runtime.PathsEqual(entryPath, absTarget) {
+						// The record is a file in the project. What it
+						// names is shown only when it is a source's file.
+						if err := refuseForeignRecord(entry); err != nil {
+							return err
+						}
 						resolvedTarget = entry.SourcePath
 						found = true
 						break

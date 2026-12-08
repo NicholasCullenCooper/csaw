@@ -88,7 +88,7 @@ func TestAnUpdateStoppedBeforeItsHooksWentInIsFinishedByRunningItAgain(t *testin
 		t.Fatalf("the test needs csaw's hooks out of the file:\n%s", content)
 	}
 
-	result, after, err := Repair(project)
+	result, after, err := repairAnywhere(project)
 	if err != nil || result.Linked != 1 {
 		t.Fatalf("Repair() = %#v, err %v", result, err)
 	}
@@ -121,7 +121,7 @@ func TestAnUpdateStoppedBeforeItsHooksWentInRemakesAFileCsawMade(t *testing.T) {
 	stopUpdateBeforeItsMerge(t, project, target, entry, "second.sh")
 	mustNotExist(t, target)
 
-	if result, _, err := Repair(project); err != nil || result.Linked != 1 {
+	if result, _, err := repairAnywhere(project); err != nil || result.Linked != 1 {
 		t.Fatalf("Repair() = %#v, err %v", result, err)
 	}
 	if content := readOrFail(t, target); !strings.Contains(content, "second.sh") {
@@ -204,7 +204,7 @@ func TestRepairLeavesHooksInWhenTheSourcesHooksFileCannotBeRead(t *testing.T) {
 			before := hooksRecordOf(t, project)
 			change(t, entry.FullPath)
 
-			result, _, err := Repair(project)
+			result, _, err := repairAnywhere(project)
 			if err != nil || result.Linked != 0 || result.Removed != 0 || len(result.MergedHooks) != 0 {
 				t.Fatalf("Repair() = %#v, err %v", result, err)
 			}
@@ -226,7 +226,7 @@ func TestRepairLeavesHooksInWhenTheSourcesHooksFileCannotBeRead(t *testing.T) {
 			if err := os.WriteFile(entry.FullPath, []byte(stopHookJSON("mended.sh")), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if result, _, err := Repair(project); err != nil || result.Linked != 1 {
+			if result, _, err := repairAnywhere(project); err != nil || result.Linked != 1 {
 				t.Fatalf("Repair() after the source was mended = %#v, err %v", result, err)
 			}
 			if content := readOrFail(t, target); !strings.Contains(content, "mended.sh") || strings.Contains(content, "first.sh") {
@@ -249,7 +249,7 @@ func TestAHookTheUserDeletedAndUpdatePutBackIsCsawsToTakeOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result, _, err := Repair(project); err != nil || result.Linked != 1 {
+	if result, _, err := repairAnywhere(project); err != nil || result.Linked != 1 {
 		t.Fatalf("Repair() = %#v, err %v", result, err)
 	}
 	if content := readOrFail(t, target); !strings.Contains(content, "same.sh") {
@@ -292,7 +292,7 @@ func TestAHookTheUserKeptStaysTheirsWhenUpdatePutsAnotherBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result, _, err := Repair(project); err != nil || result.Linked != 1 {
+	if result, _, err := repairAnywhere(project); err != nil || result.Linked != 1 {
 		t.Fatalf("Repair() = %#v, err %v", result, err)
 	}
 	if _, err := Unmount(project, Selection{}); err != nil {

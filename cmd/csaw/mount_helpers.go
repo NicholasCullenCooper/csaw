@@ -294,6 +294,46 @@ func reportLinkedSkills(projectRoot string) {
 	}
 }
 
+// recordedSourceRoots returns the directories a project's mount record may
+// name a source file in: where each source registered on this machine is
+// checked out (a pinned project's worktree is inside its source's), and
+// where csaw sync keeps a checkout while it runs. The record travels with
+// the project folder, so a command that reads a file the record names asks
+// mount.CheckRecordedSource with these first.
+func recordedSourceRoots(manager sources.Manager) ([]string, error) {
+	cfg, err := manager.Load()
+	if err != nil {
+		return nil, err
+	}
+	roots := make([]string, 0, len(cfg.Sources)+1)
+	for _, source := range cfg.Sources {
+		roots = append(roots, source.CheckoutPath(manager.Paths))
+	}
+	return append(roots, filepath.Join(manager.Paths.State, "sync")), nil
+}
+
+// refuseForeignRecord is mount.CheckRecordedSource for one record, for a
+// command that reads the file the record names and has nothing else to ask
+// the sources for. A file that is not there is not read, and is left for
+// the command to report.
+func refuseForeignRecord(entry workspace.MountedStateEntry) error {
+	if entry.SourcePath == "" {
+		return nil
+	}
+	if _, err := os.Lstat(entry.SourcePath); err != nil {
+		return nil
+	}
+	manager, err := newSourcesManager()
+	if err != nil {
+		return err
+	}
+	roots, err := recordedSourceRoots(manager)
+	if err != nil {
+		return err
+	}
+	return mount.CheckRecordedSource(roots, entry.RelativePath, entry.SourcePath)
+}
+
 // reportDeepSkills says when the mount now in the project holds skills
 // where Claude Code looks that Claude Code will not load: it takes a skill
 // from the top of a folder in .claude/skills, and a source that sorts its

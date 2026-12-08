@@ -632,7 +632,7 @@ func TestUpdateThatFailsPartWayRecordsWhatItRefreshed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
-	if _, _, err := Repair(project); err == nil {
+	if _, _, err := repairAnywhere(project); err == nil {
 		t.Fatalf("the test needs update to fail at locked/c.md")
 	}
 	placed := filepath.Join(project, ".claude", "rules", "a.md")
@@ -643,9 +643,9 @@ func TestUpdateThatFailsPartWayRecordsWhatItRefreshed(t *testing.T) {
 	if err := os.Chmod(locked, 0o755); err != nil {
 		t.Fatalf("Chmod() error = %v", err)
 	}
-	_, statuses, err := Repair(project)
+	_, statuses, err := repairAnywhere(project)
 	if err != nil {
-		t.Fatalf("second Repair() error = %v", err)
+		t.Fatalf("second repairAnywhere() error = %v", err)
 	}
 	for _, status := range statuses {
 		if !status.Healthy {
@@ -683,7 +683,7 @@ func TestUpdateRecordsACopyThatAlreadyHoldsWhatTheSourceHolds(t *testing.T) {
 	placed := writeProjectFile(t, project, ".claude/rules/a.md", "v2\n")
 	mine := writeProjectFile(t, project, ".claude/rules/b.md", "my edit\n")
 
-	result, statuses, err := Repair(project)
+	result, statuses, err := repairAnywhere(project)
 	if err != nil {
 		t.Fatalf("Repair() error = %v", err)
 	}

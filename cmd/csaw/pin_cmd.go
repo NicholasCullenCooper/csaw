@@ -121,6 +121,10 @@ func newUnpinCommand() *cobra.Command {
 				return nil
 			}
 
+			roots, err := recordedSourceRoots(manager)
+			if err != nil {
+				return err
+			}
 			codexHooksBefore := codexHooksNow(projectRoot)
 			remapped, movedHooks, remapErr := remapPinnedMountsToDefault(projectRoot, manager.Paths, source, manager.WorktreePath(source, projectRoot))
 			// Merged hooks are made from the checkout's hooks file, so
@@ -130,7 +134,7 @@ func newUnpinCommand() *cobra.Command {
 			// not this command's to change. This is done even when a
 			// later file stopped the move: a record that has moved is
 			// not moved again, so the next run would pass its hooks by.
-			hooksResult, err := mount.RepairHooks(projectRoot, movedHooks)
+			hooksResult, err := mount.RepairHooks(projectRoot, movedHooks, roots)
 			for _, note := range hooksResult.Notes {
 				output.Warnf("%s", note)
 			}

@@ -1274,8 +1274,13 @@ func EntriesFromMountedState(state workspace.MountState) []SourceEntry {
 // missing or stale copies are rewritten from the source, missing or drifted
 // links are recreated, missing generated files are rewritten. Locally
 // modified files are left alone and reported in the returned statuses.
-func Repair(projectRoot string) (result Result, statuses []drift.Status, err error) {
-	return repair(projectRoot, nil)
+//
+// What it reads, it reads from where the project's mount record says the
+// file came from. sourceRoots are the directories the sources registered
+// on this machine are in, and a record that names a file anywhere else
+// stops the repair: see CheckRecordedSource.
+func Repair(projectRoot string, sourceRoots []string) (result Result, statuses []drift.Status, err error) {
+	return repair(projectRoot, nil, recordedIn(sourceRoots))
 }
 
 // RepairHooks is Repair for the hooks files named and nothing else. A
@@ -1283,7 +1288,11 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 // to bring the hooks to what that checkout holds, without taking newer
 // versions of anything the command was not asked about: not other files,
 // and not hooks whose record it did not move.
-func RepairHooks(projectRoot string, relativePaths []string) (Result, error) {
+func RepairHooks(projectRoot string, relativePaths []string, sourceRoots []string) (Result, error) {
+	return repairHooks(projectRoot, relativePaths, recordedIn(sourceRoots))
+}
+
+func repairHooks(projectRoot string, relativePaths []string, allowed func(workspace.MountedStateEntry) error) (Result, error) {
 	if len(relativePaths) == 0 {
 		return Result{}, nil
 	}
@@ -1293,13 +1302,14 @@ func RepairHooks(projectRoot string, relativePaths []string) (Result, error) {
 	}
 	result, _, err := repair(projectRoot, func(entry workspace.MountedStateEntry) bool {
 		return entry.IsMerge() && named[entry.RelativePath]
-	})
+	}, allowed)
 	return result, err
 }
 
 // repair is Repair for the entries only picks, or for all of them when it
-// is nil.
-func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (result Result, statuses []drift.Status, err error) {
+// is nil. allowed is asked about a record before the source file it names
+// is read into the project.
+func repair(projectRoot string, only func(workspace.MountedStateEntry) bool, allowed func(workspace.MountedStateEntry) error) (result Result, statuses []drift.Status, err error) {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return Result{}, nil, err
@@ -1368,7 +1378,13 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 		case entry.IsMerge():
 			// Merged hooks are made from the source's hooks file, so
 			// they are made again from that file as it is now, the way
-			// a copy is taken again from a file that changed.
+			// a copy is taken again from a file that changed. A file
+			// that is gone is not read, and what is merged stays.
+			if _, statErr := os.Lstat(entry.SourcePath); entry.SourcePath != "" && statErr == nil {
+				if err := allowed(*entry); err != nil {
+					return result, statuses, err
+				}
+			}
 			now, notes, known := hooksFromSourceNow(*entry)
 			if !known || now != entry.Content {
 				result.Notes = append(result.Notes, notes...)
@@ -1487,6 +1503,9 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 			if err := CheckSourceFile(entry.SourceName+"/"+entry.SourceRel, entry.SourcePath, entry.SourceRel); err != nil {
 				return result, statuses, err
 			}
+			if err := allowed(*entry); err != nil {
+				return result, statuses, err
+			}
 			// Remove a stale copy first so the rename cannot race a reader.
 			if _, err := os.Lstat(targetPath); err == nil {
 				if err := os.Remove(targetPath); err != nil {
@@ -1502,6 +1521,9 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool) (re
 			stateChanged = true
 		default:
 			if err := CheckSourceFile(entry.SourceName+"/"+entry.SourceRel, entry.SourcePath, entry.SourceRel); err != nil {
+				return result, statuses, err
+			}
+			if err := allowed(*entry); err != nil {
 				return result, statuses, err
 			}
 			if _, err := os.Lstat(targetPath); err == nil {

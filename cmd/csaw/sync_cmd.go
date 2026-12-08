@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -213,6 +214,23 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	}
 	if len(mainState.Entries) == 0 {
 		return fmt.Errorf("this worktree has no %s, and the main checkout (%s) has nothing mounted to copy. Mount a profile with csaw use <profile>", lock.RelPath, mainRoot)
+	}
+	// Every file is read from where the main checkout's record says it
+	// came from, and that record is a file in a folder, like this one's.
+	roots, err := recordedSourceRoots(manager)
+	if err != nil {
+		return err
+	}
+	for _, entry := range mainState.Entries {
+		if entry.Generated || entry.SourcePath == "" {
+			continue
+		}
+		if _, err := os.Lstat(entry.SourcePath); err != nil {
+			continue // a missing file is reported by the mount itself
+		}
+		if err := mount.CheckRecordedSource(roots, entry.RelativePath, entry.SourcePath); err != nil {
+			return fmt.Errorf("the main checkout (%s) cannot be copied from: %w", mainRoot, err)
+		}
 	}
 
 	if err := mount.Settle(projectRoot); err != nil {

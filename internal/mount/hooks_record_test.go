@@ -304,7 +304,7 @@ func TestAHooksFileCsawWritesAgainAfterItWasDeletedIsCsawsToRemove(t *testing.T)
 			return err
 		},
 		"update": func(project string, _ runtime.Paths, _ SourceEntry) error {
-			_, _, err := Repair(project)
+			_, _, err := repairAnywhere(project)
 			return err
 		},
 	} {

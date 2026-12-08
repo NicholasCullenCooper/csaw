@@ -391,7 +391,7 @@ func TestRepairRewritesMissingGeneratedFile(t *testing.T) {
 		t.Fatalf("Remove() error = %v", err)
 	}
 
-	result, statuses, err := Repair(project)
+	result, statuses, err := repairAnywhere(project)
 	if err != nil {
 		t.Fatalf("Repair() error = %v", err)
 	}
@@ -523,7 +523,7 @@ func TestRepairRefreshesStaleCopyAndKeepsEdits(t *testing.T) {
 	if statuses[0].Issue != drift.IssueStale {
 		t.Fatalf("expected stale, got %#v", statuses[0])
 	}
-	result, after, err := Repair(project)
+	result, after, err := repairAnywhere(project)
 	if err != nil {
 		t.Fatalf("Repair() error = %v", err)
 	}
@@ -549,7 +549,7 @@ func TestRepairRefreshesStaleCopyAndKeepsEdits(t *testing.T) {
 	if statuses[0].Issue != drift.IssueStaleAndModified {
 		t.Fatalf("expected stale-and-modified, got %#v", statuses[0])
 	}
-	result, _, err = Repair(project)
+	result, _, err = repairAnywhere(project)
 	if err != nil {
 		t.Fatalf("Repair() error = %v", err)
 	}
@@ -659,7 +659,7 @@ func TestApplyMergesHooksAndUnmountRemovesOnlyOwnedGroups(t *testing.T) {
 	if statuses[0].Issue != drift.IssueHooksMissing {
 		t.Fatalf("expected hooks-missing, got %#v", statuses[0])
 	}
-	repaired, after, err := Repair(project)
+	repaired, after, err := repairAnywhere(project)
 	if err != nil || repaired.Linked != 1 || !after[0].Healthy {
 		t.Fatalf("Repair() = %#v, statuses %#v, err %v", repaired, after, err)
 	}
@@ -841,7 +841,7 @@ func TestRepairTakesChangedHooksFromTheSource(t *testing.T) {
 		t.Fatalf("expected stale, got %#v", statuses[0])
 	}
 
-	repaired, after, err := Repair(project)
+	repaired, after, err := repairAnywhere(project)
 	if err != nil || repaired.Linked != 1 || repaired.Removed != 0 {
 		t.Fatalf("Repair() = %#v, err %v", repaired, err)
 	}
@@ -868,9 +868,9 @@ func TestRepairTakesChangedHooksFromTheSource(t *testing.T) {
 	}
 
 	// A second run finds nothing to do.
-	again, _, err := Repair(project)
+	again, _, err := repairAnywhere(project)
 	if err != nil || again.Linked != 0 || len(again.MergedHooks) != 0 {
-		t.Fatalf("second Repair() = %#v, err %v", again, err)
+		t.Fatalf("second repairAnywhere() = %#v, err %v", again, err)
 	}
 
 	if _, err := Unmount(project, Selection{}); err != nil {
@@ -910,7 +910,7 @@ func TestRepairTakesHooksOutWhenTheSourceGivesTheToolNone(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			repaired, after, err := Repair(project)
+			repaired, after, err := repairAnywhere(project)
 			if err != nil || repaired.Removed != 1 || repaired.Linked != 0 || len(repaired.MergedHooks) != 0 {
 				t.Fatalf("Repair() = %#v, err %v", repaired, err)
 			}
@@ -955,7 +955,7 @@ func TestRepairPutsBackRecordedHooksWhenTheirSourceIsGone(t *testing.T) {
 	}
 
 	// With every hook in place there is nothing for Repair to do.
-	repaired, after, err := Repair(project)
+	repaired, after, err := repairAnywhere(project)
 	if err != nil || repaired.Linked != 0 || repaired.Removed != 0 {
 		t.Fatalf("Repair() = %#v, err %v", repaired, err)
 	}
@@ -966,7 +966,7 @@ func TestRepairPutsBackRecordedHooksWhenTheirSourceIsGone(t *testing.T) {
 	if err := os.WriteFile(target, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	repaired, _, err = Repair(project)
+	repaired, _, err = repairAnywhere(project)
 	if err != nil || repaired.Linked != 1 {
 		t.Fatalf("Repair() after the hook was deleted = %#v, err %v", repaired, err)
 	}
@@ -1012,13 +1012,13 @@ func TestRepairHooksTouchesOnlyTheHooksFilesNamed(t *testing.T) {
 
 	// No file named, nothing done; a path that is not a hooks file is not
 	// repaired by being named.
-	if result, err := RepairHooks(project, nil); err != nil || result.Linked != 0 {
+	if result, err := repairHooksAnywhere(project, nil); err != nil || result.Linked != 0 {
 		t.Fatalf("RepairHooks(none) = %#v, err %v", result, err)
 	}
-	if result, err := RepairHooks(project, []string{".claude/rules/go.md"}); err != nil || result.Linked != 0 {
+	if result, err := repairHooksAnywhere(project, []string{".claude/rules/go.md"}); err != nil || result.Linked != 0 {
 		t.Fatalf("RepairHooks(a copy) = %#v, err %v", result, err)
 	}
-	result, err := RepairHooks(project, []string{".codex/hooks.json"})
+	result, err := repairHooksAnywhere(project, []string{".codex/hooks.json"})
 	if err != nil || result.Linked != 1 {
 		t.Fatalf("RepairHooks() = %#v, err %v", result, err)
 	}
@@ -1044,7 +1044,7 @@ func TestRepairHooksTouchesOnlyTheHooksFilesNamed(t *testing.T) {
 	}
 
 	// What was left is still there for csaw update to take.
-	everything, _, err := Repair(project)
+	everything, _, err := repairAnywhere(project)
 	if err != nil || everything.Linked != 2 {
 		t.Fatalf("Repair() = %#v, err %v", everything, err)
 	}
