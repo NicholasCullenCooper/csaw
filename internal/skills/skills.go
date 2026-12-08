@@ -1,9 +1,11 @@
 // Package skills validates skill directories against the Agent Skills
 // specification (agentskills.io): a directory name of 1 to 64 lowercase
 // alphanumeric characters and single hyphens, and a SKILL.md whose
-// frontmatter `name`, when present, equals the directory name. Both Claude
-// Code and Codex skip skills that break these rules, so csaw refuses to
-// mount or export them rather than let them fail silently.
+// frontmatter `name`, when present, equals the directory name. csaw refuses
+// to mount or export a skill that breaks these rules. The tools are looser:
+// Claude Code 2.1.195 and Codex 0.174.0-alpha.17 both list such a skill,
+// and where the folder and the name differ Claude Code goes by the folder
+// and Codex by the name. Held to the rule, a skill has one name in both.
 package skills
 
 import (

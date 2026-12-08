@@ -812,8 +812,8 @@ func unreadKindNote(kind Kind, count int, tools []ToolSpec) string {
 }
 
 // invalidSkillNames validates every skill in entries against the Agent
-// Skills naming rules and returns a note per invalid skill. Both supported
-// tools skip such skills silently, so csaw refuses to mount them instead.
+// Skills naming rules and returns a note per invalid skill. csaw does not
+// mount those: see package skills for why the rule is held.
 func invalidSkillNames(entries []SourceEntry) map[string]string {
 	skillMD := make(map[string]SourceEntry)
 	names := make(map[string]SourceEntry)
