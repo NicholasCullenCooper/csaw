@@ -221,13 +221,13 @@ csaw diff AGENTS.md  # how a mounted file differs from its source (- mounted, + 
 Edit context in the source, not in the project: edits to mounted copies stay local to that project.
 
 - **Local source:** edit files in its directory. Projects see the change as `stale`; run `csaw update` in each.
-- **Remote source:** `csaw source clone team ~/src/ai-team` makes a working copy and switches the source to it. You can also edit the checkout under `~/.csaw/sources/team` directly.
+- **Remote source:** `csaw source clone team ~/src/ai-team` makes a working copy and switches the source to it. You can also edit the checkout under `~/.csaw/sources/team` directly. `source clone` removes that checkout, so it stops if the checkout holds a commit you have not pushed, an edit you have not committed, or a stash; afterwards run `csaw use` again in each project that mounts the source.
 
 ```bash
 csaw push team -m "Tighten Go error-handling rule"   # commit and push the source
 ```
 
-With no source named, `csaw push` pushes the one source that has changes.
+With no source named, `csaw push` pushes the one source that has changes. If the remote refuses the push because a teammate pushed first, your change is not lost: it is a commit in the checkout. `csaw pull team` gives the command that puts it on top of theirs, and `csaw push team` then sends it.
 
 To make your own variant of someone else's file, copy it into a source you own:
 
@@ -665,5 +665,7 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | `csaw audit` reports `lock.untracked` | The policy requires a committed lock: `git add -f .csaw/lock.yml` and commit |
 | `csaw audit` reports `lock.tracking_unknown` | The policy requires a committed lock and git couldn't be asked. Run the audit in a git checkout of the project, with git installed |
 | `csaw audit` reports `lock.unmounted` | Nothing is mounted yet: `csaw sync` |
+| `csaw push` is refused by the remote | The remote has commits the checkout does not. The change is committed in the checkout and has gone nowhere: run `csaw pull <source>`, follow the command it gives for commits of your own, then `csaw push <source>` |
+| `csaw status` says a pin is not in force | The source is a local folder (after `csaw source clone`, or a source added by path), and csaw mounts a local source as the folder stands. `csaw unpin <source>` drops the pin; to hold a version, check that version out in the folder |
 | `csaw pull` says a source has diverged | The checkout has commits its remote does not, and the remote has commits the checkout does not. csaw moves nothing, because one way out drops commits. If you committed in the checkout, put your commits on top of the remote's: `git pull --rebase` there, then `csaw push <source>`. If you did not, the remote's history was rewritten (someone force-pushed), and the commits in your checkout are the ones it dropped: `git reset --hard origin/<branch>` there takes the remote's. `csaw pull` prints both commands with the directory filled in |
 | `csaw pull` says a source has uncommitted changes | You edited the checkout: `csaw push <source>` to share the edit, or `csaw pull --stash` to set it aside |

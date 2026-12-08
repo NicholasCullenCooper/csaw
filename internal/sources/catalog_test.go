@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -344,5 +345,38 @@ func TestValidateConfigClean(t *testing.T) {
 	warnings := ValidateConfig(cfg)
 	if len(warnings) != 0 {
 		t.Fatalf("expected no warnings, got: %v", warnings)
+	}
+}
+
+// A commit made in the checkout and not pushed is something to push, with
+// nothing left to commit: the push a refused one is followed by.
+func TestPushSendsCommitsAlreadyMadeWithoutANewCommit(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	sourceDir := filepath.Join(root, "my-source")
+	if err := os.MkdirAll(filepath.Join(sourceDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	git := &recordingGit{
+		outputs: map[string]string{
+			joinArgs([]string{"status", "--porcelain"}):             "",
+			joinArgs([]string{"rev-list", "--count", "@{u}..HEAD"}): "2\n",
+		},
+	}
+	manager := Manager{Paths: paths, Git: git}
+	if err := manager.Add(Source{Name: "team", Kind: KindLocal, Path: sourceDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Push(context.Background(), "team", "unused"); err != nil {
+		t.Fatalf("Push() error = %v", err)
+	}
+	var ran []string
+	for _, call := range git.calls {
+		ran = append(ran, call[1])
+	}
+	if got, want := strings.Join(ran, " "), "status rev-list push"; got != want {
+		t.Fatalf("git ran %q, want %q: the commits are made already", got, want)
 	}
 }

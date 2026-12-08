@@ -66,6 +66,10 @@ type SourceReport struct {
 	Mounted int `json:"mounted"`
 	// Pin is the ref this project pins the source to, if any.
 	Pin string `json:"pin,omitempty"`
+	// PinIgnored is true when the project has a pin for the source and
+	// the source is a local folder: csaw mounts a local source as the
+	// folder stands, so the pin is on record and not in force.
+	PinIgnored bool `json:"pin_ignored,omitempty"`
 	// Commit is where the source's checkout is now. MountedCommit is the
 	// commit the mounted files came from. They differ after `csaw pull`
 	// until `csaw update`, and after `csaw sync` to an older lock.
@@ -282,6 +286,7 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		}
 		if ref, ok := pinning.Get(pinState, source.Name); ok {
 			entry.Pin = ref
+			entry.PinIgnored = source.Kind != sources.KindRemote
 		}
 		if recorded, ok := state.Source(source.Name); ok {
 			entry.MountedCommit = recorded.RefResolved

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -100,15 +98,7 @@ func newPushCommand() *cobra.Command {
 				}
 				var dirty []string
 				for _, source := range cfg.Sources {
-					root := source.CheckoutPath(manager.Paths)
-					if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
-						continue
-					}
-					status, err := manager.Git.Run(context.Background(), root, "status", "--porcelain")
-					if err != nil {
-						continue
-					}
-					if strings.TrimSpace(status) != "" {
+					if manager.HasWorkToPush(context.Background(), source) {
 						dirty = append(dirty, source.Name)
 					}
 				}
@@ -123,6 +113,9 @@ func newPushCommand() *cobra.Command {
 				}
 			}
 
+			// Counted before the push: a commit made earlier goes out with
+			// it, and the person should hear that more than this change went.
+			waiting := manager.CommitsWaiting(context.Background(), name)
 			err = manager.Push(context.Background(), name, message)
 			if errors.Is(err, sources.ErrNothingToPush) {
 				output.Infof("nothing to push in %s", name)
@@ -132,6 +125,10 @@ func newPushCommand() *cobra.Command {
 				return err
 			}
 
+			if waiting > 0 {
+				output.Successf("pushed %s, with %d %s made in the checkout earlier and not pushed until now", name, waiting, pluralize("commit", waiting))
+				return nil
+			}
 			output.Successf("pushed %s", name)
 			return nil
 		},

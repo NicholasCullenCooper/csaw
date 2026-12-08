@@ -62,7 +62,7 @@ whether any mounted file needs a look.
 			for _, source := range report.Sources {
 				if source.Registered {
 					names = append(names, source.Name)
-					if source.Pin != "" {
+					if source.Pin != "" && !source.PinIgnored {
 						shown = append(shown, source.Name+"@"+source.Pin)
 					} else {
 						shown = append(shown, source.Name)
@@ -110,10 +110,15 @@ whether any mounted file needs a look.
 					output.Faint("("+summarizePaths(tracked)+"; git shows a change whenever one differs from the commit)")))
 			}
 			for _, source := range report.Sources {
+				if source.PinIgnored {
+					label("pin:", output.Warn(fmt.Sprintf("%s is pinned to %s here, and the pin is not in force: %s is a local folder, and csaw mounts a local source as the folder stands. csaw unpin %s drops the pin", source.Name, source.Pin, source.Name, source.Name)))
+				}
+			}
+			for _, source := range report.Sources {
 				if source.Mounted == 0 || source.MountedCommit == "" || source.Commit == "" || source.MountedCommit == source.Commit {
 					continue
 				}
-				if source.Pin == "" {
+				if source.Pin == "" || source.PinIgnored {
 					label("", output.Faint(fmt.Sprintf("%s: mounted from %.12s, checkout is at %.12s", source.Name, source.MountedCommit, source.Commit)))
 					continue
 				}
