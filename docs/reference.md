@@ -187,7 +187,7 @@ Two locks are the same when everything but `generated_at` matches.
 
 ### Policy file
 
-`.csaw/policy.yml`, written by `csaw audit --init`. Every key is optional.
+`.csaw/policy.yml`, written by `csaw audit --init`. Every key is optional. The file `--init` writes has every list empty, and a policy that sets no rules is reported as `policy.empty`, a warning: it fails `--strict` until one key asks for something.
 
 | Key | Value | Rule |
 |---|---|---|
@@ -196,7 +196,7 @@ Two locks are the same when everything but `generated_at` matches.
 | `blocked_sources` | List of source names or globs | No mounted source may match. |
 | `required_kinds` | List of kinds | Each kind must be mounted and healthy. |
 | `blocked_kinds` | List of kinds | No mounted file may be of these kinds. |
-| `blocked_paths` | List of project paths, directories, or globs | No mounted file may match. |
+| `blocked_paths` | List of project paths, directories, or globs | No mounted file may match. Paths are where files are mounted (`.claude/rules/**`), not where they sit in a source (`rules/**`); an entry that only matches the latter is reported as `path.blocked.source_form`. |
 | `require_lock` | `true` or `false` | The lock must exist, be tracked by git, and match the mount. |
 
 Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed in [audit-json.md](reference/audit-json.md).

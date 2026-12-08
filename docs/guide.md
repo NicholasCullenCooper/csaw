@@ -436,7 +436,7 @@ Worktrees share one exclude file, so csaw commands that change mounts take turns
 A project can declare what AI context it requires, allows, and forbids:
 
 ```bash
-csaw audit --init      # writes .csaw/policy.yml; edit it and commit it
+csaw audit --init      # writes .csaw/policy.yml with no rules set; fill it in and commit it
 csaw audit             # check what is mounted on this machine
 csaw audit --lock      # check the lockfile alone; for CI
 csaw audit --strict    # fail on warnings too
@@ -465,7 +465,7 @@ require_lock: true
 | `allowed_sources` | When not empty, the only repositories context may come from. Entries are repository URLs in any form, or `host/path` globs. A source with no remote is matched as `local:<name>`. |
 | `blocked_sources` | Source names, or globs over names, that must not be mounted. |
 | `required_kinds`, `blocked_kinds` | Kinds that must, or must not, be mounted: `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, `ignore`. |
-| `blocked_paths` | Project paths, directories, or globs that must not be mounted. |
+| `blocked_paths` | Project paths, directories, or globs that must not be mounted. Write them as mounted (`.claude/agents/**`), not as the source has them (`agents/**`); audit warns about one that only matches the second way. |
 | `require_lock` | The project must have a lock that git tracks and that the mount matches. |
 
 Repositories are compared by host and path, so `git@example.com:acme/ai-context.git` and `https://example.com/acme/ai-context` are the same repository. A key csaw doesn't know is reported as a warning rather than ignored, so a misspelled rule can't pass silently.

@@ -218,6 +218,168 @@ blocked_paths:
 	assertFindingDetail(t, report, "path.blocked.active", "matched .claude/agents/**")
 }
 
+// blocked_paths name where a file is mounted. A pattern written as the file
+// is named in its source matches nothing, and audit said only that no
+// blocked paths were active, with the file the policy meant to block in
+// place.
+func TestRunWarnsWhenABlockedPathIsWrittenAsTheSourceNamesIt(t *testing.T) {
+	project := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+	writePolicy(t, project, `
+blocked_paths:
+  - agents/**
+  - .claude/rules/**
+  - docs/**
+`)
+	writeMountedFile(t, project, ".claude/agents/reviewer.md", "personal", "agent")
+
+	report, err := Run(project, paths)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertFinding(t, report, "path.blocked.source_form", SeverityWarn)
+	assertFindingDetail(t, report, "path.blocked.source_form", "to block what it names, write where it is mounted: .claude/agents/reviewer.md")
+	count := 0
+	for _, finding := range report.Findings {
+		if finding.ID == "path.blocked.source_form" {
+			count++
+			if !strings.Contains(finding.Message, `"agents/**" blocks nothing`) || !strings.Contains(finding.Message, "agents/reviewer.md") {
+				t.Errorf("message = %q", finding.Message)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("%d source-form warnings, want one: a pattern that matches no file either way is not called out", count)
+	}
+	if report.Failed(false) {
+		t.Fatalf("a warning should not fail the audit, findings: %+v", report.Findings)
+	}
+	if !report.Failed(true) {
+		t.Fatalf("--strict should fail on a blocked path that blocks nothing, findings: %+v", report.Findings)
+	}
+}
+
+// A pattern that does match the mounted path is an error as before, with no
+// warning beside it.
+// The policy csaw audit --init writes has every list empty. An audit that
+// passes against it has checked nothing, and has to say so: --strict then
+// fails until the policy asks for something.
+func TestRunWarnsWhenThePolicySetsNoRules(t *testing.T) {
+	for name, write := range map[string]func(t *testing.T, project string){
+		"the starter policy": func(t *testing.T, project string) {
+			if _, _, err := InitPolicy(project, InitOptions{}); err != nil {
+				t.Fatalf("InitPolicy() error = %v", err)
+			}
+		},
+		"an empty file": func(t *testing.T, project string) { writePolicy(t, project, "") },
+		"only a misspelt key": func(t *testing.T, project string) {
+			writePolicy(t, project, "alowed_sources:\n  - example.com/org/*\n")
+		},
+		"require_lock off": func(t *testing.T, project string) { writePolicy(t, project, "require_lock: false\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+			write(t, project)
+
+			for subject, run := range map[string]func() (Report, error){
+				"mounted": func() (Report, error) { return Run(project, paths) },
+				"lock":    func() (Report, error) { return RunLock(project) },
+			} {
+				report, err := run()
+				if err != nil {
+					t.Fatalf("%s: error = %v", subject, err)
+				}
+				assertFinding(t, report, "policy.loaded", SeverityOK)
+				assertFinding(t, report, "policy.empty", SeverityWarn)
+			}
+		})
+	}
+}
+
+func TestRunDoesNotCallAPolicyWithARuleEmpty(t *testing.T) {
+	for name, content := range map[string]string{
+		"a blocked kind":    "blocked_kinds: [hooks]\n",
+		"require_lock":      "require_lock: true\n",
+		"a blocked path":    "blocked_paths:\n  - .claude/agents/**\n",
+		"a required kind":   "required_kinds: [instructions]\n",
+		"an allowed source": "allowed_sources:\n  - example.com/org/*\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			project := t.TempDir()
+			paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+			writePolicy(t, project, content)
+
+			report, err := Run(project, paths)
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			for _, finding := range report.Findings {
+				if finding.ID == "policy.empty" {
+					t.Fatalf("a policy with a rule was called empty: %+v", finding)
+				}
+			}
+		})
+	}
+}
+
+// A skill is mounted once for Claude Code and once for Codex. An entry that
+// names it as the source does has to be told both places: with one of them
+// the policy would block that copy and leave the other.
+func TestBlockedPathWrittenAsTheSourceNamesItIsToldEveryPlaceItIsMounted(t *testing.T) {
+	statuses := []drift.Status{
+		{RelativePath: ".claude/skills/review/SKILL.md", SourceName: "team", Healthy: true},
+		{RelativePath: ".agents/skills/review/SKILL.md", SourceName: "team", Healthy: true},
+		{RelativePath: "AGENTS.md", SourceName: "team", Healthy: true},
+	}
+	var report Report
+	report.checkBlockedPaths([]string{"skills/review/**"}, statuses)
+
+	assertFinding(t, report, "path.blocked.source_form", SeverityWarn)
+	assertFindingDetail(t, report, "path.blocked.source_form", "to block what it names, write where it is mounted: .agents/skills/review/SKILL.md, .claude/skills/review/SKILL.md")
+	for _, finding := range report.Findings {
+		if finding.ID == "path.blocked.source_form" && finding.Path != ".agents/skills/review/SKILL.md" {
+			t.Errorf("path = %q, want the first mounted place in order", finding.Path)
+		}
+	}
+}
+
+func TestBlockedPathWarningNamesAFewPlacesAndCountsTheRest(t *testing.T) {
+	var statuses []drift.Status
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		statuses = append(statuses, drift.Status{RelativePath: ".claude/rules/" + name + ".md", SourceName: "team", Healthy: true})
+	}
+	var report Report
+	report.checkBlockedPaths([]string{"rules/*.md"}, statuses)
+
+	assertFindingDetail(t, report, "path.blocked.source_form", "to block what it names, write where it is mounted: .claude/rules/a.md, .claude/rules/b.md, .claude/rules/c.md, .claude/rules/d.md, and 2 more")
+}
+
+func TestRunDoesNotWarnAboutABlockedPathThatMatches(t *testing.T) {
+	project := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+	// The second entry catches the same file as the first, and would match
+	// it by its path in the source as well: it blocks something, so it is
+	// not one to warn about.
+	writePolicy(t, project, `
+blocked_paths:
+  - .claude/agents/**
+  - "**/reviewer.md"
+`)
+	writeMountedFile(t, project, ".claude/agents/reviewer.md", "personal", "agent")
+
+	report, err := Run(project, paths)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertFinding(t, report, "path.blocked.active", SeverityError)
+	for _, finding := range report.Findings {
+		if finding.ID == "path.blocked.source_form" {
+			t.Fatalf("a pattern that matched was also called a source path: %+v", finding)
+		}
+	}
+}
+
 func TestRunFailsForProtectedContentDrift(t *testing.T) {
 	project := t.TempDir()
 	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))

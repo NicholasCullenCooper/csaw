@@ -102,7 +102,7 @@ Moving forward is a separate, visible step: `csaw pull && csaw update` refreshes
 ## Put it under policy
 
 ```bash
-csaw audit --init      # writes .csaw/policy.yml; edit it and commit it
+csaw audit --init      # writes .csaw/policy.yml with no rules set; fill it in and commit it
 ```
 
 ```yaml

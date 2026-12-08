@@ -68,6 +68,7 @@ Optional fields are omitted when empty.
 |---|---|---|
 | `policy.loaded` | `ok` | A project policy was loaded. |
 | `policy.missing` | `warn` | No `.csaw/policy.yml` or `.csaw/policy.yaml` was found. |
+| `policy.empty` | `warn` | A policy was loaded and sets no rules: every list is empty and `require_lock` is off, as in the file `csaw audit --init` writes. Nothing is checked against it. |
 | `policy.unknown_key` | `warn` | The policy has a top-level key csaw does not check, usually a misspelling or a key from a newer csaw. `detail` lists the known keys. |
 | `mount.none` | `warn` | No active csaw context was found. |
 | `mount.healthy` | `ok` | Every mounted file is what csaw put there. When a committed lock matches the mount, files whose source has a newer version are counted here and `detail` says how many. |
@@ -100,6 +101,7 @@ Optional fields are omitted when empty.
 | `kind.blocked.active` | `error` | A blocked artifact kind is active. |
 | `path.blocked.clear` | `ok` | No blocked mounted paths are active. |
 | `path.blocked.active` | `error` | A blocked mounted path is active. |
+| `path.blocked.source_form` | `warn` | A `blocked_paths` entry matches no mounted path, and would match a mounted file by its path in the source (`rules/*.md` for a file mounted at `.claude/rules/`). It blocks nothing as written; `detail` gives where the file is mounted, every place when there is more than one. |
 | `kind.required.present` | `ok` | A required artifact kind is active and healthy. |
 | `kind.required.missing` | `error` | A required artifact kind is not active and healthy. |
 

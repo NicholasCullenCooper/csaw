@@ -60,6 +60,7 @@ any finding is a warning.`,
 					action = "updated"
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", action, policyPath)
+				fmt.Fprintln(cmd.OutOrStdout(), "It sets no rules yet, and csaw audit warns until it does: fill in the lists that apply to this project, then commit it.")
 				return nil
 			}
 

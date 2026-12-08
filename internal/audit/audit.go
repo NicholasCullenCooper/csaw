@@ -332,6 +332,25 @@ func (r *Report) addPolicyFindings(policy Policy, policyPath string, found bool,
 			Detail:   "known keys: " + strings.Join(policyKeys, ", "),
 		})
 	}
+	// The starter policy csaw audit --init writes has every list empty. Left
+	// that way it checks nothing, and an audit that passes against it reads
+	// the same as one that passes against a policy with rules.
+	if policy.setsNoRules() {
+		r.add(Finding{
+			ID:       "policy.empty",
+			Severity: SeverityWarn,
+			Message:  "the policy sets no rules, so nothing is checked against it",
+			Path:     policyPath,
+			Detail:   "set at least one of: " + strings.Join(policyKeys, ", "),
+		})
+	}
+}
+
+// setsNoRules reports whether a policy asks for nothing: every list empty
+// and require_lock off.
+func (p Policy) setsNoRules() bool {
+	return len(p.RequiredSources) == 0 && len(p.BlockedSources) == 0 && len(p.AllowedSources) == 0 &&
+		len(p.BlockedKinds) == 0 && len(p.BlockedPaths) == 0 && len(p.RequiredKinds) == 0 && !p.RequireLock
 }
 
 // checkPolicy applies every policy rule to the active entries. facts
@@ -1133,6 +1152,43 @@ func (r *Report) checkBlockedPaths(patterns []string, statuses []drift.Status) {
 		}
 	}
 
+	// blocked_paths name where a file is mounted in the project. A pattern
+	// written as the file is named in its source (rules/*.md for what is
+	// mounted at .claude/rules/) matches nothing, and the policy would
+	// pass in silence with the file it meant to block in place.
+	for _, pattern := range patterns {
+		if blocksAMountedPath(pattern, statuses) {
+			continue
+		}
+		// One file in a source can be mounted in two places (a skill, for
+		// Claude Code and for Codex), so every place is collected: naming
+		// one of them would leave the other mounted.
+		var meant []drift.Status
+		for _, status := range statuses {
+			inSource := mount.RegistryPathFor(status.RelativePath)
+			if !status.Healthy || inSource == runtime.NormalizeRegistryPath(status.RelativePath) || !blockedPathMatches(pattern, inSource) {
+				continue
+			}
+			meant = append(meant, status)
+		}
+		if len(meant) == 0 {
+			continue
+		}
+		sort.Slice(meant, func(i, j int) bool { return meant[i].RelativePath < meant[j].RelativePath })
+		mounted := make([]string, 0, len(meant))
+		for _, status := range meant {
+			mounted = append(mounted, status.RelativePath)
+		}
+		r.add(Finding{
+			ID:       "path.blocked.source_form",
+			Severity: SeverityWarn,
+			Message:  fmt.Sprintf("blocked path %q blocks nothing: it matches %s as that file is named in its source, and blocked_paths are matched against where files are mounted", pattern, mount.RegistryPathFor(meant[0].RelativePath)),
+			Source:   meant[0].SourceName,
+			Path:     meant[0].RelativePath,
+			Detail:   "to block what it names, write where it is mounted: " + firstFew(mounted, 4),
+		})
+	}
+
 	if blocked == 0 {
 		r.add(Finding{
 			ID:       "path.blocked.clear",
@@ -1140,6 +1196,27 @@ func (r *Report) checkBlockedPaths(patterns []string, statuses []drift.Status) {
 			Message:  "no blocked paths are active",
 		})
 	}
+}
+
+// firstFew joins up to limit items and says how many it left out.
+func firstFew(items []string, limit int) string {
+	if len(items) <= limit {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(items[:limit], ", "), len(items)-limit)
+}
+
+// blocksAMountedPath reports whether a blocked_paths entry matches any
+// mounted file where it is mounted. It asks every file, not only the first
+// entry that caught each one: two entries can catch the same file, and the
+// second is not one that blocks nothing.
+func blocksAMountedPath(pattern string, statuses []drift.Status) bool {
+	for _, status := range statuses {
+		if status.Healthy && blockedPathMatches(pattern, status.RelativePath) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Report) checkRequiredKinds(kinds []mount.Kind, statuses []drift.Status) {

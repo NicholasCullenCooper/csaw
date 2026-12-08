@@ -99,3 +99,30 @@ func TestE2ECheckSaysWhenTheLockDescribesAnotherMount(t *testing.T) {
 		t.Errorf("check still speaks of a different mount after sync:\n%s", out)
 	}
 }
+
+// csaw audit --init writes a policy with every list empty. Until one is
+// filled in the audit has nothing to check against it, and it passed
+// without a word, --strict included.
+func TestE2EAuditSaysWhenThePolicyItWroteSetsNoRules(t *testing.T) {
+	env := newE2EEnv(t)
+	env.teamProject()
+
+	// The team's project has a policy already; --force puts the starter in its place.
+	if out := env.run("audit", "--init", "--force"); !strings.Contains(out, "sets no rules yet") {
+		t.Errorf("audit --init should say the policy it wrote sets no rules:\n%s", out)
+	}
+	if out := env.said("audit"); !strings.Contains(out, "policy.empty") {
+		t.Errorf("audit should warn that the policy sets no rules:\n%s", out)
+	}
+	if _, err := env.runAllowError("audit", "--strict"); err == nil {
+		t.Error("audit --strict passed against a policy that checks nothing")
+	}
+	if _, err := env.runAllowError("audit", "--lock", "--strict"); err == nil {
+		t.Error("audit --lock --strict passed against a policy that checks nothing")
+	}
+
+	writeProjectFile(t, env, ".csaw/policy.yml", "blocked_kinds: [hooks]\n")
+	if out := env.said("audit"); strings.Contains(out, "policy.empty") {
+		t.Errorf("a policy with a rule was called empty:\n%s", out)
+	}
+}
