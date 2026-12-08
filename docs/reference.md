@@ -72,7 +72,7 @@ Flags shared by `use` and `mount`:
 | `csaw vendor audit` | Content findings and drift. Flag: `--no-network` to skip the upstream check. |
 | `csaw vendor promote <vendor>/<path> --into <dest>` | Copy a vendored file into the source. Refuses flagged files and existing destinations unless `--force`, and always refuses a file that changed since the sync. |
 | `csaw vendor remove <name>` | Remove the declaration and `vendor/<name>/`. A name that is not one plain folder name loses its declaration and no folder. |
-| `csaw export plugin <source>[/<profile>] --out <dir>` | Write a plugin. Flags: `--format claude-code\|agent-plugins` (default `claude-code`), `--name`, `--version`, `--description`, `--author` (Claude Code format), `--force`. |
+| `csaw export plugin <source>[/<profile>] --out <dir>` | Write a plugin. Flags: `--format claude-code\|agent-plugins` (default `claude-code`), `--name`, `--version`, `--description`, `--author` (Claude Code format), `--force`. `--out` must be new or empty; `--force` replaces an earlier export there and refuses a folder that is not one, so a mistyped `--out` is not emptied. A `.git` in `--out` is kept and does not count as content: a plugin can live in a repository of its own. |
 | `csaw export marketplace <source> --out <dir>` | Write a Claude Code marketplace with one plugin per profile. Flags: `--name`, `--owner` (also recorded as each plugin's author), `--description`, `--version`, `--force`. |
 
 ### Configuration

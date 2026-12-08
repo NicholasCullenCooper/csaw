@@ -93,7 +93,7 @@ func newExportPluginCommand() *cobra.Command {
 	cmd.Flags().StringVar(&options.version, "version", "", "plugin version (default: the source's checked-out commit)")
 	cmd.Flags().StringVar(&options.description, "description", "", "plugin description (default: the profile description)")
 	cmd.Flags().StringVar(&options.author, "author", "", "who publishes the plugin, recorded in a Claude Code plugin.json")
-	cmd.Flags().BoolVar(&options.force, "force", false, "replace the contents of --out if it is not empty")
+	cmd.Flags().BoolVar(&options.force, "force", false, "replace an earlier export in --out (a folder that is not one is left alone; a .git there is kept)")
 	return cmd
 }
 

@@ -86,8 +86,10 @@ func ValidateName(format Format, name string) error {
 }
 
 // Plugin writes a plugin directory at out. out must not exist or must be an
-// empty directory unless force is set, in which case its contents are
-// replaced.
+// empty directory unless force is set, in which case an earlier export
+// there is replaced. A .git in out is never removed, and counts for
+// nothing when asking whether out is empty: a plugin may be kept in a
+// repository of its own.
 func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 	if err := ValidateName(format, in.Name); err != nil {
 		return Result{}, err
@@ -384,18 +386,44 @@ func prepareOut(out string, force bool) error {
 		}
 		return err
 	}
-	if len(entries) == 0 {
+	// A plugin kept in a repository of its own has a .git beside it. That
+	// is the repository's, not the export's: it does not make the folder
+	// one with something in it, and it is never removed.
+	var holds []os.DirEntry
+	for _, entry := range entries {
+		if entry.Name() != ".git" {
+			holds = append(holds, entry)
+		}
+	}
+	if len(holds) == 0 {
 		return nil
 	}
 	if !force {
-		return fmt.Errorf("%s is not empty; pass --force to replace its contents", out)
+		return fmt.Errorf("%s is not empty; pass --force to replace an earlier export there", out)
 	}
-	for _, entry := range entries {
+	// --force empties the folder, so the folder has to be what it is for:
+	// an earlier export. Pointed at anything else by mistake (--out . in a
+	// project, a home folder) it would delete all of it.
+	if !holdsAnExport(out) {
+		return fmt.Errorf("%s is not empty and is not a plugin csaw exported (it has no .claude-plugin/plugin.json and no plugin.json), so --force will not empty it. Name a new or empty folder, or the folder of an earlier export", out)
+	}
+	for _, entry := range holds {
 		if err := os.RemoveAll(filepath.Join(out, entry.Name())); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// holdsAnExport reports whether dir has the manifest csaw export writes at
+// the top of a plugin, in either format, as a plain file.
+func holdsAnExport(dir string) bool {
+	for _, manifest := range []string{filepath.Join(".claude-plugin", "plugin.json"), "plugin.json"} {
+		if info, err := os.Lstat(filepath.Join(dir, manifest)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func marshal(doc map[string]any) []byte {

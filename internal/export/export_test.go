@@ -340,3 +340,67 @@ func TestPluginKeepsAgentsOfOneNameInTwoFoldersApart(t *testing.T) {
 		}
 	}
 }
+
+// --force empties the folder it is given. Pointed at a project by mistake
+// (--out . is one keystroke from --out ./dist) it deleted the project, its
+// repository included, and reported a plugin written.
+func TestPluginForceReplacesOnlyAnEarlierExport(t *testing.T) {
+	_, entries := fixtureRegistry(t)
+	project := t.TempDir()
+	for name, content := range map[string]string{"README.md": "a project", "src/main.go": "package main", ".git/HEAD": "ref: refs/heads/main"} {
+		full := filepath.Join(project, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err := Plugin(FormatClaudeCode, Input{Name: "team-tools", Entries: entries}, project, true)
+	if err == nil {
+		t.Fatal("--force emptied a folder that is not an export")
+	}
+	if !strings.Contains(err.Error(), "is not a plugin csaw exported") {
+		t.Errorf("refusal should say the folder is not an export: %v", err)
+	}
+	for _, kept := range []string{"README.md", "src/main.go", ".git/HEAD"} {
+		if _, err := os.Stat(filepath.Join(project, filepath.FromSlash(kept))); err != nil {
+			t.Errorf("%s should be left alone: %v", kept, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(project, ".claude-plugin")); !os.IsNotExist(err) {
+		t.Errorf("a plugin was written into the folder although the export refused (stat error = %v)", err)
+	}
+}
+
+// A plugin can be kept in a repository of its own. The first export goes
+// into the fresh repository, and a later one with --force replaces the
+// plugin and leaves the repository's .git where it is.
+func TestPluginKeepsTheRepositoryAnExportLivesIn(t *testing.T) {
+	_, entries := fixtureRegistry(t)
+	out := t.TempDir()
+	head := filepath.Join(out, ".git", "HEAD")
+	if err := os.MkdirAll(filepath.Dir(head), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(head, []byte("ref: refs/heads/main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, format := range []Format{FormatClaudeCode, FormatAgentPlugins} {
+		if _, err := Plugin(format, Input{Name: "team-tools", Entries: entries}, out, format == FormatAgentPlugins); err != nil {
+			t.Fatalf("%s export into a repository of its own: %v", format, err)
+		}
+		if _, err := os.Stat(head); err != nil {
+			t.Fatalf("%s export removed the repository's .git: %v", format, err)
+		}
+	}
+	// The second export was in the other format and replaced the first.
+	if _, err := os.Stat(filepath.Join(out, ".claude-plugin")); !os.IsNotExist(err) {
+		t.Errorf("--force should have replaced the earlier export (stat error = %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "plugin.json")); err != nil {
+		t.Errorf("the second export should be in place: %v", err)
+	}
+}

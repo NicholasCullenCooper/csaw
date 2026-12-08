@@ -123,3 +123,34 @@ func TestE2ECommandsSayWhenThereIsNothingToActOn(t *testing.T) {
 		t.Errorf("use outside a repository: %v", err)
 	}
 }
+
+// csaw export --force empties the folder it writes to. With --out . in a
+// project it deleted the project and its repository and said a plugin was
+// written.
+func TestE2EExportForceLeavesAFolderThatIsNotAnExport(t *testing.T) {
+	env := newE2EEnv(t)
+	_, _ = teamCheckout(env)
+	writeIn(t, env.projectDir, "src/main.go", "package main")
+
+	_, err := env.runAllowError("export", "plugin", "team", "--out", ".", "--force")
+	if err == nil {
+		t.Fatal("export --force emptied the project it was pointed at")
+	}
+	if !strings.Contains(err.Error(), "is not a plugin csaw exported") {
+		t.Errorf("refusal should say the folder is not an export:\n%v", err)
+	}
+	for _, kept := range []string{"README.md", "src/main.go", ".git", "AGENTS.md"} {
+		if _, err := os.Lstat(filepath.Join(env.projectDir, filepath.FromSlash(kept))); err != nil {
+			t.Errorf("%s should be left alone: %v", kept, err)
+		}
+	}
+
+	// Over an earlier export it replaces, as before.
+	out := filepath.Join(filepath.Dir(env.projectDir), "dist")
+	env.run("export", "plugin", "team", "--out", out)
+	writeIn(t, out, "skills/gone/SKILL.md", "left from an earlier export")
+	env.run("export", "plugin", "team", "--out", out, "--force")
+	if _, err := os.Stat(filepath.Join(out, "skills", "gone")); !os.IsNotExist(err) {
+		t.Errorf("--force should replace an earlier export (stat error = %v)", err)
+	}
+}

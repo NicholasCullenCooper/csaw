@@ -634,6 +634,7 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | A skill wasn't mounted | Its folder name breaks the naming rule or doesn't match its frontmatter `name`; the mount output says which |
 | csaw says Claude Code will not load a skill | Its `SKILL.md` is in a folder inside a folder under `skills/` (`skills/<group>/<name>/`), and Claude Code takes a skill only from the top of a folder in `.claude/skills`. In the source, move the skill to `skills/<name>/`, then mount again |
 | `csaw init` says this folder already has files | You ran it with no folder named, somewhere that is not empty: a project, most often. A source is a repository of its own. `csaw init ~/ai-config` creates one (add `--adopt` to start it from the project's AI files); `csaw init .` makes the folder you are in the source |
+| `csaw export --force` says the folder is not a plugin csaw exported | `--force` empties `--out` before writing, so it only does that to an earlier export. Name a new or empty folder |
 | A command says git was not found | csaw runs git for everything it does with a source. Install git and run the command again |
 | `csaw init` warns that it couldn't commit | git has no name and email set; set them with `git config --global user.name` and `user.email`, then commit the source |
 | Rules or agents weren't mounted | No tool in use reads them; Codex has no folder for either. Add `claude` with `csaw config set tools claude,codex` |
