@@ -294,6 +294,33 @@ func reportLinkedSkills(projectRoot string) {
 	}
 }
 
+// reportDeepSkills says when the mount now in the project holds skills
+// where Claude Code looks that Claude Code will not load: it takes a skill
+// from the top of a folder in .claude/skills, and a source that sorts its
+// skills into folders puts them one further down.
+func reportDeepSkills(projectRoot string) {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return
+	}
+	if note := deepSkillsNote(mount.SkillsClaudeSkips(projectRoot, state)); note != "" {
+		output.Warnf("%s", note)
+	}
+}
+
+// deepSkillsNote is the note for the skill folders named, or "" for none.
+func deepSkillsNote(folders []string) string {
+	if len(folders) == 0 {
+		return ""
+	}
+	subject, they := fmt.Sprintf("these %d skills", len(folders)), "these sit"
+	if len(folders) == 1 {
+		subject, they = "this skill", "this one sits"
+	}
+	return fmt.Sprintf("Claude Code will not load %s: %s. It takes a skill only from .claude/skills/<name>/SKILL.md, and %s further down. In the source, give each skill its own folder directly under skills/",
+		subject, summarizePaths(folders), they)
+}
+
 // linkedSkillsNote is the note for the skills named, or "" for none.
 func linkedSkillsNote(names []string) string {
 	if len(names) == 0 {

@@ -391,6 +391,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		reportMountNotes(result)
 		reportHookNotes(projectRoot, result, codexHooksBefore)
 		reportLinkedSkills(projectRoot)
+		reportDeepSkills(projectRoot)
 		noteGitTrackedMounts(cmd, projectRoot, displayState)
 		return nil
 	}
@@ -434,6 +435,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	reportMountNotes(result)
 	reportHookNotes(projectRoot, result, codexHooksBefore)
 	reportLinkedSkills(projectRoot)
+	reportDeepSkills(projectRoot)
 	noteGitTrackedMounts(cmd, projectRoot, displayState)
 	// An interactive run asks which tools to write for. An unattended one
 	// falls back to the neutral layout, and should say so: a Claude Code

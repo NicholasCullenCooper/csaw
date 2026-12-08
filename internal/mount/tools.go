@@ -227,6 +227,53 @@ func SkillsCodexSkips(projectRoot string, state workspace.MountState) []string {
 	return names
 }
 
+// SkillsClaudeSkips returns the mounted skills Claude Code will not load
+// because their SKILL.md sits below the top of a folder in .claude/skills,
+// by folder and in order.
+//
+// Claude Code takes a skill from .claude/skills/<name>/SKILL.md and looks
+// no further down: started in a project holding
+// .claude/skills/group/inner/SKILL.md, Claude Code 2.1.195 listed neither
+// "inner" nor "group" among its skills. A source that sorts its skills into
+// folders (skills/group/inner/) is mounted that way, because the first
+// folder under skills/ is the skill's name to csaw, and v0.10.0 mounted
+// such a skill as .claude/skills/inner/. A SKILL.md further down in a
+// folder that has its own at the top belongs to that skill and is not
+// named. Codex walks .agents/skills to a depth and finds these, so only
+// Claude Code's folder is looked at.
+func SkillsClaudeSkips(projectRoot string, state workspace.MountState) []string {
+	dir := ToolRegistry["claude"].Writes[KindSkill]
+	onDisk := func(rel string) bool {
+		target, err := workspace.ProjectPath(projectRoot, rel)
+		if err != nil {
+			return false
+		}
+		_, err = os.Lstat(target)
+		return err == nil
+	}
+	var names []string
+	seen := make(map[string]bool)
+	for _, entry := range state.Entries {
+		rel := filepath.ToSlash(entry.RelativePath)
+		rest, inSkills := strings.CutPrefix(rel, dir+"/")
+		if !inSkills || path.Base(rest) != "SKILL.md" {
+			continue
+		}
+		folder := path.Dir(rest)
+		top, _, below := strings.Cut(folder, "/")
+		if !below || seen[folder] {
+			continue
+		}
+		if onDisk(path.Join(dir, top, "SKILL.md")) || !onDisk(rel) {
+			continue
+		}
+		seen[folder] = true
+		names = append(names, folder)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // ToolRegistry maps short tool names to their read and write specs.
 //
 // Paths were verified against vendor docs on 2026-09-14/15; see

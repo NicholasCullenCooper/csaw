@@ -594,6 +594,7 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 - **Two tools.** csaw mounts for Claude Code and Codex. v0.10.0 also mounted for `antigravity`, `copilot`, `cursor`, `goose`, and `opencode`. A `tools` setting that names one of them still loads; each mount says which names it leaves out, until you run `csaw config set tools claude,codex`. What v0.10.0 mounted for those tools stays in a project until you unmount it or mount again.
 - **Copies, not links.** v0.10.0 linked each mounted file to the source. Those links stay, and `csaw update` leaves them, until you run `csaw use` or `csaw mount` in the project again. That replaces them with copies, writes `.csaw/lock.yml`, and adds a `CLAUDE.md` that points Claude Code at `AGENTS.md`. To keep links, see [Symlink mode](#symlink-mode).
 - **Skills for Codex.** v0.10.0 wrote each skill to `.codex/skills` as well as `.agents/skills`. csaw now writes `.agents/skills` only, and mounting again removes the other.
+- **A skill inside a folder of skills.** v0.10.0 mounted `skills/<group>/<name>/SKILL.md` as `.claude/skills/<name>/SKILL.md`. csaw now takes the first folder under `skills/` as the skill and mounts everything in it, so that file lands at `.claude/skills/<group>/<name>/SKILL.md`, where Claude Code does not look. Each mount names such skills. In the source, move each one to `skills/<name>/`.
 - **`csaw mount --restore`**, run before you have mounted anything with the new csaw, brings back what v0.10.0 last mounted, at the paths it used. Run `csaw use <profile>` instead to get the current layout.
 
 ## Troubleshooting
@@ -623,6 +624,7 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | `ambiguous mount selection` | Two sources provide the same file at the same priority; change one with `csaw source remove` and `csaw source add ... --priority` |
 | Claude Code ignores the instructions | Check that `claude` is in `csaw config get tools` and that `CLAUDE.md` was mounted (`csaw inspect`) |
 | A skill wasn't mounted | Its folder name breaks the naming rule or doesn't match its frontmatter `name`; the mount output says which |
+| csaw says Claude Code will not load a skill | Its `SKILL.md` is in a folder inside a folder under `skills/` (`skills/<group>/<name>/`), and Claude Code takes a skill only from the top of a folder in `.claude/skills`. In the source, move the skill to `skills/<name>/`, then mount again |
 | `csaw init` warns that it couldn't commit | git has no name and email set; set them with `git config --global user.name` and `user.email`, then commit the source |
 | Rules or agents weren't mounted | No tool in use reads them; Codex has no folder for either. Add `claude` with `csaw config set tools claude,codex` |
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |

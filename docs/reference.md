@@ -257,6 +257,8 @@ Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed 
 | `hooks/<other>` | hooks | `.claude/hooks/<other>` | `.codex/hooks/<other>` |
 | `mcp/claude-code.json` | mcp | `.mcp.json` | not read; use `csaw mcp sync codex` |
 
+A skill is the first folder under `skills/` (or under `skills/experimental/`), and everything in that folder is mounted with it. A `SKILL.md` further down, as in `skills/<group>/<name>/SKILL.md`, is mounted where it is: `.claude/skills/<group>/<name>/SKILL.md`. Claude Code takes a skill only from `.claude/skills/<name>/SKILL.md` and does not load that one, so `mount`, `use`, and `sync` name each such skill.
+
 When both tools are configured, each file goes to every place either tool reads. When no tool in use reads a kind, its files are skipped and the mount says how many. When no tool is configured or detected, skills go to `.agents/skills/` and nothing tool-specific is written.
 
 Written regardless of tools, for other agents a source may serve:

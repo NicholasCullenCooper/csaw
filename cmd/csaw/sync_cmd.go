@@ -293,6 +293,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 	reportMountNotes(result)
 	reportHookNotes(projectRoot, result, codexHooksBefore)
 	reportLinkedSkills(projectRoot)
+	reportDeepSkills(projectRoot)
 	return result, append(kept, result.KeptModified...), nil
 }
 
