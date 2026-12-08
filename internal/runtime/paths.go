@@ -155,7 +155,7 @@ func FindRepoRoot(start string) (string, error) {
 
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("not inside a git repository")
+			return "", errors.New("not inside a git repository: csaw mounts into a project that git tracks. Run this from the project's folder, or run git init there first")
 		}
 		dir = parent
 	}

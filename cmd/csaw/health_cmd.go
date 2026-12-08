@@ -215,6 +215,10 @@ func newUpdateCommand() *cobra.Command {
 				}
 			}
 
+			if changed == 0 && len(statuses) == 0 {
+				output.Infof("nothing is mounted in this project, so there is nothing to update")
+				return nil
+			}
 			if changed == 0 && unresolved == 0 {
 				if relockLinks(manager, projectRoot) {
 					output.Successf("the linked files are what their sources hold now; moved %s to match", lock.RelPath)
@@ -317,6 +321,9 @@ shows as the - lines.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
 			if _, err := os.Lstat(target); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("%s is not there. csaw diff takes a file csaw mounted in this project (csaw inspect lists them)", target)
+				}
 				return err
 			}
 

@@ -115,7 +115,7 @@ func ValidName(name string) error {
 		return errors.New("source name is required")
 	}
 	if strings.ContainsAny(name, `/\ `) || name == "." || name == ".." || strings.HasPrefix(name, "-") || hasControl(name) {
-		return fmt.Errorf("invalid source name %q", name)
+		return fmt.Errorf("invalid source name %q: a name may not hold a slash, a backslash, or a space, be . or .., or begin with a dash", name)
 	}
 	return nil
 }

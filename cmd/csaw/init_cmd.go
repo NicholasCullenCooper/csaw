@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -16,6 +17,53 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
+
+// refuseAsSourceFolder stops csaw init before it writes into a folder a
+// source should not be made of. init is the first command many tools have,
+// and typed on reflex it would run where the person stands: in a project,
+// in a folder of documents, in the home folder. There it would write its
+// starter files among theirs, and outside a repository run git init.
+func refuseAsSourceFolder(dir string, named bool) error {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(absDir) == absDir {
+		return fmt.Errorf("%s is the top of the file system. A source is a folder of its own: csaw init ~/ai-config", absDir)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && sameFolder(home, absDir) {
+		return fmt.Errorf("%s is your home folder. A source is a folder of its own, and a repository at the top of the home folder would take every folder under it for part of one project: csaw init ~/ai-config", absDir)
+	}
+	if named {
+		return nil
+	}
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return nil
+	}
+	var have []string
+	for _, entry := range entries {
+		if entry.Name() == ".git" || entry.Name() == ".DS_Store" {
+			continue
+		}
+		have = append(have, entry.Name())
+	}
+	if len(have) == 0 {
+		return nil
+	}
+	return fmt.Errorf("this folder already has files in it (%s), and csaw init with no folder named works only in an empty one. It makes a source: a repository of its own that holds AI context, which projects then mount with csaw use. Name a folder to create (csaw init ~/ai-config; with --adopt it starts from the AI files of the project you are in), or name this one to make it the source: csaw init .", summarizePaths(have))
+}
+
+// sameFolder reports whether two paths are one folder, links resolved.
+func sameFolder(a string, b string) bool {
+	if resolved, err := filepath.EvalSymlinks(a); err == nil {
+		a = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(b); err == nil {
+		b = resolved
+	}
+	return runtime.PathsEqual(a, b)
+}
 
 func newInitCommand() *cobra.Command {
 	var name string
@@ -31,8 +79,14 @@ agents, hooks, and MCP config you want your AI coding tools to read.
 
 csaw init makes the directory, writes a csaw.yml with a default profile, a
 .csawignore, a starter AGENTS.md and two starter skills, runs git init, and
-commits. It never overwrites a file that is already there, and in a directory
-that is already a git repository it leaves committing to you.
+commits what it wrote. It never overwrites a file that is already there, it
+commits no file but its own, and in a directory that is already a git
+repository it leaves committing to you.
+
+A source is a repository of its own, apart from the projects that mount it.
+With no directory named, csaw init works in the current folder only when that
+folder is empty; to make a folder that has files the source, name it
+(csaw init .). It does not make a source of your home folder.
 
 Examples:
   csaw init ~/ai-config                      # a new source with starter files
@@ -63,6 +117,9 @@ Then register it and mount it in a project:
 			dir := "."
 			if len(args) == 1 {
 				dir = args[0]
+			}
+			if err := refuseAsSourceFolder(dir, len(args) == 1); err != nil {
+				return err
 			}
 
 			var initResult registry.InitResult
@@ -105,11 +162,21 @@ Then register it and mount it in a project:
 			}
 
 			output.Successf("created source %q at %s", initResult.Name, initResult.Path)
-			if initResult.Committed {
+			switch {
+			case initResult.Committed:
 				output.Successf("committed the scaffold")
-			} else if initResult.CommitErr != nil {
+				if initResult.NotCommitted > 0 {
+					others := "1 other file or folder was here already and is"
+					if initResult.NotCommitted > 1 {
+						others = fmt.Sprintf("%d other files or folders were here already and are", initResult.NotCommitted)
+					}
+					output.Muted(others + " not in that commit: csaw init commits only what it wrote. git add what belongs in the source")
+				}
+			case initResult.CommitErr != nil:
 				output.Warnf("could not commit the scaffold: %v", initResult.CommitErr)
-				fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Commit it yourself:", "git -C "+initResult.Path+" add -A && git -C "+initResult.Path+" commit -m \"Initialize csaw source\""))
+				fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Commit it yourself:", "in "+initResult.Path+", git add what csaw wrote ("+summarizePaths(initResult.Written)+"), then git commit -m \"Initialize csaw source\""))
+			case len(initResult.Written) > 0:
+				output.Muted(fmt.Sprintf("this was a git repository already, so committing is left to you. csaw wrote: %s", strings.Join(initResult.Written, ", ")))
 			}
 
 			if len(adoptedFiles) > 0 {

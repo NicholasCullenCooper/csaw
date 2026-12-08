@@ -62,7 +62,14 @@ func TestInit(t *testing.T) {
 		t.Fatal("csaw.yml should contain a default profile")
 	}
 
-	want := [][]string{{"init"}, {"add", "-A"}, {"commit", "-q", "-m", initialCommitMessage}}
+	// It stages the files it wrote, by name, and never everything in the
+	// folder, then looks at what that left out.
+	want := [][]string{
+		{"init"},
+		{"add", "--", ".csawignore", "AGENTS.md", "csaw.yml", "skills/code-review/SKILL.md", "skills/commit-message/SKILL.md"},
+		{"commit", "-q", "-m", initialCommitMessage},
+		{"status", "--porcelain"},
+	}
 	if len(g.calls) != len(want) {
 		t.Fatalf("git calls = %v, want %v", g.calls, want)
 	}
@@ -667,5 +674,73 @@ func TestInitWithAdoptSaysWhichCopyItLeftOutWhenTwoDiffer(t *testing.T) {
 	}
 	if want := left + " (adopted: " + taken + ")"; result.PassedOver[0] != want {
 		t.Fatalf("PassedOver = %q, want %q", result.PassedOver[0], want)
+	}
+}
+
+// A folder that had files before init ran keeps them out of the first
+// commit. init staged everything with git add -A, so a folder of notes, or
+// a home folder, went into the source's history whole.
+func TestInitCommitsOnlyWhatItWroteInAFolderThatHadFiles(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"letter.txt": "a draft", "notes/todo.md": "mine", ".secret-token": "not for a repository"} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := Init(context.Background(), git.ExecGit{}, dir, "", "")
+	if err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	if !result.Committed {
+		t.Fatalf("Committed = false, CommitErr = %v", result.CommitErr)
+	}
+	tracked := gitOutput(t, dir, "ls-files")
+	for _, mine := range []string{"letter.txt", "notes/todo.md", ".secret-token"} {
+		if strings.Contains(tracked, mine) {
+			t.Errorf("%s was in the folder before init and is in its commit; tracked files:\n%s", mine, tracked)
+		}
+	}
+	for _, file := range []string{"csaw.yml", ".csawignore", "AGENTS.md", "skills/code-review/SKILL.md"} {
+		if !strings.Contains(tracked, file) {
+			t.Errorf("%s not committed; tracked files:\n%s", file, tracked)
+		}
+	}
+	if result.NotCommitted != 3 {
+		t.Errorf("NotCommitted = %d, want 3: the letter, the notes folder, and the token", result.NotCommitted)
+	}
+	if got, want := strings.Join(result.Written, " "), ".csawignore AGENTS.md csaw.yml skills/code-review/SKILL.md skills/commit-message/SKILL.md"; got != want {
+		t.Errorf("Written = %q, want %q", got, want)
+	}
+}
+
+// A file that was already there is not among the files init wrote, so it
+// is not staged either: it is the user's.
+func TestInitDoesNotCommitAFileThatWasAlreadyThere(t *testing.T) {
+	isolateGit(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("mine, not finished"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Init(context.Background(), git.ExecGit{}, dir, "", "")
+	if err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	if tracked := gitOutput(t, dir, "ls-files"); strings.Contains(tracked, "AGENTS.md") {
+		t.Errorf("AGENTS.md was there before init and is in its commit; tracked files:\n%s", tracked)
+	}
+	for _, path := range result.Written {
+		if path == "AGENTS.md" {
+			t.Errorf("Written lists AGENTS.md, which init did not write: %v", result.Written)
+		}
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	if err != nil || string(content) != "mine, not finished" {
+		t.Errorf("AGENTS.md = %q, %v; init never overwrites a file", content, err)
 	}
 }

@@ -42,7 +42,7 @@ csaw init ~/team-config --preset team-go    # curated starter; list them with --
 cd ~/code/my-app && csaw init ~/ai-config --adopt   # import the AI files this project already has
 ```
 
-`csaw init` creates the directory, runs `git init`, and commits the starter files. It never overwrites existing files. Inside a directory that is already a git repository, it leaves committing to you.
+`csaw init` creates the directory, runs `git init`, and commits the starter files. It never overwrites existing files, and it commits none but its own: what the folder already held stays out of the commit until you add it. Inside a directory that is already a git repository, it leaves committing to you. A source is a repository of its own, apart from the projects that mount it, so `csaw init` with no folder named runs only in an empty folder; in a project, or a folder of documents, it stops and says how to name one.
 
 `--adopt` copies files from the current project into the new source and writes a profile for them. It picks up `AGENTS.md`, `CLAUDE.md`, skills from `.claude/skills/` and `.agents/skills/`, rules from `.claude/rules/` and agents from `.claude/agents/` with the folders below them, and MCP files such as `.mcp.json`. The source then holds your files and not the starter ones, and a script that was executable stays executable. A file the directory already has is never replaced: csaw lists the project files it left out for that reason. A `csaw.yml` already in the directory is kept, and csaw tells you to add the adopted paths to it. A file that is a link to something outside the project is left out and named in a warning, because a source is meant to be shared; copy it in yourself if it belongs there. When the project keeps the same file under two tools' folders (`.claude/skills/review/` and `.agents/skills/review/`) and the two differ, the source has one place for it: csaw adopts one copy and names the other in a warning, so you can compare them.
 
@@ -633,6 +633,8 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | Claude Code ignores the instructions | Check that `claude` is in `csaw config get tools` and that `CLAUDE.md` was mounted (`csaw inspect`) |
 | A skill wasn't mounted | Its folder name breaks the naming rule or doesn't match its frontmatter `name`; the mount output says which |
 | csaw says Claude Code will not load a skill | Its `SKILL.md` is in a folder inside a folder under `skills/` (`skills/<group>/<name>/`), and Claude Code takes a skill only from the top of a folder in `.claude/skills`. In the source, move the skill to `skills/<name>/`, then mount again |
+| `csaw init` says this folder already has files | You ran it with no folder named, somewhere that is not empty: a project, most often. A source is a repository of its own. `csaw init ~/ai-config` creates one (add `--adopt` to start it from the project's AI files); `csaw init .` makes the folder you are in the source |
+| A command says git was not found | csaw runs git for everything it does with a source. Install git and run the command again |
 | `csaw init` warns that it couldn't commit | git has no name and email set; set them with `git config --global user.name` and `user.email`, then commit the source |
 | Rules or agents weren't mounted | No tool in use reads them; Codex has no folder for either. Add `claude` with `csaw config set tools claude,codex` |
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |

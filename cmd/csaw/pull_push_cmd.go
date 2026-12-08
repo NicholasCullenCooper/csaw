@@ -44,6 +44,10 @@ func newPullCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if len(results) == 0 {
+				output.Infof("no sources to pull: csaw source add <name> <git-url> registers one")
+				return nil
+			}
 
 			var hasErrors bool
 			for _, r := range results {

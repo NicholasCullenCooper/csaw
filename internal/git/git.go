@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 )
@@ -39,6 +40,11 @@ func (ExecGit) Run(ctx context.Context, cwd string, args ...string) (string, err
 	err := cmd.Run()
 	output := strings.TrimSpace(stdout.String())
 	if err != nil {
+		// Go's own words for this are `exec: "git": executable file not
+		// found in $PATH`, which reads as a fault in csaw.
+		if errors.Is(err, exec.ErrNotFound) {
+			return output, &execError{message: "git was not found on this machine's PATH. csaw runs git for everything it does with a source: install git, then run this again"}
+		}
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
 			message = err.Error()

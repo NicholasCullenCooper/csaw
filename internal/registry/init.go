@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/NicholasCullenCooper/csaw/internal/git"
@@ -24,6 +25,13 @@ type InitResult struct {
 	// commit failed (for example, git has no user identity). The scaffold
 	// is still written; the user can commit it by hand.
 	CommitErr error
+	// Written are the files init wrote, relative to Path with forward
+	// slashes. A file that was already there is not among them.
+	Written []string
+	// NotCommitted counts the files and folders that were in the
+	// directory besides, when init made the first commit: it commits what
+	// it wrote and nothing else.
+	NotCommitted int
 }
 
 // initialCommitMessage is the message for the commit init makes in a
@@ -171,6 +179,7 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, files map
 		}
 	}
 
+	var written []string
 	for path, content := range files {
 		fullPath := targets[path]
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
@@ -182,8 +191,10 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, files map
 			if err := runtime.WriteFileAtomic(fullPath, []byte(content), 0o644); err != nil {
 				return InitResult{}, false, err
 			}
+			written = append(written, path)
 		}
 	}
+	sort.Strings(written)
 
 	// Always ensure the historical convention dirs exist even if the preset
 	// didn't seed files in them — keeps `csaw inspect` and `--kind` filters
@@ -202,14 +213,20 @@ func scaffold(ctx context.Context, g git.Git, dir string, name string, files map
 		created = true
 	}
 
-	return InitResult{Path: absDir, Name: name}, created, nil
+	return InitResult{Path: absDir, Name: name, Written: written}, created, nil
 }
 
-// commitScaffold stages everything in a repository init just created and
-// makes the first commit. A failure is recorded on the result rather than
+// commitScaffold stages what init wrote in a repository it just created
+// and makes the first commit. It stages those files and no others: the
+// directory may have held files before init ran, a folder of notes or a
+// whole home folder, and git add -A would put every one of them into the
+// source's history. A failure is recorded on the result rather than
 // returned, because the scaffold itself succeeded.
 func commitScaffold(ctx context.Context, g git.Git, result *InitResult) {
-	if _, err := g.Run(ctx, result.Path, "add", "-A"); err != nil {
+	if len(result.Written) == 0 {
+		return
+	}
+	if _, err := g.Run(ctx, result.Path, append([]string{"add", "--"}, result.Written...)...); err != nil {
 		result.CommitErr = err
 		return
 	}
@@ -218,6 +235,13 @@ func commitScaffold(ctx context.Context, g git.Git, result *InitResult) {
 		return
 	}
 	result.Committed = true
+	if status, err := g.Run(ctx, result.Path, "status", "--porcelain"); err == nil {
+		for _, line := range strings.Split(status, "\n") {
+			if strings.TrimSpace(line) != "" {
+				result.NotCommitted++
+			}
+		}
+	}
 }
 
 // adoptStarterFiles is what `csaw init --adopt` writes besides the files it
@@ -366,6 +390,10 @@ func InitWithAdopt(ctx context.Context, g git.Git, dir string, name string, proj
 		}
 	}
 
+	// The adopted files are init's own writing too, and so is the profile
+	// written over the starter one, which scaffold already counted.
+	initResult.Written = append(initResult.Written, adopted...)
+	sort.Strings(initResult.Written)
 	if created {
 		commitScaffold(ctx, g, &initResult)
 	}
