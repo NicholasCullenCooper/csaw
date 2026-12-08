@@ -181,3 +181,30 @@ func TestFileResolverReportsWhatItDoesNotRead(t *testing.T) {
 		t.Fatalf("Policy() = %+v, want none", resolver.Policy())
 	}
 }
+
+// "protected" written at the top of csaw.yml, not under the csaw key, is a
+// profile of that name: the files listed are mounted by it and protected by
+// nothing. Nothing said so.
+func TestProtectedAtTheTopOfTheFileIsCalledOut(t *testing.T) {
+	resolver, err := teamCatalog(t, `
+protected:
+  - AGENTS.md
+backend:
+  include: [AGENTS.md]
+`)
+	if err != nil {
+		t.Fatalf("NewCatalogResolver() error = %v", err)
+	}
+	if got := resolver.ProtectedPaths(); len(got) != 0 {
+		t.Fatalf("ProtectedPaths() = %v; a list at the top of the file protects nothing", got)
+	}
+	warnings := resolver.Warnings()
+	if len(warnings) != 1 {
+		t.Fatalf("Warnings() = %q, want one", warnings)
+	}
+	for _, want := range []string{"source team's csaw.yml", `"protected" at the top of the file`, "protects nothing", "under the csaw key"} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("warning does not say %q: %s", want, warnings[0])
+		}
+	}
+}

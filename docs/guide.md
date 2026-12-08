@@ -257,6 +257,8 @@ csaw:
     - rules/security.md
 ```
 
+The list goes under the `csaw:` key. Written at the top of the file, `protected:` is a profile of that name and protects nothing; csaw warns when it sees one.
+
 csaw records a protected file's hash at mount time, and `csaw check` and `csaw audit` report it if the copy is edited. Two sources protecting the same path is an error.
 
 **Composing profiles across sources.** A profile in your personal source can build on the team's:

@@ -133,7 +133,7 @@ backend:                # a profile
   includeIgnored: false
 ```
 
-A profile needs `include` or `extends`. A field in a profile, or a key in the `csaw` block, that csaw does not read is ignored, and every command that loads profiles says so: it may be one a later csaw added, or one that is misspelled. `protected` is a list of paths; one path may be written without the list. Any other shape is an error that stops the source being read, because read loosely it would protect nothing.
+A profile needs `include` or `extends`. A field in a profile, or a key in the `csaw` block, that csaw does not read is ignored, and every command that loads profiles says so: it may be one a later csaw added, or one that is misspelled. `protected` is a list of paths; one path may be written without the list. Any other shape is an error that stops the source being read, because read loosely it would protect nothing. `protected` written at the top of the file, outside the `csaw` block, is a profile of that name and protects nothing; that gets a warning too.
 
 ### In a project
 

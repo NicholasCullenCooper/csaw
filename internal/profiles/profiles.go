@@ -101,6 +101,7 @@ func NewFileResolver(file string) (*FileResolver, error) {
 		definitions[name] = definition
 		warnings = append(warnings, unknownFieldWarnings("csaw.yml", name, definition.Unknown)...)
 	}
+	warnings = append(warnings, misplacedPolicyKeyWarnings("csaw.yml", sortedKeys(raw))...)
 
 	return &FileResolver{file: file, definitions: definitions, policy: policy, warnings: warnings}, nil
 }
@@ -125,6 +126,22 @@ func unknownFieldWarnings(where string, profile string, unknown []string) []stri
 	warnings := make([]string, 0, len(unknown))
 	for _, field := range unknown {
 		warnings = append(warnings, fmt.Sprintf("profile %s in %s has a field csaw does not read, %q, and ignores it. A profile's fields are %s", profile, where, field, strings.Join(profileFields, ", ")))
+	}
+	return warnings
+}
+
+// misplacedPolicyKeyWarnings speaks up when a key of the csaw block is
+// written at the top of the file, where it is a profile of that name. For
+// protected that is a list of files someone meant to protect, and nothing
+// protected.
+func misplacedPolicyKeyWarnings(where string, profileNames []string) []string {
+	var warnings []string
+	for _, name := range profileNames {
+		for _, key := range sourcePolicyKeys {
+			if name == key {
+				warnings = append(warnings, fmt.Sprintf("%s has %q at the top of the file, where it is a profile of that name and protects nothing. To protect files, put it under the csaw key: a line csaw:, then %s: and its paths indented below it", where, key, key))
+			}
+		}
 	}
 	return warnings
 }

@@ -176,6 +176,9 @@ func loadDefinitionsInto(target map[string]definition, policies map[string]Sourc
 		}
 	}
 	dropReservedKeys(raw)
+	if warnings != nil {
+		*warnings = append(*warnings, misplacedPolicyKeyWarnings(where, sortedKeys(raw))...)
+	}
 
 	for _, name := range sortedKeys(raw) {
 		definition, err := normalizeDefinition(name, raw[name])
