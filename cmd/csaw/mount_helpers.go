@@ -620,7 +620,7 @@ func collectMountEntries(manager sources.Manager, paths runtime.Paths, selection
 		// would give other content without saying so.
 		pinState, err := pinning.Read(projectRoot)
 		if err != nil {
-			return nil, fmt.Errorf("cannot read this project's pins, so csaw cannot tell which version of each source it wants: %w", err)
+			return nil, err
 		}
 		for i, entry := range catalog {
 			ref, ok := pinning.Get(pinState, entry.Name)
@@ -744,6 +744,16 @@ func refuseNewerLock(projectRoot string) error {
 		return err
 	}
 	return nil
+}
+
+// requirePins stops a command that would change the mount before it changes
+// anything, when the project has a pins file that cannot be read. What it
+// would write next (the files, the mount record, the lock) depends on the
+// pins, and finding that out half-way leaves the three out of step. csaw
+// unmount does not call this: taking a mount out must always work.
+func requirePins(projectRoot string) error {
+	_, err := pinning.Read(projectRoot)
+	return err
 }
 
 // guardProjectState runs before every command that could act on the

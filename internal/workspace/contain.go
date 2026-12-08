@@ -180,13 +180,44 @@ func RegularFileInside(root string, fullPath string) (resolved string, inside bo
 	if err != nil {
 		return "", false, err
 	}
-	if !runtime.PathStartsWith(resolved, resolvedRoot) {
-		return resolved, false, nil
-	}
-	if relative, err := filepath.Rel(resolvedRoot, resolved); err != nil || TouchesGitDir(filepath.ToSlash(relative)) {
+	relative, ok := relativeInside(resolvedRoot, resolved)
+	if !ok || TouchesGitDir(filepath.ToSlash(relative)) {
 		return resolved, false, nil
 	}
 	return resolved, true, nil
+}
+
+// relativeInside gives the path of file below root, and whether it is below
+// it at all. Both are paths with no links left in them.
+//
+// The spelling is compared first. When it differs, the directories above
+// the file are compared with root as the disk knows them: on a disk that
+// does not tell upper case from lower (the usual one on macOS and Windows),
+// a source registered as ~/Work/Team and a record that says ~/work/team
+// name one directory, and a file in it is in the source. On a disk that
+// does tell them apart the two are different directories and nothing
+// changes.
+func relativeInside(root string, file string) (string, bool) {
+	if runtime.PathStartsWith(file, root) {
+		relative, err := filepath.Rel(root, file)
+		return relative, err == nil
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return "", false
+	}
+	relative := filepath.Base(file)
+	for dir := filepath.Dir(file); ; {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(rootInfo, info) {
+			return relative, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		relative = filepath.Join(filepath.Base(dir), relative)
+		dir = parent
+	}
 }
 
 // ReadFileInside reads a file that belongs to root: a plain file there,

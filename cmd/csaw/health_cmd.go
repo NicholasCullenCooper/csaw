@@ -129,6 +129,9 @@ func newUpdateCommand() *cobra.Command {
 			if err := refuseNewerLock(projectRoot); err != nil {
 				return err
 			}
+			if err := requirePins(projectRoot); err != nil {
+				return err
+			}
 
 			// An update that fails part-way has still refreshed files, and
 			// the lock is brought up to date for those before the error

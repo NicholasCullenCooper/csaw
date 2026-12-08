@@ -74,6 +74,9 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 		return err
 	}
 	defer release()
+	if err := requirePins(projectRoot); err != nil {
+		return err
+	}
 	manager, err := newSourcesManager()
 	if err != nil {
 		return err

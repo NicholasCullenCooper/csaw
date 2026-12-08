@@ -249,7 +249,10 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 	if err != nil {
 		return Report{}, err
 	}
-	pinState, _ := pinning.Read(projectRoot)
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return Report{}, err
+	}
 
 	registered := make(map[string]bool, len(cfg.Sources))
 	for _, source := range cfg.Sources {

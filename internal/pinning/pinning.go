@@ -3,6 +3,7 @@ package pinning
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -11,6 +12,9 @@ import (
 )
 
 const pinStateFileName = workspace.PinStateFileName
+
+// relPath is the pins file as an error message names it.
+const relPath = ".csaw-stash/" + pinStateFileName
 
 type Pin struct {
 	Source string `json:"source"`
@@ -25,18 +29,23 @@ func PinStatePath(projectRoot string) string {
 	return filepath.Join(projectRoot, ".csaw-stash", pinStateFileName)
 }
 
+// Read gives the project's pins, and none when it has no pins file. A file
+// that is there and cannot be read is an error, never "no pins": without
+// them csaw would take each source at its default branch where the project
+// asked for something else. The error says which file and what to do.
 func Read(projectRoot string) (PinState, error) {
+	const cannot = "cannot read this project's pins, so csaw cannot tell which version of each source it wants: "
 	content, err := workspace.ReadRecord(PinStatePath(projectRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PinState{}, nil
 		}
-		return PinState{}, err
+		return PinState{}, fmt.Errorf(cannot+"%w", err)
 	}
 
 	var state PinState
 	if err := json.Unmarshal(content, &state); err != nil {
-		return PinState{}, err
+		return PinState{}, fmt.Errorf(cannot+"%s does not parse (%w). Delete it and pin again with csaw pin <source>@<ref>", relPath, err)
 	}
 	return state, nil
 }

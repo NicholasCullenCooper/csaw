@@ -320,7 +320,12 @@ func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoo
 	for _, entry := range catalog {
 		roots[entry.Name] = entry.Root
 	}
-	pinState, _ := pinning.Read(projectRoot)
+	// Without the pins a pinned source would be described at its default
+	// branch, and a lock written from that would name the wrong commit.
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return nil, err
+	}
 
 	infos := make(map[string]SourceInfo, len(cfg.Sources))
 	for _, source := range cfg.Sources {

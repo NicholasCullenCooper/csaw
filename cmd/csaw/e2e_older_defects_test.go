@@ -110,3 +110,35 @@ func TestE2EToolsFlagThatNamesNoToolIsRefused(t *testing.T) {
 		t.Fatalf("AGENTS.md = %q", got)
 	}
 }
+
+// A source folder registered again under another spelling of its name, on
+// a disk that does not tell upper case from lower, is the same source. An
+// update used to refuse every mounted file as one from another machine,
+// right after csaw status had said to run it.
+func TestE2EUpdateKnowsASourceFolderRegisteredUnderAnotherSpelling(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	reg := env.createRegistry("Team", map[string]string{
+		"csaw.yml":  "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": "one",
+	})
+	other := filepath.Join(filepath.Dir(reg), "team")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this disk tells upper case from lower, so the two spellings are two folders")
+	}
+	env.run("source", "add", "team", reg)
+	env.run("use", "team/default", "--tools", "codex")
+	env.run("source", "remove", "team")
+	env.run("source", "add", "team", other)
+
+	if err := os.WriteFile(filepath.Join(reg, "AGENTS.md"), []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := env.runAllowError("update"); err != nil {
+		t.Fatalf("csaw update: %v\n%s", err, out)
+	}
+	if got := env.readFile("AGENTS.md"); got != "two" {
+		t.Fatalf("after csaw update AGENTS.md holds %q", got)
+	}
+	env.run("check")
+}

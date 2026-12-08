@@ -94,7 +94,8 @@ func TestE2EALockOrPolicyThatIsALinkIsNotRead(t *testing.T) {
 // The mount record, the pins and the list of what was set aside sit in the
 // project's .csaw-stash. A link where csaw keeps one is not read: each
 // command that needs the record stops and names the file, and the ones
-// that can do without it carry on.
+// that can do without it carry on. Nothing but an unmount does without
+// the pins: they say which version of a source the project wants.
 func TestE2EARecordThatIsALinkIsNotRead(t *testing.T) {
 	if canSymlink, reason := canCreateDiffSymlink(); !canSymlink {
 		t.Skip(reason)
@@ -106,7 +107,7 @@ func TestE2EARecordThatIsALinkIsNotRead(t *testing.T) {
 		runs    [][]string
 	}{
 		{"mount-state.json", [][]string{{"status"}, {"check"}, {"update"}, use, {"unmount"}}, nil},
-		{"pins.json", [][]string{use}, [][]string{{"status"}, {"check"}}},
+		{"pins.json", [][]string{use, {"status"}, {"check"}, {"update"}}, nil},
 		{"manifest.json", [][]string{use, {"unmount"}}, [][]string{{"check"}}},
 	}
 	for _, tc := range cases {
@@ -169,5 +170,66 @@ func TestE2EAMountStopsWhenThePinsCannotBeRead(t *testing.T) {
 	}
 	if env.fileExists(".claude/rules/go.md") {
 		t.Fatalf("the rule was mounted all the same: %q", env.readFile(".claude/rules/go.md"))
+	}
+}
+
+// Pins that are there and cannot be read stop every command that would
+// describe or change the mount, before it changes anything. status, check,
+// audit and inspect used to describe a pinned source at its default branch
+// and say nothing, and an update that put a file back wrote a lock naming
+// that branch's commit for files that came from the pin.
+func TestE2ENothingCarriesOnWithoutPinsItCannotRead(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	work, url := env.remoteSource("team", map[string]string{
+		"csaw.yml":    "backend:\n  include:\n    - rules/**\n",
+		"rules/go.md": "rule at v1",
+	})
+	runGit(t, work, "tag", "v1")
+	runGit(t, work, "push", "-q", "origin", "v1")
+	env.pushSource(work, map[string]string{"rules/go.md": "rule after v1"}, "move on")
+	env.run("source", "add", "team", url)
+	env.run("pin", "team@v1")
+	env.run("use", "team/backend", "--tools", "claude")
+	if got := env.readFile(".claude/rules/go.md"); got != "rule at v1" {
+		t.Fatalf("mounted rule = %q, want the pinned one", got)
+	}
+	lockBefore := env.readFile(".csaw/lock.yml")
+
+	pins := filepath.Join(env.projectDir, ".csaw-stash", "pins.json")
+	if err := os.WriteFile(pins, []byte(`{"pins": [{"source": "team", "ref": "v1"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Something for an update to put back, so that it would write the lock.
+	if err := os.Remove(filepath.Join(env.projectDir, ".claude", "rules", "go.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"status"}, {"status", "--json"}, {"check"}, {"audit"}, {"inspect"},
+		{"update"}, {"sync"}, {"use", "team/backend", "--tools", "claude"}, {"mount", "--restore"},
+		{"pin", "team@v1"}, {"unpin", "team"},
+	} {
+		_, err := env.runAllowError(args...)
+		if err == nil {
+			t.Errorf("csaw %s ran without the pins", strings.Join(args, " "))
+			continue
+		}
+		for _, want := range []string{"cannot read this project's pins", ".csaw-stash/pins.json does not parse", "csaw pin <source>@<ref>"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("csaw %s: error = %v, want it to say %q", strings.Join(args, " "), err, want)
+			}
+		}
+	}
+	if env.fileExists(".claude/rules/go.md") {
+		t.Errorf("a command put the rule back without the pins: %q", env.readFile(".claude/rules/go.md"))
+	}
+	if got := env.readFile(".csaw/lock.yml"); got != lockBefore {
+		t.Errorf("the lock was rewritten without the pins:\n%s\nwas:\n%s", got, lockBefore)
+	}
+
+	// Taking the mount out never needs them.
+	if out, err := env.runAllowError("unmount"); err != nil {
+		t.Fatalf("csaw unmount: %v\n%s", err, out)
 	}
 }

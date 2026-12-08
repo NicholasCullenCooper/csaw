@@ -130,3 +130,24 @@ func TestReadWillNotReadPinsThroughALink(t *testing.T) {
 		}
 	}
 }
+
+// Pins that do not parse are an error that names the file and says what to
+// do, never an empty list.
+func TestReadSaysWhichFileDoesNotParse(t *testing.T) {
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(PinStatePath(project)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(PinStatePath(project), []byte(`{"pins": [`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, err := Read(project)
+	if err == nil || len(state.Pins) != 0 {
+		t.Fatalf("Read = %v, %v; want an error", state.Pins, err)
+	}
+	for _, want := range []string{"cannot read this project's pins", ".csaw-stash/pins.json does not parse", "csaw pin <source>@<ref>"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to say %q", err, want)
+		}
+	}
+}

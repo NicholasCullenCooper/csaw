@@ -54,7 +54,10 @@ func BuildSummary(ctx context.Context, projectRoot string, paths runtime.Paths, 
 		mounted = drift.InspectLinks(links)
 	}
 
-	pinState, _ := pinning.Read(projectRoot)
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return Summary{}, err
+	}
 
 	// Load per-source protected paths
 	protected := map[string][]string{}

@@ -768,3 +768,63 @@ func TestClearingMountStateDoesNotDeleteThroughALinkedStash(t *testing.T) {
 		t.Fatalf("a file outside the project was deleted: %v", err)
 	}
 }
+
+// On a disk that does not tell upper case from lower, a folder named under
+// another spelling is the same folder, and a file in it is inside. Only the
+// spelling was compared, so a source registered as Team and recorded as
+// team had its own files refused.
+func TestRegularFileInsideKnowsAFolderUnderAnotherSpelling(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "Team")
+	for _, dir := range []string{filepath.Join(root, "rules"), filepath.Join(root, ".git")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{filepath.Join(root, "rules", "go.md"), filepath.Join(root, ".git", "config")} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := filepath.Join(base, "team")
+
+	if _, err := os.Stat(other); err != nil {
+		// This disk tells them apart: a folder of that name is another
+		// folder, and a file in Team is not in it.
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, inside, err := RegularFileInside(other, filepath.Join(root, "rules", "go.md")); err != nil || inside {
+			t.Fatalf("a file in Team, asked of the separate folder team: inside = %v, err = %v; want it outside", inside, err)
+		}
+		return
+	}
+
+	if _, inside, err := RegularFileInside(other, filepath.Join(root, "rules", "go.md")); err != nil || !inside {
+		t.Fatalf("a file in Team, asked of the same folder spelled team: inside = %v, err = %v; want it inside", inside, err)
+	}
+	if _, inside, err := RegularFileInside(root, filepath.Join(other, "RULES", "go.md")); err != nil || !inside {
+		t.Fatalf("a file spelled team/RULES, asked of Team: inside = %v, err = %v; want it inside", inside, err)
+	}
+	// git's own files stay out under any spelling.
+	if _, inside, err := RegularFileInside(other, filepath.Join(root, ".git", "config")); err != nil || inside {
+		t.Fatalf("the folder's .git/config under another spelling: inside = %v, err = %v; want it kept out", inside, err)
+	}
+	if _, inside, err := RegularFileInside(other, filepath.Join(root, ".GIT", "config")); err != nil || inside {
+		t.Fatalf("the folder's .GIT/config under another spelling: inside = %v, err = %v; want it kept out", inside, err)
+	}
+	// A folder beside it is still outside.
+	beside := filepath.Join(base, "elsewhere")
+	if err := os.MkdirAll(beside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(beside, "secret"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, inside, err := RegularFileInside(other, filepath.Join(beside, "secret")); err != nil || inside {
+		t.Fatalf("a file beside the folder: inside = %v, err = %v; want it outside", inside, err)
+	}
+}

@@ -171,6 +171,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	if err := refuseNewerLock(projectRoot); err != nil {
 		return err
 	}
+	if err := requirePins(projectRoot); err != nil {
+		return err
+	}
 
 	paths, err := runtime.ResolvePaths()
 	if err != nil {
