@@ -340,6 +340,9 @@ type DivergedSourceError struct {
 	Path   string
 	Ahead  int
 	Behind int
+	// Upstream is the remote branch the checkout follows, as git names
+	// it (origin/main); empty when git would not say.
+	Upstream string
 }
 
 func (e *DivergedSourceError) Error() string {
@@ -475,7 +478,8 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	ahead := parseCount(aheadStr)
 
 	if ahead > 0 && behind > 0 {
-		return &DivergedSourceError{Source: name, Path: checkout, Ahead: ahead, Behind: behind}
+		upstream, _ := m.Git.Run(ctx, checkout, "rev-parse", "--abbrev-ref", "@{u}")
+		return &DivergedSourceError{Source: name, Path: checkout, Ahead: ahead, Behind: behind, Upstream: strings.TrimSpace(upstream)}
 	}
 
 	if behind == 0 {

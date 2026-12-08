@@ -59,7 +59,7 @@ func newPullCommand() *cobra.Command {
 				if errors.As(r.Err, &dirtyErr) {
 					output.Warnf("%s has uncommitted changes (use --stash)", r.Source)
 				} else if errors.As(r.Err, &divErr) {
-					output.Warnf("%s has diverged (%d local, %d remote commits)", divErr.Source, divErr.Ahead, divErr.Behind)
+					sayDiverged(cmd, divErr)
 				} else {
 					output.Errorf("%s: %v", r.Source, r.Err)
 				}
@@ -147,18 +147,56 @@ func handlePullError(cmd *cobra.Command, err error) error {
 	switch {
 	case errors.As(err, &dirtyErr):
 		output.Warnf("%s has uncommitted changes", dirtyErr.Source)
-		fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Commit:", "cd "+dirtyErr.Path+" && git add -A && git commit -m \"...\""))
+		fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Commit:", "cd "+shellQuote(dirtyErr.Path)+" && git add -A && git commit -m \"...\""))
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Or stash:", "csaw pull "+dirtyErr.Source+" --stash"))
 		return fmt.Errorf("pull aborted for %s", dirtyErr.Source)
 
 	case errors.As(err, &divErr):
-		output.Warnf("%s has diverged (%d local, %d remote commits)", divErr.Source, divErr.Ahead, divErr.Behind)
-		fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Resolve:", "cd "+divErr.Path+" && git pull --rebase"))
+		sayDiverged(cmd, divErr)
 		return fmt.Errorf("pull aborted for %s", divErr.Source)
 
 	default:
 		return err
 	}
+}
+
+// sayDiverged says what a source needs when its checkout and its remote
+// each hold commits the other lacks. csaw picks neither side, since one
+// way out drops commits: when the commits here are the reader's own they
+// go on top of the remote's, and when the remote's history was rewritten
+// the commits here are the ones it dropped.
+func sayDiverged(cmd *cobra.Command, err *sources.DivergedSourceError) {
+	output.Warnf("%s has diverged (%d local, %d remote commits)", err.Source, err.Ahead, err.Behind)
+	out := cmd.OutOrStdout()
+	dir := shellQuote(err.Path)
+	upstream := err.Upstream
+	if upstream == "" {
+		upstream = "'@{u}'"
+	}
+	fmt.Fprintf(out, "\n  %s\n", tui.HintLine("Commits of yours there:", "cd "+dir+" && git pull --rebase, then csaw push "+err.Source))
+	fmt.Fprintf(out, "  %s\n\n", tui.HintLine("None of yours (the remote's history was rewritten):", "cd "+dir+" && git reset --hard "+upstream+", which drops the "+pluralize("commit", err.Ahead)+" that "+isOrAre(err.Ahead)+" only there"))
+}
+
+// shellQuote wraps a path in quotes when a shell would split it or read
+// something else into it. Double quotes where they are enough, since
+// cmd.exe, PowerShell and sh all take them and they keep a Windows
+// path's backslashes; single quotes when the path holds a character
+// that still means something inside double quotes.
+func shellQuote(path string) string {
+	if !strings.ContainsAny(path, " \t'\"$&;()<>|*?[]#~`") {
+		return path
+	}
+	if !strings.ContainsAny(path, "\"$`") {
+		return `"` + path + `"`
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+func isOrAre(count int) string {
+	if count == 1 {
+		return "is"
+	}
+	return "are"
 }
 
 // printStaleAfterPull tells the user when a pull left mounted copies behind

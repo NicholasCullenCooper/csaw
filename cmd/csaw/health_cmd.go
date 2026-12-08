@@ -105,6 +105,14 @@ version is wanted, and a newer one is an update on offer.
 			}
 
 			output.Successf("%d files healthy", report.Summary.Mounted)
+			if report.Lock.State == inspect.LockDiffers {
+				// Every file is what its source holds, and the lock
+				// describes something else: a branch with an older
+				// lock was checked out, say. status and audit say so;
+				// check must not read as all clear beside them.
+				ways := len(report.Lock.Differences)
+				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%s describes a different mount (%d %s; csaw audit lists them): csaw sync restores what it describes, csaw update moves it to this", report.Lock.Path, ways, pluralize("difference", ways))))
+			}
 			if gone := report.GoneFromSource(); settled && report.Summary.Behind-gone > 0 {
 				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and have a newer version in their source; csaw update moves the project and the lock forward", report.Summary.Behind-gone)))
 			}
@@ -299,7 +307,13 @@ func newDiffCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "diff <path>",
 		Short: "Show how a mounted file differs from its source",
-		Args:  cobra.ExactArgs(1),
+		Long: `Show how a mounted file differs from its source, as git diff prints it.
+
+Lines marked - are the mounted file's and lines marked + are the source's,
+so the diff reads as what taking the source's version would change: for a
+file that is behind, what csaw update brings; for one you edited, your edit
+shows as the - lines.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
 			if _, err := os.Lstat(target); err != nil {

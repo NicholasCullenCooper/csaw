@@ -13,7 +13,7 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw source list` | List registered sources. |
 | `csaw source remove <name>` | Unregister a source. |
 | `csaw source clone <name> <dir>` | Clone a remote source to `<dir>` and switch the source to that working copy. |
-| `csaw pull [source]` | Update remote sources. Flag: `--stash` to stash uncommitted changes in the checkout first. |
+| `csaw pull [source]` | Update remote sources. Flag: `--stash` to stash uncommitted changes in the checkout first. A checkout that holds commits its remote lacks while the remote holds commits it lacks has diverged: csaw moves nothing and prints the command for each way out. |
 | `csaw push [source]` | Commit and push changes in a source. Flag: `-m <message>`. With no source, pushes the only one with changes. |
 | `csaw fork <source/path>` | Copy a file into another source. Flag: `--into <source>` (default: `default_fork_target`). Refuses protected files, and a file that is a link out of its source. |
 | `csaw promote <source>/skills/experimental/<name>` | Move a skill from `skills/experimental/` to `skills/`. |
@@ -56,9 +56,9 @@ Flags shared by `use` and `mount`:
 |---|---|
 | `csaw status` | Sources, what is mounted and for which tools, how the mount relates to the lock, drift counts, the commit mounted files came from next to each checkout's current commit, and uncommitted edits in source checkouts. Flag: `--json`. |
 | `csaw inspect` | Sources, pins, and every mounted file grouped by source and kind. Flag: `--source <name>`. |
-| `csaw check` | List mounted files that are edited, missing, broken, or behind their source. Exits non-zero if any needs attention; a file that is only behind does not when a committed lock matches the mount. Flag: `--json` (same exit status). |
+| `csaw check` | List mounted files that are edited, missing, broken, or behind their source. Exits non-zero if any needs attention; a file that is only behind does not when a committed lock matches the mount. When every file is healthy and the lock describes a different mount (a branch with an older lock was checked out, say) it says so and still exits zero; `csaw audit` is the command that fails on that. Flag: `--json` (same exit status). |
 | `csaw update` | Refresh missing and stale files, re-merge missing hooks, and merge again the hooks of a source whose `hooks/hooks.json` changed; never overwrites edits. A copy that already holds what its source holds is recorded as current. Rewrites the lock when it changes anything, also when it fails part-way. When the hooks it takes out were the last thing mounted, it leaves the project as `csaw unmount` does: its records go, and so does a lock that is not committed. For a mount of links, which has nothing to refresh, it moves the lock and the commit on record to what the sources hold now. It adds no file and removes none: it names the files that are new in a source since the mount and that a mounted profile covers, and the files whose source file is gone, and gives the command for both (`csaw use <profile>`). It fetches nothing to find them, and a source with no commit on record (a plain folder) is not asked. |
-| `csaw diff <path>` | Unified diff of a mounted file against its source. |
+| `csaw diff <path>` | Unified diff of a mounted file against its source. Lines marked `-` are the mounted file's and lines marked `+` the source's, so it reads as what taking the source's version would change; an edit of yours shows as the `-` lines. |
 | `csaw audit [path]` | Check the mounted context against `.csaw/policy.yml`. Flags: `--lock` (check `.csaw/lock.yml` against the policy instead, without looking at any mount, sources, or network), `--strict` (fail on warnings), `--json`, `--init` (write a starter policy), `--force` (with `--init`, overwrite). |
 
 ### MCP, vendoring, and export

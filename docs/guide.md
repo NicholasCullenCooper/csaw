@@ -197,7 +197,7 @@ csaw pull            # update remote sources (local sources need nothing)
 csaw status          # where the project stands
 csaw check           # list what is behind, edited, or missing
 csaw update          # refresh stale and missing files; never touches your edits
-csaw diff AGENTS.md  # see how a mounted file differs from its source
+csaw diff AGENTS.md  # how a mounted file differs from its source (- mounted, + source)
 ```
 
 | `csaw check` says | Meaning | What to do |
@@ -660,4 +660,5 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | `csaw audit` reports `lock.untracked` | The policy requires a committed lock: `git add -f .csaw/lock.yml` and commit |
 | `csaw audit` reports `lock.tracking_unknown` | The policy requires a committed lock and git couldn't be asked. Run the audit in a git checkout of the project, with git installed |
 | `csaw audit` reports `lock.unmounted` | Nothing is mounted yet: `csaw sync` |
+| `csaw pull` says a source has diverged | The checkout has commits its remote does not, and the remote has commits the checkout does not. csaw moves nothing, because one way out drops commits. If you committed in the checkout, put your commits on top of the remote's: `git pull --rebase` there, then `csaw push <source>`. If you did not, the remote's history was rewritten (someone force-pushed), and the commits in your checkout are the ones it dropped: `git reset --hard origin/<branch>` there takes the remote's. `csaw pull` prints both commands with the directory filled in |
 | `csaw pull` says a source has uncommitted changes | You edited the checkout: `csaw push <source>` to share the edit, or `csaw pull --stash` to set it aside |
