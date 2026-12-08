@@ -1,6 +1,6 @@
 {
   "$schema_version": 8,
-  "updated_at": "2026-09-28",
+  "updated_at": "2026-12-07",
   "scope_notes": "Per-tool projection map: filesystem paths each AI coding tool reads, by kind, at project and user scope. csaw projects for Claude Code and Codex only (scope decision 2026-09-28); every other tool here is research kept for reference and marked csaw_in_code: false. This file documents what tools READ. What csaw WRITES is decided by the Go ToolRegistry in internal/mount/tools.go and rendered into tool-projection.md by cmd/tools-gen; a test asserts every directory csaw reads or writes for a supported tool is documented here. Per-tool checked_at records when the research was last verified.",
   "confidence_legend": {
     "verified": "Read directly from official tool docs.",
@@ -214,7 +214,7 @@
             "~/.codex/AGENTS.override.md"
           ],
           "format": "markdown",
-          "notes": "AGENTS.override.md wins at home level.",
+          "notes": "AGENTS.override.md wins over AGENTS.md in the same folder, at home level and in the project. Read from the project root (the nearest folder with .git) down to the working directory, up to project_doc_max_bytes in all (32 KiB unless set), and not at all in an untrusted project. Read from the source at rust-v0.174.0 on 2026-12-07 (codex-rs/core/src/agents_md.rs); not run.",
           "confidence": "verified",
           "sources": [
             "https://developers.openai.com/codex/guides/agents-md"
@@ -287,7 +287,7 @@
             "oauth_resource"
           ],
           "per_tool_config": "[mcp_servers.X.tools.specific_tool] with approval_mode",
-          "notes": "MCP ONLY in config.toml. Closest .codex/config.toml wins.",
+          "notes": "MCP ONLY in config.toml. Closest .codex/config.toml wins. An env value reaches the server as written: no $VAR or ${env:VAR} form is expanded, and a variable is passed from the user's environment by naming it in env_vars. A literal bearer_token is refused by Codex itself; bearer_token_env_var names the variable. Read from the source at rust-v0.174.0 on 2026-12-07 (codex-rs/config/src/mcp_types.rs, codex-rs/rmcp-client/src/utils.rs); not run.",
           "confidence": "verified",
           "sources": [
             "https://developers.openai.com/codex/config-reference"
@@ -302,12 +302,13 @@
             "~/.codex/hooks.json"
           ],
           "format": "json",
-          "notes": "Same JSON shape as Claude Code hooks; 12 events (PreToolUse, PostToolUse, PermissionRequest, PreCompact, PostCompact, UserPromptSubmit, SubagentStart, SubagentStop, Stop, SessionStart, SessionEnd, Interrupt); handler types command and mcp_tool. Commands run in the session cwd; docs recommend resolving from the git root. Non-managed hooks are trusted by hash and re-reviewed when they change. csaw merges owned groups into .codex/hooks.json and copies scripts to .codex/hooks/scripts/.",
+          "notes": "Same JSON shape as Claude Code hooks; 14 events (PreModelRequest, PostModelRequest, PreToolUse, PostToolUse, PermissionRequest, PreCompact, PostCompact, UserPromptSubmit, SubagentStart, SubagentStop, Stop, SessionStart, SessionEnd, Interrupt); handler types command and mcp_tool (prompt and agent parse and are skipped as not supported yet). The file is read strictly: an unknown top-level key, a handler with no or an unknown type, or a field of the wrong kind fails the whole file, and no hook in it loads. Commands run in the session cwd; docs recommend resolving from the git root. A non-managed hook runs only once its user has trusted it; trust is kept per hook by its place in the file (path, event, group index, handler index) with a hash of the declaration, so a hook that changes or moves is reviewed again, and --dangerously-bypass-hook-trust skips the review. In a linked git worktree the hook declarations come from the matching .codex folder of the main checkout. Project hooks load only in trusted projects. Events, handler fields, trust and worktree behaviour read from the source at rust-v0.174.0 on 2026-12-07 (codex-rs/protocol/src/hooks.rs, codex-rs/config/src/hook_config.rs, codex-rs/hooks/src/engine/discovery.rs, codex-rs/config/src/loader/mod.rs); not run. csaw merges owned groups into .codex/hooks.json, leaves out a handler Codex could not read, and copies scripts to .codex/hooks/scripts/.",
           "confidence": "verified",
           "sources": [
-            "https://learn.chatgpt.com/docs/hooks"
+            "https://learn.chatgpt.com/docs/hooks",
+            "https://github.com/openai/codex/tree/rust-v0.174.0/codex-rs"
           ],
-          "checked_at": "2026-09-28"
+          "checked_at": "2026-12-07"
         },
         "memory": {
           "confidence": "unsupported"

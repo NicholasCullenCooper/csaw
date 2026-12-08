@@ -265,6 +265,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 	if err != nil {
 		return mount.Result{}, nil, err
 	}
+	codexHooksBefore := codexHooksNow(projectRoot)
 	var kept []string
 	replacedEarlier := false
 	if len(current.Entries) > 0 {
@@ -289,6 +290,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		return result, nil, partWayError(err, result, replacedEarlier)
 	}
 	reportMountNotes(result)
+	reportHookNotes(projectRoot, result, codexHooksBefore)
 	return result, append(kept, result.KeptModified...), nil
 }
 

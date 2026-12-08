@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,6 +54,11 @@ type Target struct {
 	// ScriptCommand turns a registry-relative script path ("scripts/x.sh")
 	// into the command string the tool should run.
 	ScriptCommand func(rel string) string
+	// Fit, when set, holds a handler to what the tool can read. It returns
+	// the handler to write, or why it cannot be written. A tool that reads
+	// its hooks file strictly drops the whole file over one handler it
+	// cannot read, the user's own hooks with it.
+	Fit func(handler map[string]any) (fitted map[string]any, problem string)
 }
 
 var claudeEvents = set(
@@ -65,12 +71,15 @@ var claudeEvents = set(
 )
 
 var codexEvents = set(
-	"PreToolUse", "PostToolUse", "PermissionRequest", "PreCompact", "PostCompact", "UserPromptSubmit",
-	"SubagentStart", "SubagentStop", "Stop", "SessionStart", "SessionEnd", "Interrupt",
+	"PreModelRequest", "PostModelRequest", "PreToolUse", "PermissionRequest", "PostToolUse",
+	"PreCompact", "PostCompact", "SessionStart", "SessionEnd", "UserPromptSubmit",
+	"SubagentStart", "SubagentStop", "Stop", "Interrupt",
 )
 
-// Targets maps tool keys to their hook files. Verified against vendor docs
-// on 2026-09-28 (Claude Code hooks reference; Codex hooks reference).
+// Targets maps tool keys to their hook files. Claude Code: its hooks
+// reference, 2026-09-28. Codex: its source at rust-v0.174.0, read on
+// 2026-12-07 (the events and handler fields in codex-rs/protocol/src/hooks.rs,
+// the file in codex-rs/config/src/hook_config.rs).
 var Targets = map[string]Target{
 	"claude": {
 		Name:       "claude",
@@ -93,6 +102,7 @@ var Targets = map[string]Target{
 		ScriptCommand: func(rel string) string {
 			return `"$(git rev-parse --show-toplevel)"/.codex/hooks/` + rel
 		},
+		Fit: fitCodex,
 	},
 }
 
@@ -181,7 +191,16 @@ func Plan(cfg Config, target Target) (owned Config, notes []string) {
 					notes = append(notes, fmt.Sprintf("%s: %s hook type %q is not supported by %s; skipped", target.Path, event, kind, target.Name))
 					continue
 				}
-				handlers = append(handlers, rewriteScript(handler, target))
+				handler = rewriteScript(handler, target)
+				if target.Fit != nil {
+					fitted, problem := target.Fit(handler)
+					if problem != "" {
+						notes = append(notes, fmt.Sprintf("%s: a %s hook was skipped: %s, and %s would not read the file with it in", target.Path, event, problem, target.Name))
+						continue
+					}
+					handler = fitted
+				}
+				handlers = append(handlers, handler)
 			}
 			if len(handlers) == 0 {
 				continue
@@ -190,6 +209,96 @@ func Plan(cfg Config, target Target) (owned Config, notes []string) {
 		}
 	}
 	return owned, notes
+}
+
+// fitCodex holds a handler to what Codex reads. Codex parses hooks.json
+// strictly: a handler with no "type", or with a field of the wrong kind,
+// fails the whole file, and then none of its hooks load. A handler that
+// names no type is a command hook to csaw, and is written as one. Fields
+// Codex does not know are left in; it ignores them.
+func fitCodex(handler map[string]any) (map[string]any, string) {
+	out := make(map[string]any, len(handler)+1)
+	for key, value := range handler {
+		out[key] = value
+	}
+	kind := handlerType(out)
+	out["type"] = kind
+
+	text := func(key string, required bool) string {
+		value, present := out[key]
+		if !present || value == nil {
+			if required {
+				return fmt.Sprintf("it has no %q", key)
+			}
+			return ""
+		}
+		if _, ok := value.(string); !ok {
+			return fmt.Sprintf("%q is not text", key)
+		}
+		return ""
+	}
+	count := func(key string) string {
+		value, present := out[key]
+		if !present || value == nil {
+			return ""
+		}
+		number, ok := value.(float64)
+		if !ok || number < 0 || number != math.Trunc(number) {
+			return fmt.Sprintf("%q is not a whole number", key)
+		}
+		return ""
+	}
+	checks := []string{text("statusMessage", false), count("timeout"), count("additionalContextLimit")}
+	if value, present := out["onFailure"]; present && value != nil && value != "continue" && value != "block" {
+		checks = append(checks, `"onFailure" is neither "continue" nor "block"`)
+	}
+	switch kind {
+	case "command":
+		checks = append(checks, text("command", true), text("commandWindows", false), text("command_windows", false))
+		if value, present := out["async"]; present {
+			if _, ok := value.(bool); !ok {
+				checks = append(checks, `"async" is neither true nor false`)
+			}
+		}
+	case "mcp_tool":
+		checks = append(checks, text("server", true), text("tool", true))
+		if value, present := out["input"]; present {
+			input, ok := value.(map[string]any)
+			switch {
+			case !ok:
+				checks = append(checks, `"input" is not an object`)
+			case holdsNull(input):
+				checks = append(checks, `"input" holds a null`)
+			}
+		}
+	}
+	for _, problem := range checks {
+		if problem != "" {
+			return nil, problem
+		}
+	}
+	return out, ""
+}
+
+// holdsNull reports whether a JSON value has a null anywhere in it.
+func holdsNull(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		for _, item := range typed {
+			if holdsNull(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if holdsNull(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rewriteScript points a "scripts/..." command at the tool's copied script.
@@ -213,6 +322,38 @@ func rewriteScript(handler map[string]any, target Target) map[string]any {
 	}
 	out["command"] = rewritten
 	return out
+}
+
+// ScriptsCalled returns where in a project the scripts are that planned
+// hooks call: the files rewriteScript pointed their commands at, sorted,
+// each once. A command that does not start with a copied script is not
+// listed.
+func ScriptsCalled(owned Config, target Target) []string {
+	if target.ScriptCommand == nil || target.ScriptsDir == "" {
+		return nil
+	}
+	prefix := target.ScriptCommand("scripts/")
+	seen := map[string]bool{}
+	for _, groups := range owned.Hooks {
+		for _, group := range groups {
+			for _, handler := range group.Hooks {
+				command, ok := handler["command"].(string)
+				if !ok || !strings.HasPrefix(command, prefix) {
+					continue
+				}
+				name, _, _ := strings.Cut(strings.TrimPrefix(command, prefix), " ")
+				if name != "" {
+					seen[target.ScriptsDir+"/"+name] = true
+				}
+			}
+		}
+	}
+	paths := make([]string, 0, len(seen))
+	for path := range seen {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // Encode renders an owned config as compact JSON for storage in mount state.
@@ -378,6 +519,29 @@ func Inspect(path string, owned Config) (present int, missing int, err error) {
 		}
 	}
 	return present, missing, nil
+}
+
+// TargetAt returns the tool whose hooks file is at path in a project.
+func TargetAt(path string) (Target, bool) {
+	for _, target := range Targets {
+		if target.Path == path {
+			return target, true
+		}
+	}
+	return Target{}, false
+}
+
+// Declared returns the hooks a tool's file holds, each event's groups in
+// the order they stand, as text that is the same for the same hooks however
+// the file is laid out. It is "" for a file that is not there or cannot be
+// read. Two readings that differ mean a tool that tracks hooks by where
+// they stand, as Codex does, sees a hook that is new or changed.
+func Declared(path string) string {
+	doc, exists, err := readDoc(path)
+	if err != nil || !exists {
+		return ""
+	}
+	return canonical(hooksObject(doc))
 }
 
 func readDoc(path string) (map[string]any, bool, error) {

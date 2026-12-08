@@ -132,12 +132,19 @@ func newUpdateCommand() *cobra.Command {
 			// An update that fails part-way has still refreshed files, and
 			// the lock is brought up to date for those before the error
 			// is reported.
+			codexHooksBefore := codexHooksNow(projectRoot)
 			result, statuses, err := mount.Repair(projectRoot)
-			if err != nil && result.Linked == 0 {
+			// Hooks taken out because their source no longer gives the
+			// tool any are a change to the mount as well.
+			changed := result.Linked + result.Removed
+			if err != nil && changed == 0 {
 				return err
 			}
 			repairErr := err
-			if result.Linked > 0 {
+			for _, note := range result.Notes {
+				output.Warnf("%s", note)
+			}
+			if changed > 0 {
 				// The refreshed files now come from where their sources
 				// stand today, so that is what the lock should say.
 				if manager, err := newSourcesManager(); err == nil {
@@ -152,6 +159,7 @@ func newUpdateCommand() *cobra.Command {
 			if repairErr != nil {
 				return repairErr
 			}
+			reportHookNotes(projectRoot, result, codexHooksBefore)
 
 			unresolved := 0
 			for _, status := range statuses {
@@ -160,13 +168,16 @@ func newUpdateCommand() *cobra.Command {
 				}
 			}
 
-			if result.Linked == 0 && unresolved == 0 {
+			if changed == 0 && unresolved == 0 {
 				output.Infof("all mounted files are already up to date")
 				return nil
 			}
 
 			if result.Linked > 0 {
 				output.Successf("refreshed %d mounted file(s)", result.Linked)
+			}
+			if result.Removed > 0 {
+				output.Successf("took csaw's hooks out of %d file(s): the source no longer has any the tool can run", result.Removed)
 			}
 			if unresolved > 0 {
 				output.Warnf("%d file(s) left untouched", unresolved)

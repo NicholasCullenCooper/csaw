@@ -281,6 +281,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	var setAside map[string]bool
 	var keptEdits []string
 	replacedEarlier := false
+	codexHooksBefore := codexHooksNow(projectRoot)
 	// Records a stopped mount left for files it never wrote are settled
 	// before anything looks at the state.
 	if err := mount.Settle(projectRoot); err != nil {
@@ -345,6 +346,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	if line := nothingNewLine(result); line != "" {
 		output.Infof("%s", line)
 		reportMountNotes(result)
+		reportHookNotes(projectRoot, result, codexHooksBefore)
 		noteGitTrackedMounts(cmd, projectRoot, displayState)
 		return nil
 	}
@@ -386,6 +388,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 
 	fmt.Println(tui.MountPanel(displayFiles, sourceNames, stats, hints))
 	reportMountNotes(result)
+	reportHookNotes(projectRoot, result, codexHooksBefore)
 	noteGitTrackedMounts(cmd, projectRoot, displayState)
 	// An interactive run asks which tools to write for. An unattended one
 	// falls back to the neutral layout, and should say so: a Claude Code

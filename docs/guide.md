@@ -152,7 +152,7 @@ Where files land:
 | `hooks/scripts/*` | `.claude/hooks/scripts/` | `.codex/hooks/scripts/` |
 | `mcp/claude-code.json` | `.mcp.json` | none; see [MCP servers](#mcp-servers) |
 
-Codex has no folder for rules or agents. If Claude Code isn't among your tools, csaw skips `rules/` and `agents/` files and prints how many it skipped. Put anything Codex must follow in `AGENTS.md`.
+Codex has no folder for rules or agents. If Claude Code isn't among your tools, csaw skips `rules/` and `agents/` files and prints how many it skipped. Put anything Codex must follow in `AGENTS.md`. Codex reads at most 32 KiB of project instructions unless its `project_doc_max_bytes` is raised, and where an `AGENTS.override.md` sits beside `AGENTS.md` it reads that one instead.
 
 **If a file is already there** where csaw wants to write, and csaw did not put it there, csaw never deletes it:
 
@@ -191,7 +191,7 @@ csaw diff AGENTS.md  # see how a mounted file differs from its source
 | `protected-content-drift` | A protected file was edited | Delete it and `csaw update` |
 | `hooks-missing` | A hook csaw merged was removed | `csaw update` |
 
-`csaw update` refreshes files that are already mounted and rewrites the lock. If the profile now includes new files, or a file was removed from the source, run `csaw use <profile>` again.
+`csaw update` refreshes files that are already mounted and rewrites the lock. Merged hooks count as files here: when the source's `hooks/hooks.json` changes, the tool's hooks file is `stale` and `csaw update` merges the new hooks. If the profile now includes new files, or a file was removed from the source, run `csaw use <profile>` again.
 
 **With a committed lock, a newer version in the source is not a fault.** The lock says which version the project uses, so when the mount matches it, `csaw check` lists such files as `newer in source` and still exits zero, and `csaw audit` reports them inside `mount.healthy`. Taking the newer version is a decision someone makes with `csaw update`, and it shows up as a change to the lock. Without a committed lock nothing says which version is wanted, so `csaw check` reports `stale` and exits non-zero.
 
@@ -399,6 +399,8 @@ csaw sync
 
 `csaw unmount` in a worktree removes only that worktree's files.
 
+Codex is the exception for hooks: in a linked worktree it reads hook declarations from the main checkout, so hooks mounted only in the worktree do not run there. See [Hooks](#hooks).
+
 Worktrees share one exclude file, so csaw commands that change mounts take turns across all the worktrees of a repository. Agents can run `csaw sync` and `csaw unmount` in many worktrees at once; each waits for the one before it.
 
 ## Audit a project
@@ -466,7 +468,15 @@ Include `hooks/**` in the profile. On mount, csaw:
 - copies the scripts to `.claude/hooks/scripts/` and `.codex/hooks/scripts/`;
 - rewrites commands that start with `scripts/` to point at the copied scripts for each tool.
 
-Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added: a hook your file already had stays, even when the source brings the same one, and the file itself is deleted only if csaw created it. Mounting more with `--keep` replaces an earlier mount's hooks with the later one's, as it does for a file at the same path. Codex asks you to trust each new or changed hook once, and loads project hooks only in trusted projects.
+Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added: a hook your file already had stays, even when the source brings the same one, and the file itself is deleted only if csaw created it. Mounting more with `--keep` replaces an earlier mount's hooks with the later one's, as it does for a file at the same path.
+
+A hook is context like any other file of the source. When the source's `hooks/hooks.json` changes, `csaw check` shows each tool's hooks file as `stale`, and `csaw update` takes out the entries csaw merged before and puts in the new ones; your own entries stay. If the source no longer has a hook a tool can run, `csaw update` takes csaw's entries out of that tool's file and says so. `csaw update` takes changed files, not new ones: when the changed hooks call a script that was added to the source with them, it says which, and `csaw use <profile>` mounts it.
+
+**Codex and hooks.** Codex does three things with a project's hooks that csaw cannot do for you. They are read from Codex's source (`rust-v0.174.0`) and have not been tried in a running Codex:
+
+- **It asks before it runs a hook.** Codex runs a project hook only after you have trusted it, and asks again when the hook changes or moves within `.codex/hooks.json`. So each teammate gets a review prompt after their first `csaw sync`, and everyone gets one after an update that changed a hook. csaw says so whenever a command leaves that file with different hooks. Codex has a `--dangerously-bypass-hook-trust` flag for automation that already vets where its hooks come from; in CI, a policy with `allowed_sources` is that vetting. Codex loads project hooks only in trusted projects.
+- **One hook it cannot read stops all of them.** Codex reads `.codex/hooks.json` strictly: a handler with no `command`, a `timeout` that is not a whole number, or an `onFailure` other than `continue` or `block`, and it loads no hook from the file, yours included. csaw leaves such a hook out of Codex's file and names it in a note. Claude Code still gets it.
+- **A linked worktree uses the main checkout's hooks.** In a linked git worktree Codex takes hook declarations from the main checkout's `.codex/hooks.json`, not the worktree's. Mount in the main checkout too. csaw reminds you when it merges hooks in a linked worktree.
 
 ## MCP servers
 
@@ -480,7 +490,7 @@ csaw mcp sync codex --from team --apply    # write a marked section at the end o
 csaw mcp sync codex --remove               # remove that section
 ```
 
-`csaw mcp sync` runs separately from `csaw use` and `unmount`. It refuses literal secrets in token, key, or password fields; reference environment variables instead. Codex reads a project's `.codex/config.toml` only in trusted projects.
+`csaw mcp sync` runs separately from `csaw use` and `unmount`. It refuses literal secrets in token, key, or password fields. Give Codex the name of the environment variable instead: `env_vars = ["GITHUB_TOKEN"]` passes it to a command, and `bearer_token_env_var = "GITHUB_TOKEN"` gives an HTTP server its token. Codex hands an `env` value to the server exactly as written, so `"$GITHUB_TOKEN"` there is that text and not the variable; csaw warns when a fragment has one. Codex reads a project's `.codex/config.toml` only in trusted projects.
 
 ## Bring in an external catalog safely
 

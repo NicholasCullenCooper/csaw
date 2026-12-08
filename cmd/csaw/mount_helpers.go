@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/git"
+	"github.com/NicholasCullenCooper/csaw/internal/hooks"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
@@ -185,6 +186,51 @@ func mountNotes(result mount.Result) []string {
 	for _, replaced := range result.ReplacedHooks {
 		notes = append(notes, fmt.Sprintf("the hooks from %s in %s were taken out, and the hooks from %s put in. A hooks file holds one source's hooks at a time; to run both, keep them in one source's hooks/hooks.json",
 			replaced.From, replaced.RelativePath, replaced.By))
+	}
+	return notes
+}
+
+// codexHooksNow returns the hooks Codex's file in the project holds. A
+// command reads it before it changes anything and hands it to
+// reportHookNotes, which says something only when they are different
+// afterwards: mounting again takes csaw's hooks out and puts them back, and
+// that is no change to anyone reading the file.
+func codexHooksNow(projectRoot string) string {
+	path, err := workspace.ProjectPath(projectRoot, hooks.Targets["codex"].Path)
+	if err != nil {
+		return ""
+	}
+	return hooks.Declared(path)
+}
+
+// reportHookNotes says what a tool does with hooks csaw has just put in its
+// file that csaw cannot do for the user. before is codexHooksNow from
+// before the command changed anything.
+func reportHookNotes(projectRoot string, result mount.Result, before string) {
+	for _, note := range codexHookNotes(projectRoot, result.MergedHooks, before) {
+		output.Warnf("%s", note)
+	}
+}
+
+// codexHookNotes is what to know when hooks went into Codex's file and the
+// file now holds different hooks than it did. Codex runs a hook only once
+// its user has trusted that hook as it now reads and where it now stands,
+// and in a linked worktree it takes hook declarations from the main
+// checkout. Both are read from Codex's source at rust-v0.174.0.
+func codexHookNotes(projectRoot string, merged []string, before string) []string {
+	file := hooks.Targets["codex"].Path
+	found := false
+	for _, path := range merged {
+		if path == file {
+			found = true
+		}
+	}
+	if !found || codexHooksNow(projectRoot) == before {
+		return nil
+	}
+	notes := []string{fmt.Sprintf("Codex runs a hook only after you trust it. The next time it starts here it asks you to review the hooks in %s that are new or changed", file)}
+	if main, ok := workspace.MainWorktree(projectRoot); ok {
+		notes = append(notes, fmt.Sprintf("this is a linked worktree, and Codex takes a worktree's hooks from the main checkout, %s, not from here. Mount there as well for Codex to run them", main))
 	}
 	return notes
 }

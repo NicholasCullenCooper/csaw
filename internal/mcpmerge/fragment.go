@@ -24,6 +24,9 @@ type Fragment struct {
 	Target MergeTarget
 	// Servers are the MCP server entries in the order they appeared.
 	Servers []MCPServer
+	// Notes say what in the fragment the tool will not read the way its
+	// author seems to have meant.
+	Notes []string
 }
 
 // MCPServer is one [mcp_servers.<name>] entry from a fragment.
@@ -71,14 +74,18 @@ func ReadFragment(target MergeTarget, sourcePath, sourceName string) (Fragment, 
 
 	// Step 2 + 3: validate each server's body for literal secrets in
 	// sensitive-named fields (schema enforcement — see ValidateNoLiteralSecrets).
-	for name, raw := range mcpServers {
-		body, ok := raw.(map[string]interface{})
+	// Codex is the only target, so each table is held to what Codex reads.
+	var notes []string
+	for _, name := range sortedKeys(mcpServers) {
+		body, ok := mcpServers[name].(map[string]interface{})
 		if !ok {
 			return Fragment{}, fmt.Errorf("%s: [mcp_servers.%s] is not a table", sourcePath, name)
 		}
-		if err := ValidateNoLiteralSecrets(name, body); err != nil {
+		serverNotes, err := ValidateCodexServer(name, body)
+		if err != nil {
 			return Fragment{}, fmt.Errorf("%s: %w", sourcePath, err)
 		}
+		notes = append(notes, serverNotes...)
 	}
 
 	// Step 4: scan the file text to extract each entry's raw TOML chunk.
@@ -108,6 +115,7 @@ func ReadFragment(target MergeTarget, sourcePath, sourceName string) (Fragment, 
 		SourcePath: sourcePath,
 		Target:     target,
 		Servers:    servers,
+		Notes:      notes,
 	}, nil
 }
 

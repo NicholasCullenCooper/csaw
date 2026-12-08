@@ -593,6 +593,31 @@ func mustState(t *testing.T, project string) workspace.MountState {
 	return state
 }
 
+// plannedHooksEntry writes content as the hooks file of the source at
+// sourceDir and returns the merge entry a mount plans from it for tool.
+func plannedHooksEntry(t *testing.T, sourceDir string, tool string, content string) SourceEntry {
+	t.Helper()
+	file := filepath.Join(sourceDir, "hooks", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(sourceDir)
+	planned := planHookMerges(SourceEntry{
+		SourceName:    name,
+		RelativePath:  "hooks/hooks.json",
+		QualifiedPath: name + "/hooks/hooks.json",
+		FullPath:      file,
+		SourceRel:     "hooks/hooks.json",
+	}, []ToolSpec{ToolRegistry[tool]})
+	if len(planned) != 1 || planned[0].Content == "" {
+		t.Fatalf("the source's hooks gave %s nothing to merge: %#v", tool, planned)
+	}
+	return planned[0]
+}
+
 func TestApplyMergesHooksAndUnmountRemovesOnlyOwnedGroups(t *testing.T) {
 	root := t.TempDir()
 	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
@@ -602,13 +627,9 @@ func TestApplyMergesHooksAndUnmountRemovesOnlyOwnedGroups(t *testing.T) {
 	settings := filepath.Join(project, ".claude", "settings.local.json")
 	os.WriteFile(settings, []byte(`{"permissions":{"allow":["Bash(ls *)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}`), 0o644)
 
-	entry := SourceEntry{
-		SourceName:   "team",
-		RelativePath: ".claude/settings.local.json",
-		FullPath:     filepath.Join(root, "team", "hooks", "hooks.json"),
-		MergeHooks:   true,
-		Content:      `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard.sh"}]}]}}`,
-	}
+	// The entry is the one a mount plans from a source's hooks file.
+	entry := plannedHooksEntry(t, filepath.Join(root, "team"), "claude",
+		`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"guard.sh"}]}]}}`)
 	result, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictSkip})
 	if err != nil || result.Linked != 1 {
 		t.Fatalf("Apply() = %#v, err %v", result, err)
@@ -793,5 +814,163 @@ func TestApplyRestoresDisplacedOriginalWhenPlacingFails(t *testing.T) {
 	}
 	if len(manifest) != 0 {
 		t.Fatalf("stash manifest should be empty after the restore, got %#v", manifest)
+	}
+}
+
+// Repair makes merged hooks again from the source's hooks file as it is
+// now: the hooks merged before come out, the new ones go in, the project's
+// own stay, and the record says what is there.
+func TestRepairTakesChangedHooksFromTheSource(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	project := filepath.Join(root, "project")
+	os.MkdirAll(filepath.Join(project, ".git", "info"), 0o755)
+	os.MkdirAll(filepath.Join(project, ".codex"), 0o755)
+	target := filepath.Join(project, ".codex", "hooks.json")
+	os.WriteFile(target, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}`), 0o644)
+
+	sourceDir := filepath.Join(root, "team")
+	entry := plannedHooksEntry(t, sourceDir, "codex", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"first.sh"}]}]}}`)
+	if _, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictSkip}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+
+	next := plannedHooksEntry(t, sourceDir, "codex", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"second.sh"}]}]}}`)
+	statuses := drift.InspectMountState(project, mustState(t, project), linkmode.Detect())
+	if statuses[0].Issue != drift.IssueStale {
+		t.Fatalf("expected stale, got %#v", statuses[0])
+	}
+
+	repaired, after, err := Repair(project)
+	if err != nil || repaired.Linked != 1 || repaired.Removed != 0 {
+		t.Fatalf("Repair() = %#v, err %v", repaired, err)
+	}
+	if len(repaired.MergedHooks) != 1 || repaired.MergedHooks[0] != ".codex/hooks.json" {
+		t.Fatalf("MergedHooks = %v", repaired.MergedHooks)
+	}
+	if len(repaired.Sources) != 1 || repaired.Sources[0] != "team" {
+		t.Fatalf("Sources = %v", repaired.Sources)
+	}
+	if len(after) != 1 || !after[0].Healthy {
+		t.Fatalf("statuses after = %#v", after)
+	}
+	content, _ := os.ReadFile(target)
+	if !strings.Contains(string(content), "second.sh") || strings.Contains(string(content), "first.sh") || !strings.Contains(string(content), "mine.sh") {
+		t.Fatalf("the file should hold the new hook and the project's own:\n%s", content)
+	}
+	state := mustState(t, project)
+	if len(state.Entries) != 1 {
+		t.Fatalf("state = %#v", state.Entries)
+	}
+	record := state.Entries[0]
+	if record.Content != next.Content || record.ContentSHA256 != workspace.ContentSHA256([]byte(next.Content)) || record.Pending || record.CreatedFile {
+		t.Fatalf("record = %#v", record)
+	}
+
+	// A second run finds nothing to do.
+	again, _, err := Repair(project)
+	if err != nil || again.Linked != 0 || len(again.MergedHooks) != 0 {
+		t.Fatalf("second Repair() = %#v, err %v", again, err)
+	}
+
+	if _, err := Unmount(project, Selection{}); err != nil {
+		t.Fatalf("Unmount() error = %v", err)
+	}
+	content, _ = os.ReadFile(target)
+	if strings.Contains(string(content), "second.sh") || !strings.Contains(string(content), "mine.sh") {
+		t.Fatalf("unmount should take out the hook update merged and leave the project's:\n%s", content)
+	}
+}
+
+// When the source's hooks file gives the tool nothing it can run any more,
+// Repair takes csaw's hooks out and drops the record, and says why.
+func TestRepairTakesHooksOutWhenTheSourceGivesTheToolNone(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		note   string
+	}{
+		{"an event the tool lacks", `{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"first.sh"}]}]}}`, "Notification"},
+		{"a file that does not parse", `{"hooks":`, "hooks not projected"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+			project := filepath.Join(root, "project")
+			os.MkdirAll(filepath.Join(project, ".git", "info"), 0o755)
+			target := filepath.Join(project, ".codex", "hooks.json")
+
+			sourceDir := filepath.Join(root, "team")
+			entry := plannedHooksEntry(t, sourceDir, "codex", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"first.sh"}]}]}}`)
+			if _, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictSkip}); err != nil {
+				t.Fatalf("Apply() error = %v", err)
+			}
+			if err := os.WriteFile(entry.FullPath, []byte(tc.source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			repaired, after, err := Repair(project)
+			if err != nil || repaired.Removed != 1 || repaired.Linked != 0 || len(repaired.MergedHooks) != 0 {
+				t.Fatalf("Repair() = %#v, err %v", repaired, err)
+			}
+			if len(after) != 0 {
+				t.Fatalf("statuses after = %#v", after)
+			}
+			if !strings.Contains(strings.Join(repaired.Notes, "\n"), tc.note) {
+				t.Fatalf("notes should say why, got %q", repaired.Notes)
+			}
+			if _, err := os.Lstat(target); !os.IsNotExist(err) {
+				t.Fatalf("the file csaw made should be gone, Lstat err = %v", err)
+			}
+			if _, err := os.Lstat(filepath.Dir(target)); !os.IsNotExist(err) {
+				t.Fatalf("the folder csaw made should be gone, Lstat err = %v", err)
+			}
+			if state := mustState(t, project); len(state.Entries) != 0 {
+				t.Fatalf("state = %#v", state.Entries)
+			}
+			exclude, _ := os.ReadFile(filepath.Join(project, ".git", "info", "exclude"))
+			if strings.Contains(string(exclude), ".codex/hooks.json") {
+				t.Fatalf("git's exclude file still hides the path:\n%s", exclude)
+			}
+		})
+	}
+}
+
+// A source file that is gone gives nothing to plan from. What is merged
+// stays, and a hook someone deleted is put back as it was recorded.
+func TestRepairPutsBackRecordedHooksWhenTheirSourceIsGone(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	project := filepath.Join(root, "project")
+	os.MkdirAll(filepath.Join(project, ".git", "info"), 0o755)
+	target := filepath.Join(project, ".codex", "hooks.json")
+
+	entry := plannedHooksEntry(t, filepath.Join(root, "team"), "codex", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"first.sh"}]}]}}`)
+	if _, err := Apply(project, paths, []SourceEntry{entry}, staticResolver{action: ConflictSkip}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if err := os.Remove(entry.FullPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// With every hook in place there is nothing for Repair to do.
+	repaired, after, err := Repair(project)
+	if err != nil || repaired.Linked != 0 || repaired.Removed != 0 {
+		t.Fatalf("Repair() = %#v, err %v", repaired, err)
+	}
+	if len(after) != 1 || after[0].Issue != drift.IssueMissingSource || !after[0].SourceOnly() {
+		t.Fatalf("statuses after = %#v", after)
+	}
+
+	if err := os.WriteFile(target, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repaired, _, err = Repair(project)
+	if err != nil || repaired.Linked != 1 {
+		t.Fatalf("Repair() after the hook was deleted = %#v, err %v", repaired, err)
+	}
+	if content, _ := os.ReadFile(target); !strings.Contains(string(content), "first.sh") {
+		t.Fatalf("the recorded hook should be back:\n%s", content)
 	}
 }

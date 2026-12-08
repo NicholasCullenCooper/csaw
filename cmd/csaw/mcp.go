@@ -129,6 +129,9 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 			if err != nil {
 				return err
 			}
+			for _, note := range frag.Notes {
+				output.Warnf("%s", note)
+			}
 
 			plan, err := mcpmerge.PlanMerge(target, projectRoot, frag)
 			if err != nil {

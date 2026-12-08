@@ -193,14 +193,14 @@ A top-level key that is none of the above is reported as `policy.unknown_key` an
 
 | Detail | Meaning |
 |---|---|
-| `missing-source` | The recorded source file no longer exists. Reported as `mount.stale` when the project's copy is intact, and not at all when a committed lock matches the mount. |
+| `missing-source` | The recorded source file no longer exists. Reported as `mount.stale` when the project's copy is intact, or every merged hook is still in the tool's hooks file, and not at all when a committed lock matches the mount. |
 | `missing-link` | The project path recorded in mount state no longer exists. |
 | `replaced-link` | The project path exists but is no longer the expected csaw-managed link. |
 | `drifted-link` | The project path is a link, but it points somewhere other than the recorded source. |
 | `protected-content-drift` | A protected mounted file no longer matches the SHA-256 hash recorded at mount time. |
 | `missing-file` | A copied or generated file recorded in mount state no longer exists. |
 | `replaced-file` | The project path exists but is no longer a regular file. |
-| `stale` | The source changed since the copy was made and the copy is untouched; `csaw update` refreshes it. Reported as `mount.stale`, or counted under `mount.healthy` when a committed lock matches the mount. |
+| `stale` | The source changed since the copy was made and the copy is untouched; `csaw update` refreshes it. Also reported for a tool's hooks file when the source's `hooks/hooks.json` now gives that tool other hooks than the ones merged. Reported as `mount.stale`, or counted under `mount.healthy` when a committed lock matches the mount. |
 | `modified-locally` | The project copy was edited after csaw wrote it; csaw never overwrites it. |
 | `stale-and-modified` | Both the source and the project copy changed. |
 | `unreadable` | The project file could not be hashed. |

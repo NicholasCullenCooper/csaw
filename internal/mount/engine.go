@@ -56,6 +56,9 @@ type Result struct {
 	// hooks an earlier mount had merged from another source and put this
 	// one's in. A file holds one source's hooks at a time.
 	ReplacedHooks []HooksReplaced
+	// MergedHooks lists the hooks files this run put hooks into, by path
+	// in the project. A file that already held them all is not listed.
+	MergedHooks []string
 	// KeptModified lists files a user edited after csaw placed them; unmount
 	// preserves them under .csaw-stash/modified/ instead of deleting the edits.
 	KeptModified []string
@@ -66,6 +69,9 @@ type Result struct {
 	// Sources names every source whose files this run wrote or confirmed
 	// identical to the source, sorted. Their provenance is current.
 	Sources []string
+	// Notes say what an update that made hooks again from their source
+	// left out, and why.
+	Notes []string
 }
 
 // recordChanges reports whether placing next where prior is recorded puts
@@ -366,6 +372,9 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 			merged, err := mergeHooksEntry(targetPath, entry)
 			if err != nil {
 				return result, err
+			}
+			if merged {
+				result.MergedHooks = append(result.MergedHooks, entry.RelativePath)
 			}
 			if recorded && !prior.Pending && prior.IsMerge() && prior.SourceName != entry.SourceName && prior.Content != entry.Content {
 				result.ReplacedHooks = append(result.ReplacedHooks, HooksReplaced{RelativePath: entry.RelativePath, From: prior.SourceName, By: entry.SourceName})
@@ -1266,13 +1275,16 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 		entryIndex[entry.RelativePath] = i
 	}
 	refreshed := make(map[string]bool)
+	// Hooks files the source no longer gives anything to: their records
+	// go once csaw's hooks are out.
+	var dropped []string
 	// However this ends, the state on disk says what was refreshed. A
 	// copy written here and left with its old hash on record would look
 	// like the user's edit from then on.
 	defer func() {
 		result.Sources = sortedKeys(refreshed)
 		if err != nil && stateChanged {
-			_ = workspace.WriteMountState(projectRoot, state)
+			_ = workspace.WriteMountState(projectRoot, workspace.RemoveMountedEntries(state, dropped))
 		}
 	}()
 
@@ -1311,20 +1323,84 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 
 		switch {
 		case entry.IsMerge():
-			owned, err := hooks.Decode(entry.Content)
-			if err != nil {
-				return result, statuses, err
-			}
-			created, err := hooks.Merge(targetPath, owned)
-			if err != nil {
-				return result, statuses, err
-			}
-			if created {
-				// The file was deleted and csaw wrote it again: nothing
-				// in it is the project's any more.
-				entry.CreatedFile = true
-				entry.AlreadyThere = ""
+			// Merged hooks are made from the source's hooks file, so
+			// they are made again from that file as it is now, the way
+			// a copy is taken again from a file that changed.
+			now, notes, known := hooksFromSourceNow(*entry)
+			if known && now != entry.Content {
+				result.Notes = append(result.Notes, notes...)
+				if now == "" {
+					// The source gives this tool nothing to run any
+					// more. csaw's hooks come out, as they would on
+					// mounting the profile again.
+					mine, err := ownHooks(*entry)
+					if err != nil {
+						return result, statuses, err
+					}
+					deleted, err := hooks.Remove(targetPath, mine, entry.CreatedFile)
+					if err != nil {
+						return result, statuses, err
+					}
+					if deleted || entry.CreatedFile {
+						if _, err := workspace.ReleaseExclusion(projectRoot, entry.RelativePath); err != nil {
+							return result, statuses, err
+						}
+					}
+					dropped = append(dropped, entry.RelativePath)
+					stateChanged = true
+					refreshed[entry.SourceName] = true
+					result.Removed++
+					continue
+				}
+				next := SourceEntry{
+					SourceName:   entry.SourceName,
+					RelativePath: entry.RelativePath,
+					FullPath:     entry.SourcePath,
+					SourceRel:    entry.SourceRel,
+					Protected:    entry.Protected,
+					MergeHooks:   true,
+					Content:      now,
+				}
+				// What was merged before comes out here, and the
+				// record goes to disk before the new hooks go in, as
+				// on a mount.
+				record, _, err := hooksRecord(targetPath, next, *entry, true)
+				if err != nil {
+					return result, statuses, err
+				}
+				*entry = record
+				entry.Pending = true
 				stateChanged = true
+				if err := workspace.WriteMountState(projectRoot, state); err != nil {
+					return result, statuses, err
+				}
+				if _, err := mergeHooksEntry(targetPath, next); err != nil {
+					return result, statuses, err
+				}
+				entry.Pending = false
+				result.Notes = append(result.Notes, scriptsNotMounted(projectRoot, *entry)...)
+			} else {
+				owned, err := hooks.Decode(entry.Content)
+				if err != nil {
+					return result, statuses, err
+				}
+				created, err := hooks.Merge(targetPath, owned)
+				if err != nil {
+					return result, statuses, err
+				}
+				if created {
+					// The file was deleted and csaw wrote it again:
+					// nothing in it is the project's any more.
+					entry.CreatedFile = true
+					entry.AlreadyThere = ""
+					stateChanged = true
+				}
+			}
+			result.MergedHooks = append(result.MergedHooks, entry.RelativePath)
+			if entry.CreatedFile && !workspace.IsGitIgnored(projectRoot, entry.RelativePath) {
+				if _, err := workspace.AddExclusion(projectRoot, entry.RelativePath); err != nil {
+					return result, statuses, err
+				}
 			}
 			refreshed[entry.SourceName] = true
 			result.Linked++
@@ -1378,13 +1454,84 @@ func Repair(projectRoot string) (result Result, statuses []drift.Status, err err
 		refreshed[entry.SourceName] = true
 		result.Linked++
 	}
+	if len(dropped) > 0 {
+		state = workspace.RemoveMountedEntries(state, dropped)
+	}
 	if stateChanged {
 		if err := workspace.WriteMountState(projectRoot, state); err != nil {
 			return result, statuses, err
 		}
 	}
+	cleanupEmptyDirs(projectRoot, dropped)
 
 	return result, drift.InspectMountState(projectRoot, state, lm), nil
+}
+
+// hooksFromSourceNow plans a merge record's hooks again, from the source
+// file they were made from and for the same tool. content is what a mount
+// would record today, "" when the file gives the tool nothing it can run,
+// and notes say what was left out. known is false when there is nothing to
+// plan from: the record names no tool csaw merges hooks for, or the source
+// file is gone, and what is merged stays as it is.
+func hooksFromSourceNow(entry workspace.MountedStateEntry) (content string, notes []string, known bool) {
+	tool, ok := hooksToolAt(entry.RelativePath)
+	if !ok || entry.SourcePath == "" {
+		return "", nil, false
+	}
+	if _, err := os.Lstat(entry.SourcePath); err != nil {
+		return "", nil, false
+	}
+	planned := planHookMerges(SourceEntry{
+		SourceName:    entry.SourceName,
+		RelativePath:  entry.SourceRel,
+		QualifiedPath: entry.SourceName + "/" + entry.SourceRel,
+		FullPath:      entry.SourcePath,
+		SourceRel:     entry.SourceRel,
+		Protected:     entry.Protected,
+	}, []ToolSpec{tool})
+	for _, one := range planned {
+		notes = append(notes, one.Notes...)
+		if one.Content != "" {
+			content = one.Content
+		}
+	}
+	return content, notes, true
+}
+
+// scriptsNotMounted says which scripts the hooks just merged call that are
+// not in the project. An update takes a source's changed hooks and no file
+// that is new to the profile, so a hook that calls a script added with it
+// would fail until the profile is mounted again.
+func scriptsNotMounted(projectRoot string, entry workspace.MountedStateEntry) []string {
+	target, ok := hooks.TargetAt(entry.RelativePath)
+	if !ok {
+		return nil
+	}
+	owned, err := hooks.Decode(entry.Content)
+	if err != nil {
+		return nil
+	}
+	var notes []string
+	for _, script := range hooks.ScriptsCalled(owned, target) {
+		scriptPath, err := workspace.ProjectPath(projectRoot, script)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Lstat(scriptPath); os.IsNotExist(err) {
+			notes = append(notes, fmt.Sprintf("the hooks now in %s call %s, which is not mounted. csaw update takes changed files, not new ones: run csaw use <profile> again to mount it", entry.RelativePath, script))
+		}
+	}
+	return notes
+}
+
+// hooksToolAt returns the tool whose hooks file is at path in a project.
+func hooksToolAt(path string) (ToolSpec, bool) {
+	for _, tool := range sortedTools(allToolSpecs()) {
+		if target, ok := hooks.Targets[tool.HooksMerge]; ok && target.Path == path {
+			return tool, true
+		}
+	}
+	return ToolSpec{}, false
 }
 
 // holdsSourceAlready reports whether a mounted copy that does not match its
