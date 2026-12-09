@@ -1,9 +1,14 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/output"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -82,6 +87,13 @@ func newHideCommand() *cobra.Command {
 					continue
 				}
 
+				// An entry for a path where nothing is would hide the
+				// next file written there, and nothing now.
+				if !strings.ContainsAny(path, "*?[") && !somethingAt(projectRoot, path) {
+					output.Warnf("nothing is at %s and nothing is mounted there, so there is nothing to hide", path)
+					continue
+				}
+
 				added, err := workspace.AddExclusion(projectRoot, path)
 				if err != nil {
 					return err
@@ -96,4 +108,27 @@ func newHideCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// somethingAt reports whether the project has a file or folder at path, or
+// a mount that puts one there.
+func somethingAt(projectRoot string, path string) bool {
+	full, err := workspace.ProjectPath(projectRoot, path)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Lstat(full); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return false
+	}
+	want := runtime.NormalizeRegistryPath(path)
+	for _, entry := range state.Entries {
+		if runtime.NormalizeRegistryPath(entry.RelativePath) == want {
+			return true
+		}
+	}
+	return false
 }

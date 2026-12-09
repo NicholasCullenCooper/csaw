@@ -164,7 +164,7 @@ Codex has no folder for rules or agents. If Claude Code isn't among your tools, 
 - When it differs, an interactive run asks. A non-interactive run stops before changing anything unless you pass `--force` (move it aside in the same way) or `--skip-conflicts` (leave it and mount the rest).
 - Once a file has been moved aside it stays aside for as long as its path is mounted. Running `csaw use` again, or syncing to a newer lock, doesn't ask a second time, and the file that comes back on unmount is always the one the project had before csaw.
 
-**Git.** Each mounted path is added to `.git/info/exclude` under a `# csaw-managed` marker, so git ignores it. Run `csaw show <path>` to let git see a file, for example to commit it; `csaw hide <path>` reverses that.
+**Git.** Each mounted path is added to `.git/info/exclude` under a `# csaw-managed` marker, so git ignores it. Run `csaw show <path>` to let git see a file, for example to commit it; `csaw hide <path>` reverses that. `hide` needs something to hide: a file at the path, or a mount that puts one there.
 
 The exclude file does nothing for a path git already tracks. When csaw mounts over a tracked file, git shows it as changed whenever the mounted copy differs from the commit; csaw says so when it mounts, and `csaw status` lists those paths. In a project that is moving the file into a source, stop tracking it ([Move a project's own files into a source](#move-a-projects-own-files-into-a-source)). In a repository you don't own, see below.
 
@@ -436,7 +436,7 @@ csaw sync
 - If the project has a committed lock, the worktree has it too, and `csaw sync` mounts it.
 - If it doesn't, `csaw sync` in a linked worktree mounts what the main checkout has mounted, so a new worktree gets the same context with one command. This suits agents that work in a fresh worktree per task.
 
-`csaw unmount` in a worktree removes only that worktree's files.
+`csaw unmount` in a worktree removes only that worktree's files. You do not have to unmount before `git worktree remove`: git removes the worktree without complaint because the mounted files are ignored, and the next csaw command that changes mounts anywhere in the repository clears the entries that worktree left in the exclude file.
 
 Codex is the exception for hooks: in a linked worktree it reads hook declarations from the main checkout, so hooks mounted only in the worktree do not run there. See [Hooks](#hooks).
 

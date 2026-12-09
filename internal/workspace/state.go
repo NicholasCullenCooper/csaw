@@ -758,6 +758,90 @@ func exclusionUsedElsewhere(projectRoot string, filename string) bool {
 	return false
 }
 
+// DropUnusedExclusions removes the csaw-managed entries nothing needs any
+// longer and returns their paths: an entry for a path that no checkout of
+// the repository has mounted and where no checkout has a file.
+//
+// Unmounting takes a path's entry out. A worktree that is removed with its
+// files still mounted (git worktree remove says nothing: the files are
+// ignored) leaves its entries behind, and one of those then hides a file
+// the user later writes at that path from git status, in every checkout.
+//
+// It drops nothing when it cannot tell what is in use: while git records a
+// worktree whose folder is not there, or when a checkout's mount state
+// cannot be read. An entry that is a pattern is left alone as well; csaw
+// writes paths, so a pattern is the user's.
+func DropUnusedExclusions(projectRoot string) ([]string, error) {
+	lines, err := ReadExclude(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	var managed []string
+	for index := 0; index+1 < len(lines); index++ {
+		if strings.TrimSpace(lines[index]) != runtime.ManagedComment {
+			continue
+		}
+		if path := strings.TrimSpace(lines[index+1]); path != "" {
+			managed = append(managed, path)
+		}
+	}
+	if len(managed) == 0 || !EveryWorktreePresent(projectRoot) {
+		return nil, nil
+	}
+
+	checkouts := append([]string{projectRoot}, OtherWorktrees(projectRoot)...)
+	mounted := map[string]bool{}
+	for _, checkout := range checkouts {
+		state, err := ReadMountState(checkout)
+		if err != nil {
+			return nil, nil
+		}
+		for _, entry := range state.Entries {
+			mounted[runtime.NormalizeRegistryPath(entry.RelativePath)] = true
+		}
+	}
+
+	unused := map[string]bool{}
+	var dropped []string
+	for _, path := range managed {
+		if mounted[runtime.NormalizeRegistryPath(path)] || strings.ContainsAny(path, "*?[!") || unused[path] {
+			continue
+		}
+		inUse := false
+		for _, checkout := range checkouts {
+			full, err := ProjectPath(checkout, path)
+			if err != nil {
+				inUse = true
+				break
+			}
+			if _, err := os.Lstat(full); err == nil || !errors.Is(err, os.ErrNotExist) {
+				inUse = true
+				break
+			}
+		}
+		if !inUse {
+			unused[path] = true
+			dropped = append(dropped, path)
+		}
+	}
+	if len(dropped) == 0 {
+		return nil, nil
+	}
+
+	filtered := make([]string, 0, len(lines))
+	for index := 0; index < len(lines); index++ {
+		if strings.TrimSpace(lines[index]) == runtime.ManagedComment && index+1 < len(lines) && unused[strings.TrimSpace(lines[index+1])] {
+			for len(filtered) > 0 && strings.TrimSpace(filtered[len(filtered)-1]) == "" {
+				filtered = filtered[:len(filtered)-1]
+			}
+			index++
+			continue
+		}
+		filtered = append(filtered, lines[index])
+	}
+	return dropped, WriteExclude(projectRoot, filtered)
+}
+
 func FindMountedLinks(root string, csawRoot string) ([]MountedLink, error) {
 	var links []MountedLink
 

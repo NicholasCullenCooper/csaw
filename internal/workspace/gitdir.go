@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -308,32 +309,7 @@ func OtherWorktrees(projectRoot string) []string {
 		return nil
 	}
 
-	var roots []string
-	if main, ok := mainWorktreeOf(layout.CommonDir); ok {
-		roots = append(roots, main)
-	}
-	entries, err := os.ReadDir(filepath.Join(layout.CommonDir, "worktrees"))
-	if err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			adminDir := filepath.Join(layout.CommonDir, "worktrees", entry.Name())
-			content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
-			if err != nil {
-				continue
-			}
-			// The file names the worktree's .git file; its parent is the root.
-			dotGit := strings.TrimSpace(string(content))
-			if dotGit == "" {
-				continue
-			}
-			if !filepath.IsAbs(dotGit) {
-				dotGit = filepath.Join(adminDir, dotGit)
-			}
-			roots = append(roots, filepath.Dir(filepath.Clean(dotGit)))
-		}
-	}
+	roots, _ := worktreeRoots(layout.CommonDir)
 
 	var others []string
 	for _, root := range roots {
@@ -346,6 +322,65 @@ func OtherWorktrees(projectRoot string) []string {
 		others = append(others, root)
 	}
 	return others
+}
+
+// worktreeRoots lists the checkouts git records for the repository whose
+// shared git directory is commonDir: the main checkout, when there is one,
+// and the folder of each linked worktree, whether or not that folder is
+// there now. readable is false when a linked worktree's record could not
+// be read, so the list may be short.
+func worktreeRoots(commonDir string) (roots []string, readable bool) {
+	readable = true
+	if main, ok := mainWorktreeOf(commonDir); ok {
+		roots = append(roots, main)
+	}
+	entries, err := os.ReadDir(filepath.Join(commonDir, "worktrees"))
+	if err != nil {
+		return roots, errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		adminDir := filepath.Join(commonDir, "worktrees", entry.Name())
+		content, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
+		if err != nil {
+			readable = false
+			continue
+		}
+		// The file names the worktree's .git file; its parent is the root.
+		dotGit := strings.TrimSpace(string(content))
+		if dotGit == "" {
+			readable = false
+			continue
+		}
+		if !filepath.IsAbs(dotGit) {
+			dotGit = filepath.Join(adminDir, dotGit)
+		}
+		roots = append(roots, filepath.Dir(filepath.Clean(dotGit)))
+	}
+	return roots, readable
+}
+
+// EveryWorktreePresent reports whether each checkout git records for
+// projectRoot's repository is on disk now. A worktree on a drive that is
+// not attached, or one deleted by hand and not yet pruned, makes it false:
+// what such a worktree has mounted cannot be read.
+func EveryWorktreePresent(projectRoot string) bool {
+	layout, err := trustedGitLayout(projectRoot)
+	if err != nil {
+		return false
+	}
+	roots, readable := worktreeRoots(layout.CommonDir)
+	if !readable {
+		return false
+	}
+	for _, root := range roots {
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // mainWorktreeOf returns the checkout whose .git directory is commonDir.

@@ -765,9 +765,34 @@ func targetProjectRoot() (string, error) {
 // keeps it to the end; a command that only reads does not. One that finds
 // another at work waits for it and says so.
 func holdMounts(cmd *cobra.Command, projectRoot string) (func(), error) {
-	return workspace.HoldRepository(projectRoot, func() {
+	release, err := workspace.HoldRepository(projectRoot, func() {
 		fmt.Fprintln(cmd.ErrOrStderr(), "waiting for another csaw command in this repository to finish")
 	})
+	if err != nil {
+		return release, err
+	}
+	return func() {
+		// Last thing under the hold: entries in git's exclude file that a
+		// worktree left behind when it was removed with files mounted.
+		if dropped, err := workspace.DropUnusedExclusions(projectRoot); err == nil && len(dropped) > 0 {
+			shown := dropped
+			more := ""
+			if len(shown) > 3 {
+				more = fmt.Sprintf(", and %d more", len(shown)-3)
+				shown = shown[:3]
+			}
+			output.Infof("cleared %d %s from git's exclude file that no checkout of this repository uses any longer (%s%s)",
+				len(dropped), pluralEntries(len(dropped)), strings.Join(shown, ", "), more)
+		}
+		release()
+	}, nil
+}
+
+func pluralEntries(count int) string {
+	if count == 1 {
+		return "entry"
+	}
+	return "entries"
 }
 
 var (
