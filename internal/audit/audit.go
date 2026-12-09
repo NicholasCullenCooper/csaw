@@ -143,9 +143,12 @@ type Finding struct {
 type Report struct {
 	ProjectRoot string `json:"project_root"`
 	// Subject is SubjectMount or SubjectLock.
-	Subject     string    `json:"subject"`
-	PolicyPath  string    `json:"policy_path,omitempty"`
-	PolicyFound bool      `json:"policy_found"`
+	Subject     string `json:"subject"`
+	PolicyPath  string `json:"policy_path,omitempty"`
+	PolicyFound bool   `json:"policy_found"`
+	// PolicyGiven reports that the policy was named on the command line
+	// and read in place of the project's own.
+	PolicyGiven bool      `json:"policy_given,omitempty"`
 	Mounted     int       `json:"mounted"`
 	Findings    []Finding `json:"findings"`
 }
@@ -195,9 +198,51 @@ type sourceFact struct {
 	Ref string
 }
 
+// Options adjusts an audit.
+type Options struct {
+	// PolicyPath, when set, names a policy file that is read in place of
+	// the project's own .csaw/policy.yml. A project's policy arrives
+	// through the same pull request as the lock it is checked against, so
+	// whoever changes one can change the other. A policy kept somewhere
+	// that pull request cannot write (the base branch, a repository the
+	// organization owns) holds the project to rules it cannot loosen.
+	PolicyPath string
+}
+
+// loadPolicyFor returns the policy an audit checks against: the one the
+// options name, or else the project's own.
+func loadPolicyFor(projectRoot string, options Options) (Policy, string, bool, error) {
+	if options.PolicyPath == "" {
+		return LoadPolicy(projectRoot)
+	}
+	given, err := filepath.Abs(options.PolicyPath)
+	if err != nil {
+		return Policy{}, "", false, err
+	}
+	content, err := runtime.ReadFileNoLink(given)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return Policy{}, "", false, fmt.Errorf("there is no policy file at %s", given)
+	case errors.Is(err, runtime.ErrNotPlainFile):
+		return Policy{}, "", false, fmt.Errorf("%w. csaw reads a policy only from a plain file", err)
+	case err != nil:
+		return Policy{}, "", false, err
+	}
+	policy, err := parsePolicy(content)
+	if err != nil {
+		return Policy{}, "", false, fmt.Errorf("%s: %w", given, err)
+	}
+	return policy, given, true, nil
+}
+
 // Run audits the context mounted in the project on this machine.
 func Run(projectRoot string, paths runtime.Paths) (Report, error) {
-	policy, policyPath, policyFound, err := LoadPolicy(projectRoot)
+	return RunWith(projectRoot, paths, Options{})
+}
+
+// RunWith is Run with options.
+func RunWith(projectRoot string, paths runtime.Paths, options Options) (Report, error) {
+	policy, policyPath, policyFound, err := loadPolicyFor(projectRoot, options)
 	if err != nil {
 		return Report{}, err
 	}
@@ -212,6 +257,7 @@ func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 		Subject:     SubjectMount,
 		PolicyPath:  policyPath,
 		PolicyFound: policyFound,
+		PolicyGiven: options.PolicyPath != "",
 		Mounted:     len(statuses),
 	}
 	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check that mounted files are healthy, but nothing says which sources and kinds this project allows; csaw audit --init writes a policy to fill in")
@@ -259,7 +305,12 @@ func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 // at what is mounted. It needs no sources and no network, so it suits CI:
 // it answers whether the context the project has committed to is allowed.
 func RunLock(projectRoot string) (Report, error) {
-	policy, policyPath, policyFound, err := LoadPolicy(projectRoot)
+	return RunLockWith(projectRoot, Options{})
+}
+
+// RunLockWith is RunLock with options.
+func RunLockWith(projectRoot string, options Options) (Report, error) {
+	policy, policyPath, policyFound, err := loadPolicyFor(projectRoot, options)
 	if err != nil {
 		return Report{}, err
 	}
@@ -273,6 +324,7 @@ func RunLock(projectRoot string) (Report, error) {
 		Subject:     SubjectLock,
 		PolicyPath:  policyPath,
 		PolicyFound: policyFound,
+		PolicyGiven: options.PolicyPath != "",
 		Mounted:     len(locked.Entries),
 	}
 	report.addPolicyFindings(policy, policyPath, policyFound, "audit can check that the lock is well formed, but nothing says which sources and kinds this project allows; csaw audit --init writes a policy to fill in")
@@ -322,12 +374,17 @@ func (r *Report) addPolicyFindings(policy Policy, policyPath string, found bool,
 		})
 		return
 	}
-	r.add(Finding{
+	loaded := Finding{
 		ID:       "policy.loaded",
 		Severity: SeverityOK,
 		Message:  "project policy loaded",
 		Path:     policyPath,
-	})
+	}
+	if r.PolicyGiven {
+		loaded.Message = "policy given with --policy loaded"
+		loaded.Detail = "the project's own " + filepath.ToSlash(filepath.Join(PolicyDirName, PolicyFileName)) + ", if it has one, is not read"
+	}
+	r.add(loaded)
 	for _, key := range policy.UnknownKeys {
 		r.add(Finding{
 			ID:       "policy.unknown_key",
@@ -1437,7 +1494,9 @@ func RenderText(report Report) string {
 	b.WriteString(output.Bold("csaw audit"))
 	b.WriteString("\n\n")
 	writeLabel(&b, "project", report.ProjectRoot)
-	if report.PolicyFound {
+	if report.PolicyGiven {
+		writeLabel(&b, "policy", report.PolicyPath+" (given with --policy, in place of the project's own)")
+	} else if report.PolicyFound {
 		writeLabel(&b, "policy", report.PolicyPath)
 	} else {
 		writeLabel(&b, "policy", output.Faint("not found"))

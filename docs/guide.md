@@ -381,6 +381,16 @@ Two checks cover most needs.
 
 It fails when the lock names a repository the policy doesn't allow, a blocked source, kind, or path, or a wrong URL for a required source, when a required source or kind is absent, and when there is no committed lock to check. That makes a change to `.csaw/lock.yml` safe to review: the diff shows which commit moved, and the check shows the result is still within policy.
 
+The policy is a file in the same repository, so a pull request that adds a source to the lock can also take the rule against it out of the policy, and the check above then passes. Two things close that. Require review of `.csaw/policy.yml` from the people who own it (a code owners rule, where your host has them). And have CI check against a policy the pull request cannot write, with `--policy`, which reads the file you name in place of the project's own:
+
+```yaml
+# the policy as the base branch has it
+- run: git show origin/main:.csaw/policy.yml > "$RUNNER_TEMP/policy.yml"
+- run: csaw audit --lock --strict --policy "$RUNNER_TEMP/policy.yml"
+```
+
+The same flag holds every project to one policy kept in a repository your organization owns: check that repository out in the job and name its file.
+
 When the policy sets `require_lock`, the check asks git whether the lock is committed, so run it in a git checkout with git installed. Where it can't ask (a job that downloads the project as an archive, or a container without git) it reports `lock.tracking_unknown` as a warning, which `--strict` treats as a failure.
 
 **Does the context actually mount?** Where a job runs an agent, or you want proof the lock is reproducible, mount it and audit the result:
@@ -581,7 +591,7 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Known origin.** Every mounted file is recorded with the repository and commit it came from, and the lock carries its hash. `csaw sync` verifies each file against the lock before it touches the project.
 - **A lock is checked before it is obeyed.** A lock arrives with the project, perhaps on a branch someone else wrote, and it tells csaw what to clone and where. Before fetching anything, `csaw sync` refuses a lock whose source names, commits, URLs, or paths are not what csaw itself writes, and `csaw audit --lock` reports the same as `lock.invalid`. csaw also keeps credentials out of the lock: a token in a clone URL is not recorded.
 - **No silent change.** Mounted files are copies. A change in a source reaches a project only through `csaw update`, `csaw use`, or `csaw sync` to a lock that changed, and with a committed lock it appears as a diff in review.
-- **A policy that travels with the project.** `.csaw/policy.yml` is committed, so the project decides which repositories and kinds of context are acceptable. `csaw sync` refuses a lock the policy forbids, and `csaw audit --lock` checks every proposed change in CI.
+- **A policy that travels with the project.** `.csaw/policy.yml` is committed, so the project decides which repositories and kinds of context are acceptable. `csaw sync` refuses a lock the policy forbids, and `csaw audit --lock` checks every proposed change in CI. A change can touch the policy too, so CI can check against the base branch's copy, or an organization's, with `--policy`.
 - **Writes stay inside the project.** csaw places, rewrites, removes, and restores files only inside the project. It refuses a recorded path that leaves the project, will not write through a directory that is a link to somewhere else (a `.claude` committed as a link into your home folder, say), and replaces a link sitting where it writes its own files instead of writing through it. The one place it writes elsewhere is the `info` folder of a git directory, for a linked worktree or a submodule, and only when that git directory is that checkout's: git's own `exclude` file, and beside it an empty lock file while a command runs.
 - **Nothing goes into git's own directory.** A file under `.git/hooks` is a program git runs. csaw refuses any path into `.git`, under any spelling a filesystem would open as `.git`, and through any link that leads there.
 - **Its own records are not taken on trust.** `.csaw-stash/` is one machine's record of a mount, and csaw hides it from git. If git tracks it in a project, under that name or any other name that opens the same folder on your disk, it came with the checkout, and csaw stops instead of deleting or rewriting files on its say-so.

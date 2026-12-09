@@ -35,6 +35,7 @@ Default mode exits nonzero when any finding has severity `error`. `--strict` als
 | `subject` | string | `mount` when the mounted context was inspected, `lock` when `--lock` inspected `.csaw/lock.yml` alone. |
 | `policy_path` | string | Absolute path to `.csaw/policy.yml` or `.csaw/policy.yaml`. Omitted when no policy is found. |
 | `policy_found` | boolean | Whether a project policy was loaded. |
+| `policy_given` | boolean | Present and `true` when the policy was named with `--policy` and read in place of the project's own; `policy_path` is then that file. |
 | `mounted` | number | Count of mounted entries inspected. With `--lock`, the number of entries in the lock. |
 | `findings` | array | Ordered findings produced by mount health, lock, and policy checks. |
 
@@ -98,12 +99,15 @@ Optional fields are omitted when empty.
 | `source.blocked.clear` | `ok` | No blocked sources are active. |
 | `source.blocked.active` | `error` | A blocked source is active. |
 | `kind.blocked.clear` | `ok` | No blocked artifact kinds are active. |
-| `kind.blocked.active` | `error` | A blocked artifact kind is active. |
+| `kind.blocked.active` | `error` | A blocked artifact kind is active. `detail` lists up to three of the project paths that have it. |
 | `path.blocked.clear` | `ok` | No blocked mounted paths are active. |
 | `path.blocked.active` | `error` | A blocked mounted path is active. |
 | `path.blocked.source_form` | `warn` | A `blocked_paths` entry matches no mounted path, and would match a mounted file by its path in the source (`rules/*.md` for a file mounted at `.claude/rules/`). It blocks nothing as written; `detail` gives where the file is mounted, every place when there is more than one. |
 | `kind.required.present` | `ok` | A required artifact kind is active and healthy. |
 | `kind.required.missing` | `error` | A required artifact kind is not active and healthy. |
+| `mcp.merged` | `ok` | `csaw mcp sync` has merged MCP servers into a tool's settings file (`.codex/config.toml`). `path` is the file, `source` the source the section names, `detail` the server names. The policy rules count the section as kind `mcp` from that source. Not reported with `--lock`: the lock does not list merged servers. |
+| `mcp.merged.edited` | `warn` | The csaw-managed section in that file was edited by hand since csaw wrote it, or has lost its end marker, so it is not what the source gave. |
+| `source.checkout.foreign` | `error` | csaw's checkout of a source in use is a clone of another repository than the one the source is registered at, so what is mounted from it cannot be traced to that repository. Not reported with `--lock`, which reads no checkout. |
 
 The lock findings `lock.tools_missing`, `lock.source.no_url`, and `lock.source.local_url` are reported only for a lock git tracks, or with `--lock`: a private lock has nobody else to reproduce it.
 

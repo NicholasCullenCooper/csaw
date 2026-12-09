@@ -11,6 +11,7 @@ import (
 
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
+	"github.com/NicholasCullenCooper/csaw/internal/profiles"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/tui"
@@ -273,6 +274,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 			return err
 		}
 		if len(entries) == 0 {
+			if name := profileGivenAsPath(manager, paths, selection); name != "" {
+				return fmt.Errorf("no source files matched %s: csaw mount reads an argument as a path or pattern in a source, and %s is the name of a profile. csaw use %s mounts it in place of what is mounted; csaw mount --profile %s --keep adds it", name, name, name, name)
+			}
 			return errors.New("no source files matched the requested mount selection; check the source, profile, path, or kind filter")
 		}
 	}
@@ -510,4 +514,29 @@ func resolveMountMode(manager sources.Manager, flag string) (mount.MountMode, er
 		return "", err
 	}
 	return mount.ParseMountMode(cfg.MountMode)
+}
+
+// profileGivenAsPath returns the first pattern of a mount that names a
+// profile, when no profile was asked for. csaw use takes a profile as its
+// argument and csaw mount takes paths, so the name of one handed to the
+// other matched nothing, and the error did not say why.
+func profileGivenAsPath(manager sources.Manager, paths runtime.Paths, selection mount.Selection) string {
+	if selection.Profile != "" || len(selection.IncludePatterns) == 0 {
+		return ""
+	}
+	catalog, err := manager.ExistingCatalog()
+	if err != nil {
+		return ""
+	}
+	resolver, err := profiles.NewCatalogResolver(paths, catalog)
+	if err != nil {
+		return ""
+	}
+	known, _ := resolver.All()
+	for _, pattern := range selection.IncludePatterns {
+		if _, ok := known[pattern]; ok {
+			return pattern
+		}
+	}
+	return ""
 }
