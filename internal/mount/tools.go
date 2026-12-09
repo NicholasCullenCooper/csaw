@@ -606,6 +606,19 @@ func sortedKeys(set map[string]bool) []string {
 //
 // This text is hashed into every lock that includes the file, so changing
 // it makes locks written by an earlier csaw fail to reproduce.
+// BridgedFile is the file every generated bridge loads.
+const BridgedFile = "AGENTS.md"
+
+// Loads returns the project path a generated bridge loads, and "" for any
+// other entry. The bridge holds nothing of its source: it is worth what the
+// file at that path is.
+func (entry SourceEntry) Loads() string {
+	if entry.Generated && !entry.MergeHooks {
+		return BridgedFile
+	}
+	return ""
+}
+
 func BridgeContent(tool ToolSpec) string {
 	return fmt.Sprintf("<!-- csaw-managed: generated so %s loads AGENTS.md. Edit AGENTS.md in its source; csaw unmount removes this file. -->\n%s\n",
 		tool.DisplayName, tool.BridgeImport)

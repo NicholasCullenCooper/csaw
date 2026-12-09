@@ -507,6 +507,41 @@ func keptName(path string, content []byte) (string, bool, error) {
 	return "", false, fmt.Errorf("no free name left beside %s", path)
 }
 
+// KeptEdits lists the edited files csaw has set aside in
+// .csaw-stash/modified, each by its path under that folder, sorted. They
+// are the user's: csaw never deletes one, and unmount leaves them, so they
+// are what is still in a project once everything else of csaw's is out.
+// A folder reached through a link is not read.
+func KeptEdits(projectRoot string) ([]string, error) {
+	keptDir, err := stashedPath(projectRoot, ModifiedDirName)
+	if err != nil {
+		return nil, nil
+	}
+	if info, err := os.Lstat(keptDir); err != nil || !info.IsDir() {
+		return nil, nil
+	}
+	var kept []string
+	err = filepath.WalkDir(keptDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !entry.Type().IsRegular() || runtime.IsTempName(entry.Name()) {
+			return nil
+		}
+		rel, err := filepath.Rel(keptDir, path)
+		if err != nil {
+			return err
+		}
+		kept = append(kept, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(kept)
+	return kept, nil
+}
+
 // UnrecordedStashFiles lists, relative to the stash folder, the files in it
 // that are none of csaw's own: not a record file, not a kept edit, and not
 // an original the manifest records. Such a file is never restored and never

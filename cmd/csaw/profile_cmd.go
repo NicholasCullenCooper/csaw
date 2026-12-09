@@ -53,7 +53,7 @@ func newProfileCommand() *cobra.Command {
 
 			profile, err := resolver.Resolve(args[0])
 			if err != nil {
-				return err
+				return unknownBecauseUnreadable(manager, args[0], err)
 			}
 
 			fmt.Fprint(cmd.OutOrStdout(), renderProfileDetails(profile))
@@ -83,15 +83,34 @@ func runProfileList(cmd *cobra.Command) error {
 	}
 	broken := resolver.Broken()
 
+	// A source with nothing here to read has no profile in this list, and
+	// nothing else would say why.
+	unreadable, _ := manager.UnreadableSources()
+	sayUnreadable := func() {
+		for _, source := range unreadable {
+			output.Warnf("%v", source)
+		}
+	}
+
 	if len(allProfiles) == 0 && len(broken) == 0 {
 		fmt.Fprintln(cmd.OutOrStdout(), "no profiles found")
-		fmt.Fprintln(cmd.OutOrStdout(), "add a source: csaw source add <name> <url-or-path>")
+		if len(unreadable) == 0 {
+			fmt.Fprintln(cmd.OutOrStdout(), "add a source: csaw source add <name> <url-or-path>")
+			return nil
+		}
+		registered := len(unreadable)
+		if cfg, err := manager.Load(); err == nil {
+			registered = len(cfg.Sources)
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%d of your %d %s cannot be read\n", len(unreadable), registered, pluralize("source", registered))
+		sayUnreadable()
 		return nil
 	}
 
 	if len(allProfiles) > 0 {
 		fmt.Fprint(cmd.OutOrStdout(), renderProfileList(allProfiles))
 	}
+	sayUnreadable()
 	// A profile that extends one that is not there, or itself, is listed
 	// with the reason, after the ones that can be used.
 	names := make([]string, 0, len(broken))
@@ -103,6 +122,24 @@ func runProfileList(cmd *cobra.Command) error {
 		output.Warnf("%s cannot be used: %v", name, broken[name])
 	}
 	return nil
+}
+
+// unknownBecauseUnreadable is the error for a profile nothing defines when
+// the source it names is registered and has nothing here to read. Without
+// it the user was told to register a source, and the source is registered.
+func unknownBecauseUnreadable(manager sources.Manager, name string, err error) error {
+	sourceName, _, qualified := strings.Cut(name, "/")
+	if err == nil || !qualified {
+		return err
+	}
+	source, getErr := manager.Get(sourceName)
+	if getErr != nil {
+		return err
+	}
+	if unreadable, is := manager.WhyUnreadable(source); is {
+		return fmt.Errorf("unknown profile %s: %w", name, unreadable)
+	}
+	return err
 }
 
 func profileResolver(manager sources.Manager, paths runtime.Paths) (*profiles.CatalogResolver, error) {

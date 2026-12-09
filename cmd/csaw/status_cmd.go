@@ -86,6 +86,12 @@ whether any mounted file needs a look.
 				sourcesSummary += " " + output.Faint("("+strings.Join(shown, ", ")+")")
 			}
 			label("sources:", sourcesSummary)
+			// Counted above like the rest, and no profile of one can be
+			// mounted until it is put right.
+			unreadable, _ := manager.UnreadableSources()
+			for _, source := range unreadable {
+				label("source:", output.Warn(fmt.Sprintf("%s cannot be read: %s. %s", source.Source.Name, source.Why, source.Fix)))
+			}
 
 			mountedSummary := fmt.Sprintf("%d", report.Summary.Mounted)
 			if report.Summary.Stashed > 0 {
@@ -102,6 +108,12 @@ whether any mounted file needs a look.
 			}
 			if line := lockStatusLine(report); line != "" {
 				label("lock:", line)
+			}
+			// Still in the project after unmount, so said with nothing
+			// mounted too.
+			if kept, _ := workspace.KeptEdits(report.ProjectRoot); len(kept) > 0 {
+				label("kept edits:", fmt.Sprintf("%d in %s/%s %s", len(kept), runtime.StashDirName, workspace.ModifiedDirName,
+					output.Faint("("+summarizePaths(kept)+"; yours to move or delete)")))
 			}
 			// Not mounted files, so no count above includes them.
 			for _, merged := range mcpmerge.FindMerged(report.ProjectRoot) {
@@ -145,7 +157,7 @@ whether any mounted file needs a look.
 				label("", output.Faint(line))
 			}
 
-			if next := statusNextStep(report, len(names)); next != "" {
+			if next := statusNextStep(report, len(names), len(names)-len(unreadable)); next != "" {
 				fmt.Fprintf(out, "\n  %s\n", tui.HintLine("Next:", next))
 			}
 
@@ -222,12 +234,16 @@ func mountedBeforePin(manager sources.Manager, projectRoot string, sourceName st
 	return mountedOutsidePin(state, sourceName, manager.WorktreePath(source, projectRoot)) > 0
 }
 
-func statusNextStep(report inspect.Report, registeredSources int) string {
+func statusNextStep(report inspect.Report, registeredSources int, readableSources int) string {
 	if report.Summary.Mounted > 0 || report.Lock.Present {
 		return ""
 	}
 	if registeredSources == 0 {
 		return "csaw init <dir>  to create a source, or  csaw source add <name> <git-url>  to use one that exists"
+	}
+	if readableSources == 0 {
+		// The lines above say what each source needs first.
+		return ""
 	}
 	return "csaw profile list  shows what you can mount here;  csaw use <source>/<profile>  mounts it"
 }

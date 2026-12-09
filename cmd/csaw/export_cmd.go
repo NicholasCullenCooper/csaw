@@ -236,7 +236,7 @@ func (c *exportContext) input(sourceName string, profileName string, options exp
 		qualified := sourceName + "/" + profileName
 		profile, err := c.resolver.Resolve(qualified)
 		if err != nil {
-			return export.Input{}, err
+			return export.Input{}, unknownBecauseUnreadable(c.manager, qualified, err)
 		}
 		selection = mount.Selection{Profile: qualified}
 		if description == "" {

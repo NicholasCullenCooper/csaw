@@ -229,6 +229,10 @@ func mountNotes(result mount.Result) []string {
 		}
 		notes = append(notes, fmt.Sprintf("%s, because something else is there: %s. Run again with --force to mount over %s", subject, summarizePaths(result.SkippedPaths), them))
 	}
+	for _, bridge := range result.NotBridged {
+		notes = append(notes, fmt.Sprintf("%s was not written: all it does is load %s, and the %s here is not the one from %s",
+			bridge.RelativePath, bridge.Loads, bridge.Loads, bridge.SourceName))
+	}
 	for _, replaced := range result.ReplacedHooks {
 		notes = append(notes, fmt.Sprintf("the hooks from %s in %s were taken out, and the hooks from %s put in. A hooks file holds one source's hooks at a time; to run both, keep them in one source's hooks/hooks.json",
 			replaced.From, replaced.RelativePath, replaced.By))
@@ -431,6 +435,32 @@ func reportUnrecordedStash(projectRoot string) {
 	if warning := unrecordedStashWarning(projectRoot); warning != "" {
 		output.Warnf("%s", warning)
 	}
+}
+
+// reportKeptEdits says, once an unmount has left nothing mounted, which
+// edited files csaw set aside earlier are still in the project. They are
+// all it leaves behind, and no other line of unmount's mentions them. The
+// ones this unmount kept have just been named, so they are not said twice.
+func reportKeptEdits(projectRoot string, result mount.Result) {
+	if note := keptEditsNote(projectRoot, result); note != "" {
+		output.Warnf("%s", note)
+	}
+}
+
+func keptEditsNote(projectRoot string, result mount.Result) string {
+	if state, err := workspace.ReadMountState(projectRoot); err != nil || len(state.Entries) > 0 {
+		return ""
+	}
+	kept, err := workspace.KeptEdits(projectRoot)
+	if err != nil || len(kept) <= len(result.KeptModified) {
+		return ""
+	}
+	they, them := "They stay", "them"
+	if len(kept) == 1 {
+		they, them = "It stays", "it"
+	}
+	return fmt.Sprintf("%s/%s still holds %d edited %s csaw kept for you (%s). %s until you move or delete %s",
+		runtime.StashDirName, workspace.ModifiedDirName, len(kept), pluralize("file", len(kept)), summarizePaths(kept), they, them)
 }
 
 func unrecordedStashWarning(projectRoot string) string {
@@ -707,7 +737,7 @@ func collectEntries(manager sources.Manager, paths runtime.Paths, selection moun
 	if selection.Profile != "" {
 		profile, err := resolver.Resolve(selection.Profile)
 		if err != nil {
-			return nil, err
+			return nil, unknownBecauseUnreadable(manager, selection.Profile, err)
 		}
 		selection.IncludePatterns = append(append([]string(nil), profile.Include...), selection.IncludePatterns...)
 		selection.ExcludePatterns = append(append([]string(nil), profile.Exclude...), selection.ExcludePatterns...)

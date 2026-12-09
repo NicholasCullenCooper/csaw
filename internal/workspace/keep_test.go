@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -334,5 +335,52 @@ func TestStashFileKeepsTheCopyAsPrivateAsTheOriginal(t *testing.T) {
 		if wider := info.Mode().Perm() &^ (perm | 0o600); wider != 0 {
 			t.Errorf("a %o file was set aside as %o, readable by more than the original", perm, info.Mode().Perm())
 		}
+	}
+}
+
+// The kept edits are what is still in a project after unmount. Listing them
+// reads only plain files in the folder itself: a folder that is a link is
+// someone else's, and a write cut short never held the only copy.
+func TestKeptEditsListsWhatIsSetAside(t *testing.T) {
+	project := t.TempDir()
+	if kept, err := KeptEdits(project); err != nil || len(kept) != 0 {
+		t.Fatalf("KeptEdits() with no stash = %v, %v", kept, err)
+	}
+
+	for _, rel := range []string{".claude/rules/go.md", "AGENTS.md"} {
+		full := filepath.Join(project, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("edited "+rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := StashModified(project, rel); err != nil {
+			t.Fatalf("StashModified(%s) error = %v", rel, err)
+		}
+	}
+	keptDir := filepath.Join(StashDir(project), ModifiedDirName)
+	if err := os.Symlink(filepath.Join(project, "AGENTS.md"), filepath.Join(keptDir, "link.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	kept, err := KeptEdits(project)
+	if err != nil {
+		t.Fatalf("KeptEdits() error = %v", err)
+	}
+	if want := []string{".claude/rules/go.md", "AGENTS.md"}; strings.Join(kept, "|") != strings.Join(want, "|") {
+		t.Fatalf("KeptEdits() = %v, want %v", kept, want)
+	}
+
+	// The folder itself a link: nothing in it is csaw's to list.
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(keptDir, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, keptDir); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := KeptEdits(project); err != nil || len(kept) != 0 {
+		t.Fatalf("KeptEdits() through a linked folder = %v, %v, want none", kept, err)
 	}
 }

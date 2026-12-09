@@ -82,6 +82,11 @@ type SourceReport struct {
 	// URL that checkout was cloned from. What is mounted from the source
 	// is then compared with that other repository's files.
 	ForeignOrigin string `json:"foreign_origin,omitempty"`
+	// Unreadable is set when csaw has nothing on this machine to read for
+	// a registered source, and says why: a local folder that is gone, or
+	// a remote that was never cloned. No profile of such a source can be
+	// mounted.
+	Unreadable string `json:"unreadable,omitempty"`
 }
 
 // ForeignCheckouts lists the sources with files mounted here whose
@@ -120,6 +125,10 @@ type Counts struct {
 	Broken     int `json:"broken"`
 	// Stashed counts project files csaw moved aside to mount over them.
 	Stashed int `json:"stashed"`
+	// KeptEdits counts the edited files csaw set aside in
+	// .csaw-stash/modified. They stay after unmount until the user moves
+	// or deletes them.
+	KeptEdits int `json:"kept_edits"`
 }
 
 type LockReport struct {
@@ -280,6 +289,9 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 	if manifest, err := (workspace.FileStateStore{}).ReadManifest(projectRoot); err == nil {
 		report.Summary.Stashed = len(manifest)
 	}
+	if kept, err := workspace.KeptEdits(projectRoot); err == nil {
+		report.Summary.KeptEdits = len(kept)
+	}
 
 	infos, err := lock.SourceInfos(ctx, manager.Git, paths, projectRoot)
 	if err != nil {
@@ -313,6 +325,9 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		}
 		if foreign := manager.ForeignCheckout(ctx, source); foreign != nil {
 			entry.ForeignOrigin = foreign.Origin
+		}
+		if unreadable, is := manager.WhyUnreadable(source); is {
+			entry.Unreadable = unreadable.Why
 		}
 		report.Sources = append(report.Sources, entry)
 	}

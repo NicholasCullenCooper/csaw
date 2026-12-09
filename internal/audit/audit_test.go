@@ -1252,3 +1252,42 @@ required_sources:
 	assertFinding(t, report, "path.blocked.clear", SeverityOK)
 	assertFinding(t, report, "kind.blocked.clear", SeverityOK)
 }
+
+// A generated CLAUDE.md holds nothing of its source: it loads AGENTS.md.
+// Mounted without the source's AGENTS.md it loads whatever the project has
+// there, and a policy that requires instructions passed on it.
+func TestABridgeWithoutItsInstructionsIsNotRequiredInstructions(t *testing.T) {
+	bridge := drift.Status{RelativePath: "CLAUDE.md", SourceName: "team", Healthy: true, Generated: true}
+	rule := drift.Status{RelativePath: ".claude/rules/go.md", SourceName: "team", Healthy: true}
+	instructions := drift.Status{RelativePath: "AGENTS.md", SourceName: "team", Healthy: true}
+	edited := drift.Status{RelativePath: "AGENTS.md", SourceName: "team", Issue: drift.IssueModifiedLocally}
+	others := drift.Status{RelativePath: "AGENTS.md", SourceName: "other", Healthy: true}
+
+	for name, tc := range map[string]struct {
+		statuses []drift.Status
+		want     string
+	}{
+		"alone":                        {[]drift.Status{bridge, rule}, "kind.required.missing"},
+		"with its instructions":        {[]drift.Status{bridge, instructions}, "kind.required.present"},
+		"with its instructions edited": {[]drift.Status{bridge, edited}, "kind.required.missing"},
+		"with another source's":        {[]drift.Status{bridge, others}, "kind.required.present"},
+		"instructions and no bridge":   {[]drift.Status{instructions}, "kind.required.present"},
+		"a rule is not instructions":   {[]drift.Status{rule}, "kind.required.missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var report Report
+			report.checkRequiredKinds([]mount.Kind{mount.KindInstruction}, tc.statuses)
+			if len(report.Findings) != 1 || report.Findings[0].ID != tc.want {
+				t.Fatalf("findings = %+v, want %s", report.Findings, tc.want)
+			}
+		})
+	}
+
+	// The same file is nothing of the source's when a source is required.
+	if active := healthySources([]drift.Status{bridge}); active["team"] {
+		t.Error("a bridge alone made its source count as active")
+	}
+	if active := healthySources([]drift.Status{bridge, instructions}); !active["team"] {
+		t.Error("a source with its instructions mounted should count as active")
+	}
+}
