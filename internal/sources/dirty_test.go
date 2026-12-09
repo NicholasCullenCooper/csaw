@@ -37,6 +37,30 @@ func TestParseDirtyFiles(t *testing.T) {
 			[]DirtyFile{{Path: "rules/contested.md", Status: "MM"}},
 		},
 		{
+			// Git.Run trims what git printed, so this is how the list
+			// arrives when its first file is changed and not staged.
+			"first line with its leading space trimmed",
+			"M AGENTS.md\n M rules/one.md\n?? notes.md",
+			[]DirtyFile{
+				{Path: "AGENTS.md", Status: "M"},
+				{Path: "rules/one.md", Status: "M"},
+				{Path: "notes.md", Status: "??"},
+			},
+		},
+		{
+			"first line trimmed, quoted name",
+			"D \"old notes.md\"",
+			[]DirtyFile{{Path: "\"old notes.md\"", Status: "D"}},
+		},
+		{
+			"a staged first line is whole already",
+			"M  AGENTS.md\n M rules/one.md",
+			[]DirtyFile{
+				{Path: "AGENTS.md", Status: "M"},
+				{Path: "rules/one.md", Status: "M"},
+			},
+		},
+		{
 			"too-short lines skipped",
 			"x\n M rules/ok.md\n",
 			[]DirtyFile{{Path: "rules/ok.md", Status: "M"}},

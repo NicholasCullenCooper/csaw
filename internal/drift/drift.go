@@ -58,6 +58,8 @@ type Status struct {
 	Generated bool
 	// Copy marks a copy-mode entry (a plain file tracked by hash).
 	Copy bool
+	// Merge marks hooks merged into a tool's own file.
+	Merge bool
 }
 
 // NeedsUpdate reports whether `csaw update` can bring the entry back to
@@ -67,6 +69,22 @@ func (s Status) NeedsUpdate() bool {
 	switch s.Issue {
 	case IssueMissingFile, IssueStale, IssueMissingLink, IssueDriftedLink, IssueHooksMissing:
 		return true
+	}
+	return false
+}
+
+// SourceOnly reports whether the issue is about the source rather than the
+// project: the source file changed or went away while the project's copy is
+// still exactly what csaw put there. Such a file needs no repair; a newer
+// version is on offer.
+func (s Status) SourceOnly() bool {
+	switch s.Issue {
+	case IssueStale:
+		return true
+	case IssueMissingSource:
+		// Merged hooks are called this only while every one of them is
+		// still in the file.
+		return s.Merge || (s.Copy && s.ActualHash != "" && s.ActualHash == s.ExpectedHash)
 	}
 	return false
 }
@@ -136,8 +154,10 @@ func InspectMountState(projectRoot string, state workspace.MountState, lm linkmo
 }
 
 // inspectMergedHooks checks that every hook group csaw merged into a tool's
-// hooks file is still present.
+// hooks file is still present, and then that the source would still give
+// the tool those hooks.
 func inspectMergedHooks(status Status, fullPath string, entry workspace.MountedStateEntry) Status {
+	status.Merge = true
 	status.ExpectedHash = entry.ContentSHA256
 	owned, err := hooks.Decode(entry.Content)
 	if err != nil {
@@ -159,8 +179,52 @@ func inspectMergedHooks(status Status, fullPath string, entry workspace.MountedS
 	if missing > 0 {
 		status.Healthy = false
 		status.Issue = IssueHooksMissing
+		return status
+	}
+	return hooksAgainstSource(status, entry)
+}
+
+// hooksAgainstSource compares the hooks csaw merged with what the source's
+// hooks file gives the same tool now. The merged hooks are made from that
+// file, so they are behind it as a copy is behind a file that changed: the
+// source has moved on and the project has not. A source file that is there
+// and no longer gives the tool anything it can run is a change like any
+// other.
+func hooksAgainstSource(status Status, entry workspace.MountedStateEntry) Status {
+	target, ok := hooks.TargetAt(entry.RelativePath)
+	if !ok || entry.SourcePath == "" {
+		return status
+	}
+	if _, err := os.Lstat(entry.SourcePath); err != nil {
+		if os.IsNotExist(err) {
+			status.Healthy = false
+			status.Issue = IssueMissingSource
+		}
+		return status
+	}
+	now := PlannedHooks(entry.SourcePath, target)
+	status.SourceHash = workspace.ContentSHA256([]byte(now))
+	if now != entry.Content {
+		status.Healthy = false
+		status.Issue = IssueStale
 	}
 	return status
+}
+
+// PlannedHooks returns what csaw would merge into a tool's hooks file from
+// the source's hooks file as it is now, in the form a merge record keeps.
+// It is "" when the file gives the tool nothing: it does not parse, or
+// holds no hook the tool can run.
+func PlannedHooks(sourcePath string, target hooks.Target) string {
+	cfg, err := hooks.Load(sourcePath)
+	if err != nil {
+		return ""
+	}
+	owned, _ := hooks.Plan(cfg, target)
+	if hooks.Count(owned) == 0 {
+		return ""
+	}
+	return hooks.Encode(owned)
 }
 
 // inspectGenerated classifies a generated file: missing, replaced by a
@@ -206,6 +270,13 @@ func inspectCopy(status Status, fullPath string, entry workspace.MountedStateEnt
 	if err != nil {
 		status.Healthy = false
 		status.Issue = IssueMissingSource
+		// Say what the project holds anyway, so callers can tell a copy
+		// that outlived its source from one that is also gone or edited.
+		if info, statErr := os.Lstat(fullPath); statErr == nil && info.Mode().IsRegular() {
+			if projectHash, hashErr := workspace.FileSHA256(fullPath); hashErr == nil {
+				status.ActualHash = projectHash
+			}
+		}
 		return status
 	}
 	status.SourceHash = sourceHash

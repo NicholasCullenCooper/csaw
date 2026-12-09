@@ -11,6 +11,7 @@ import (
 
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 type Selection struct {
@@ -41,8 +42,12 @@ type SourceEntry struct {
 	RelativePath  string
 	QualifiedPath string
 	FullPath      string
-	Priority      int
-	Protected     bool
+	// SourceRel is the file's path inside its source. RelativePath starts
+	// out equal to it and changes when the entry is projected into a tool
+	// directory; SourceRel does not.
+	SourceRel string
+	Priority  int
+	Protected bool
 	// Generated marks an entry csaw synthesizes rather than links, such as
 	// the CLAUDE.md bridge that imports AGENTS.md. Content holds its bytes.
 	Generated bool
@@ -179,17 +184,35 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 		return nil, err
 	}
 
-	err := filepath.WalkDir(source.Root, func(path string, d os.DirEntry, err error) error {
+	// The walk does not go through a link, and the folder a local source
+	// was registered as can be one: a "current" link, or a folder kept on
+	// another disk. Started at the link it found nothing, and the mount
+	// said no file matched. It starts at what the link leads to, and each
+	// file is still named under the folder as registered.
+	walkRoot := filepath.Clean(source.Root)
+	if resolved, err := filepath.EvalSymlinks(source.Root); err == nil {
+		walkRoot = resolved
+	}
+
+	err := filepath.WalkDir(walkRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
 		name := d.Name()
-		if d.IsDir() && (name == ".git" || runtime.IsNoiseFile(name)) {
-			if name == ".git" {
+		// .git is a directory in a clone and a file in a git worktree, which
+		// is what a pinned source is read from. Neither is content.
+		if name == ".git" {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		// A managed checkout keeps its per-project pin worktrees in
+		// .worktrees/. They are other checkouts of the same source, not
+		// files in this one.
+		if d.IsDir() && name == sources.WorktreesDirName && filepath.Dir(path) == walkRoot {
+			return filepath.SkipDir
 		}
 		// The vendor/ tree under a source registry holds upstream content
 		// staged for review by `csaw vendor sync`. It MUST NEVER project
@@ -197,7 +220,7 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 		// explicitly copied into a real kind directory via
 		// `csaw vendor promote`. See docs/planning/vendors-design.md.
 		if d.IsDir() && name == "vendor" {
-			rel, err := filepath.Rel(source.Root, path)
+			rel, err := filepath.Rel(walkRoot, path)
 			if err == nil && rel == "vendor" {
 				return filepath.SkipDir
 			}
@@ -210,10 +233,11 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 			return nil
 		}
 
-		relativePath, err := filepath.Rel(source.Root, path)
+		relativePath, err := filepath.Rel(walkRoot, path)
 		if err != nil {
 			return err
 		}
+		fullPath := filepath.Join(source.Root, relativePath)
 		relativePath = runtime.NormalizeRegistryPath(relativePath)
 		// vendor.lock.yaml lives at the registry root; never mount it.
 		if relativePath == runtime.ProfilesFile || relativePath == runtime.IgnoreFile || relativePath == "vendor.lock.yaml" {
@@ -224,7 +248,8 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 			SourceName:    source.Name,
 			RelativePath:  relativePath,
 			QualifiedPath: source.Name + "/" + relativePath,
-			FullPath:      path,
+			FullPath:      fullPath,
+			SourceRel:     relativePath,
 			Priority:      source.Priority,
 		})
 		return nil
@@ -244,7 +269,7 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 
 func ReadIgnorePatterns(root string) ([]string, error) {
 	ignorePath := filepath.Join(root, runtime.IgnoreFile)
-	content, err := os.ReadFile(ignorePath)
+	content, err := workspace.ReadFileInside(root, ignorePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

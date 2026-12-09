@@ -8,6 +8,11 @@ before:
 builds:
   - main: ./cmd/csaw
     binary: csaw
+    # -trimpath and the commit's own time keep the build machine's folders
+    # and clock out of the binary.
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
       - -s -w -X main.version={{.Version}}
     env:
@@ -28,7 +33,32 @@ archives:
         formats:
           - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # The archive records the commit's time and no builder's name, for the
+    # same reason as the build flags above.
+    builds_info:
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info:
+          owner: root
+          group: root
+          mtime: "{{ .CommitDate }}"
+          mode: 0644
+      - src: README.md
+        info:
+          owner: root
+          group: root
+          mtime: "{{ .CommitDate }}"
+          mode: 0644
 
+# One SBOM per archive, listing the Go modules compiled into the binary.
+# Needs syft on the machine that runs GoReleaser.
+sboms:
+  - artifacts: archive
+
+# The release workflow attests every file this lists, so the name is fixed.
 checksum:
   name_template: checksums.txt
 
@@ -46,7 +76,7 @@ homebrew_casks:
     binaries:
       - csaw
     homepage: https://github.com/NicholasCullenCooper/csaw
-    description: "Mount, not install. AI workspace configuration from git-backed registries."
+    description: "AI context as a dependency: sourced from git, mounted per project, locked, and audited."
     repository:
       owner: NicholasCullenCooper
       name: homebrew-tap
@@ -61,7 +91,7 @@ homebrew_casks:
 scoops:
   - name: csaw
     homepage: https://github.com/NicholasCullenCooper/csaw
-    description: "Mount, not install. AI workspace configuration from git-backed registries."
+    description: "AI context as a dependency: sourced from git, mounted per project, locked, and audited."
     license: MIT
     repository:
       owner: NicholasCullenCooper

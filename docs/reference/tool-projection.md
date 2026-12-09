@@ -5,11 +5,11 @@ Edit docs/reference/tool-projection.json and run: go generate ./internal/mount/.
 
 # Tool Projection Reference
 
-**Schema version:** 8  ·  **Updated:** 2026-09-28
+**Schema version:** 8  ·  **Updated:** 2026-12-07
 
 Per-tool projection map: filesystem paths each AI coding tool reads, by kind, at project and user scope. csaw projects for Claude Code and Codex only (scope decision 2026-09-28); every other tool here is research kept for reference and marked csaw_in_code: false. This file documents what tools READ. What csaw WRITES is decided by the Go ToolRegistry in internal/mount/tools.go and rendered into tool-projection.md by cmd/tools-gen; a test asserts every directory csaw reads or writes for a supported tool is documented here. Per-tool checked_at records when the research was last verified.
 
-Planning content (recommended additions, deferred tools) lives in [`../planning/projection-roadmap.md`](../planning/projection-roadmap.md).
+For how to use these paths, see the [guide](../guide.md) and [reference](../reference.md).
 
 ## Currently Projected by csaw
 

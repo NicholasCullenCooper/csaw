@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -53,17 +54,16 @@ type Manager struct {
 
 func NewSource(name string, location string) (Source, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return Source{}, errors.New("source name is required")
-	}
-
-	if strings.ContainsAny(name, `/\ `) {
-		return Source{}, fmt.Errorf("invalid source name %q", name)
+	if err := ValidName(name); err != nil {
+		return Source{}, err
 	}
 
 	location = strings.TrimSpace(location)
 	if location == "" {
 		return Source{}, errors.New("source location is required")
+	}
+	if strings.HasPrefix(location, "-") {
+		return Source{}, fmt.Errorf("invalid source location %q", location)
 	}
 
 	if isLocalPath(location) {
@@ -74,6 +74,12 @@ func NewSource(name string, location string) (Source, error) {
 		abs, err := filepath.Abs(location)
 		if err != nil {
 			return Source{}, err
+		}
+		// A local source is read where it is, and a bare repository
+		// has no files there to read: registered as a folder it holds
+		// no profile, and every mount from it says so and nothing more.
+		if isBareRepository(abs) {
+			return Source{}, fmt.Errorf("%s is a bare git repository, with no checked-out files for csaw to read. Add it by URL and csaw clones it: csaw source add %s %s", abs, name, fileURL(abs))
 		}
 		return Source{Name: name, Kind: KindLocal, Path: abs}, nil
 	}
@@ -88,6 +94,46 @@ func NewSource(name string, location string) (Source, error) {
 	}
 
 	return Source{Name: name, Kind: KindRemote, URL: location}, nil
+}
+
+// fileURL returns the file:// URL of a folder on this machine, in the form
+// git clones from and a shell takes as one word. git reads %xx in such a
+// URL as the character it stands for, so a space is written %20, and a
+// percent sign that is really in a name is written %25.
+func fileURL(abs string) string {
+	const plain = "-._~:@+=,/"
+	const hex = "0123456789ABCDEF"
+	var out strings.Builder
+	out.WriteString("file://")
+	for _, c := range []byte(filepath.ToSlash(abs)) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.IndexByte(plain, c) >= 0:
+			out.WriteByte(c)
+		default:
+			out.WriteByte('%')
+			out.WriteByte(hex[c>>4])
+			out.WriteByte(hex[c&15])
+		}
+	}
+	return out.String()
+}
+
+// isBareRepository reports whether dir is a git repository with no working
+// files, as git init --bare and git clone --bare make: git's own files at
+// the top, and no .git.
+func isBareRepository(dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		return false
+	}
+	if head, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil || !head.Mode().IsRegular() {
+		return false
+	}
+	for _, name := range []string{"objects", "refs"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func (s Source) CheckoutPath(paths runtime.Paths) string {
@@ -127,13 +173,31 @@ func (m Manager) Load() (Config, error) {
 
 	sort.Slice(cfg.Sources, func(i, j int) bool { return cfg.Sources[i].Name < cfg.Sources[j].Name })
 
-	if warnings := ValidateConfig(cfg); len(warnings) > 0 {
-		for _, w := range warnings {
+	// One command reads the config several times; it says each thing once.
+	for _, w := range ValidateConfig(cfg) {
+		if firstTime(w) {
 			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 		}
 	}
 
 	return cfg, nil
+}
+
+var (
+	warnedMu sync.Mutex
+	warned   = map[string]bool{}
+)
+
+// firstTime reports whether this process has not printed warning yet, and
+// remembers it.
+func firstTime(warning string) bool {
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
+	if warned[warning] {
+		return false
+	}
+	warned[warning] = true
+	return true
 }
 
 // ValidateConfig checks a config for structural issues and returns warnings.
@@ -155,6 +219,9 @@ func ValidateConfig(cfg Config) []string {
 
 		if source.Kind == "" {
 			warnings = append(warnings, fmt.Sprintf("source %q has empty kind", source.Name))
+		}
+		if source.Kind == KindRemote && URLHasPassword(source.URL) {
+			warnings = append(warnings, fmt.Sprintf("source %q: its URL in config.yml holds a password in plain text. Take it out of that file and let git supply it (a credential helper, an SSH key, or a token your CI gives git)", source.Name))
 		}
 	}
 
@@ -178,10 +245,28 @@ func (m Manager) Save(cfg Config) error {
 		return err
 	}
 
-	return os.WriteFile(m.Paths.Config, content, 0o644)
+	// The user's own config may be a link into a dotfiles repository;
+	// rewrite what it points at and keep the link.
+	return runtime.WriteFileAtomicThroughLink(m.Paths.Config, content, 0o644)
 }
 
 func (m Manager) Add(source Source) error {
+	// Checked here as well as where names are typed: a name decides the
+	// directory a source is cloned into, whoever supplied it.
+	if err := ValidName(source.Name); err != nil {
+		return err
+	}
+	if source.Kind == KindRemote {
+		if err := ValidCloneURL(source.URL); err != nil {
+			return err
+		}
+		// The URL is written to config.yml as it is, a file people keep
+		// in a dotfiles repository, and shown from there. The message
+		// does not repeat it.
+		if URLHasPassword(source.URL) {
+			return fmt.Errorf("the URL for source %q holds a password, and csaw would have to keep it in config.yml in plain text. Leave it out of the URL and let git supply it: a credential helper, an SSH key, or a token your CI gives git", source.Name)
+		}
+	}
 	cfg, err := m.Load()
 	if err != nil {
 		return err
@@ -255,6 +340,9 @@ type DivergedSourceError struct {
 	Path   string
 	Ahead  int
 	Behind int
+	// Upstream is the remote branch the checkout follows, as git names
+	// it (origin/main); empty when git would not say.
+	Upstream string
 }
 
 func (e *DivergedSourceError) Error() string {
@@ -296,6 +384,7 @@ func (m Manager) DirtyFiles(ctx context.Context, name string) ([]DirtyFile, erro
 		return nil, nil
 	}
 
+	ignoreWorktreesIfPresent(checkout)
 	status, err := m.Git.Run(ctx, checkout, "status", "--porcelain")
 	if err != nil {
 		return nil, err
@@ -307,11 +396,18 @@ func parseDirtyFiles(porcelain string) []DirtyFile {
 	if strings.TrimSpace(porcelain) == "" {
 		return nil
 	}
-	// Don't trim the porcelain string itself — git status --porcelain uses
-	// fixed offsets (cols 0-1 = status, col 2 = space, col 3+ = path) and
-	// trimming would shift the first line's offsets.
+	// git status --porcelain uses fixed offsets (cols 0-1 = status, col 2 =
+	// space, col 3+ = path). Git.Run trims its output, so when the first
+	// line's status begins with a space (" M", a file changed and not
+	// staged, the usual case) that space is gone and the line sits one
+	// column to the left: the name lost its first letter. Such a line has
+	// a space in column 1 and none in column 2, which no whole line has,
+	// and the space is put back.
 	var files []DirtyFile
-	for _, line := range strings.Split(porcelain, "\n") {
+	for i, line := range strings.Split(porcelain, "\n") {
+		if i == 0 && len(line) >= 3 && line[1] == ' ' && line[2] != ' ' {
+			line = " " + line
+		}
 		if len(line) < 4 {
 			continue
 		}
@@ -322,6 +418,65 @@ func parseDirtyFiles(porcelain string) []DirtyFile {
 		files = append(files, DirtyFile{Path: path, Status: code})
 	}
 	return files
+}
+
+// ForeignCheckoutError is a folder where csaw keeps a remote source's
+// checkout that is a clone of some other repository.
+type ForeignCheckoutError struct {
+	Source string
+	Path   string
+	Origin string // where the folder was cloned from
+	URL    string // what the source is registered as
+	// Holds is the work in the folder that exists nowhere else, and
+	// LookErr is set when that could not be told.
+	Holds   Unshared
+	LookErr error
+}
+
+func (e *ForeignCheckoutError) Error() string {
+	base := fmt.Sprintf("csaw's checkout of %s, at %s, is a clone of %s, and the source is registered as %s. Nothing is mounted from it or pulled into it: the lock would name one repository beside a commit of the other", e.Source, e.Path, e.Origin, e.URL)
+	moved := fmt.Sprintf("If the repository moved, point the checkout at it: git -C %s remote set-url origin %s", e.Path, e.URL)
+	switch {
+	case e.LookErr != nil:
+		return fmt.Sprintf("%s. Whether it holds work that is nowhere else could not be told (%v), so it is left as it is. %s. Otherwise move the folder away and run csaw pull %s", base, e.LookErr, moved, e.Source)
+	case e.Holds.Any():
+		return fmt.Sprintf("%s. It holds work that is nowhere else (%s, in %s), so it is left as it is. %s. Otherwise push or drop that work, delete the folder, and run csaw pull %s", base, e.Holds, strings.Join(e.Holds.Places, " and "), moved, e.Source)
+	default:
+		return fmt.Sprintf("%s. It holds nothing of its own: csaw pull %s puts a clone of %s in its place. %s", base, e.Source, e.URL, moved)
+	}
+}
+
+// ForeignCheckout reports whether the folder csaw keeps a remote source's
+// checkout in is a repository cloned from somewhere other than the
+// source's URL, and what it holds. It returns nil when the folder is not
+// there, is this source's checkout, or cannot be told to be another's.
+//
+// The URL read is the one stored in the checkout when it was cloned, not
+// git remote get-url, which applies url.<base>.insteadOf: a machine that
+// reaches every repository through a mirror would otherwise have every
+// checkout look foreign.
+func (m Manager) ForeignCheckout(ctx context.Context, source Source) *ForeignCheckoutError {
+	if source.Kind != KindRemote || source.URL == "" {
+		return nil
+	}
+	checkout := source.CheckoutPath(m.Paths)
+	if _, err := os.Stat(filepath.Join(checkout, ".git")); err != nil {
+		return nil
+	}
+	origin, err := m.Git.Run(ctx, checkout, "config", "--get", "remote.origin.url")
+	origin = strings.TrimSpace(origin)
+	if err != nil || origin == "" || NormalizeRepoURL(origin) == "" || NormalizeRepoURL(source.URL) == "" || SameRepo(origin, source.URL) {
+		return nil
+	}
+	holds, lookErr := m.UnsharedWork(ctx, source)
+	return &ForeignCheckoutError{
+		Source:  source.Name,
+		Path:    checkout,
+		Origin:  ShareableURL(origin),
+		URL:     ShareableURL(source.URL),
+		Holds:   holds,
+		LookErr: lookErr,
+	}
 }
 
 func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
@@ -335,9 +490,23 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	}
 
 	checkout := source.CheckoutPath(m.Paths)
+	// The folder may be what another source of this name left behind:
+	// csaw source remove keeps the checkout. Taken for this source's, it
+	// would be pulled from that repository and mounted from, and the lock
+	// would name this source's URL beside the other repository's commit.
+	if foreign := m.ForeignCheckout(ctx, source); foreign != nil {
+		if foreign.LookErr != nil || foreign.Holds.Any() {
+			return foreign
+		}
+		// Everything in it is on its own remote, so nothing is lost by
+		// putting a clone of the right repository in its place.
+		if err := os.RemoveAll(checkout); err != nil {
+			return fmt.Errorf("%w; and the folder could not be removed: %v", foreign, err)
+		}
+	}
 	if _, err := os.Stat(checkout); errors.Is(err, os.ErrNotExist) {
-		if _, err := m.Git.Run(ctx, m.Paths.Sources, "clone", source.URL, checkout); err != nil {
-			return err
+		if _, err := m.Git.Run(ctx, m.Paths.Sources, git.CloneArgs(source.URL, checkout)...); err != nil {
+			return explainSignIn(err, source.URL)
 		}
 		// If the source declares a default ref (set via shorthand like
 		// gh:org/repo#v1.2.0), check it out after clone. The clone itself
@@ -353,6 +522,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	}
 
 	// Check for uncommitted changes before pulling
+	ignoreWorktreesIfPresent(checkout)
 	status, err := m.Git.Run(ctx, checkout, "status", "--porcelain")
 	if err != nil {
 		return err
@@ -372,7 +542,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 
 	// Fetch and check for divergence before pulling
 	if _, err := m.Git.Run(ctx, checkout, "fetch"); err != nil {
-		return err
+		return explainSignIn(err, source.URL)
 	}
 
 	behindStr, _ := m.Git.Run(ctx, checkout, "rev-list", "--count", "HEAD..@{u}")
@@ -381,7 +551,8 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	ahead := parseCount(aheadStr)
 
 	if ahead > 0 && behind > 0 {
-		return &DivergedSourceError{Source: name, Path: checkout, Ahead: ahead, Behind: behind}
+		upstream, _ := m.Git.Run(ctx, checkout, "rev-parse", "--abbrev-ref", "@{u}")
+		return &DivergedSourceError{Source: name, Path: checkout, Ahead: ahead, Behind: behind, Upstream: strings.TrimSpace(upstream)}
 	}
 
 	if behind == 0 {

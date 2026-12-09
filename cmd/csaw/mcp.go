@@ -2,12 +2,14 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
+	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 )
@@ -24,17 +26,12 @@ import (
 func newMCPCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "mcp",
-		Short: "Project MCP server entries into shared-config tool files (merged-config projection)",
-		Long: `Manage csaw's merged-config MCP projection: write team MCP entries
-into a tool's shared config file (which also holds user settings, auth, etc.)
-without disturbing user-owned content.
-
-csaw writes a clearly-marked bounded section at the end of the target file;
-unmount removes only that section, leaving the rest byte-for-byte intact.
-Tools whose MCP lives in a dedicated file (Claude Code's .mcp.json,
-Cursor's .cursor/mcp.json, VS Code's .vscode/mcp.json) are handled by
-the existing symlink projection in csaw use/mount — this command is for
-the harder case where MCP shares a file with user settings.`,
+		Short: "Merge MCP servers into Codex's config file",
+		Long: `Codex keeps MCP servers in .codex/config.toml, next to your own settings,
+so csaw can't place that file the way it places Claude Code's .mcp.json.
+Instead, csaw mcp sync writes a clearly marked section at the end of the file
+and leaves everything else byte-for-byte intact; --remove deletes only that
+section. This runs separately from csaw use and csaw unmount.`,
 	}
 	root.AddCommand(newMCPSyncCommand())
 	return root
@@ -51,24 +48,31 @@ func newMCPSyncCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync <target>",
 		Short: "Merge MCP entries from a source into a target tool's config file",
-		Long: `Merge MCP server entries from a csaw source registry into a target tool's
+		Long: `Merge MCP server entries from a csaw source into a target tool's
 shared config file. Bounded section approach: csaw's entries live in a clearly
 marked block; user content elsewhere in the file is untouched.
 
-Supported targets (csaw mcp sync --help-targets):
-  codex  - OpenAI Codex CLI (.codex/config.toml, TOML format)
+Supported targets:
+  codex  - Codex (.codex/config.toml, TOML format)
 
 Examples:
   csaw mcp sync codex --from team                     # dry-run: show what would change
   csaw mcp sync codex --from team --apply             # write the merge
-  csaw mcp sync codex --remove                        # roll back (refuses if user edited inside the section)
-  csaw mcp sync codex --remove --force                # roll back, ignoring drift detection
+  csaw mcp sync codex --remove                        # take the section out again
+  csaw mcp sync codex --remove --force                # take it out even though it was edited by hand
+
+The section carries a checksum of what csaw wrote. When someone has edited
+inside it, --apply and --remove leave the file as it is and say so, since
+either would lose the edit; --force goes ahead. Servers of your own belong
+outside the section, where csaw never writes.
 
 Source fragments live at <source>/mcp/<fragment-name>. For codex, the
 fragment is mcp/codex.toml — a TOML file containing one or more
 [mcp_servers.<name>] tables. Literal secrets in sensitive-named fields
-(token, password, api_key, etc.) are refused at parse time; use Codex's
-env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
+(token, password, api_key, etc.) are refused at parse time. Codex passes
+a value in env as it is written and reads no variable named in it, so a
+secret goes in by name: env_vars = ["VAR_NAME"] for a server Codex starts,
+bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			targetName := args[0]
@@ -86,6 +90,16 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 			if err != nil {
 				return err
 			}
+			// A mount merges into the same file, so a run that writes
+			// takes its turn with the commands that change mounts. A dry
+			// run only reads.
+			if apply || remove {
+				release, err := holdMounts(cmd, projectRoot)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			stateDir := filepath.Join(paths.State, "mcpmerge")
 
 			// --remove path: no source required, no fragment read.
@@ -94,6 +108,9 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 					return fmt.Errorf("--remove is exclusive with --apply / --from")
 				}
 				return runRemove(cmd, target, projectRoot, stateDir, force)
+			}
+			if force && !apply {
+				return fmt.Errorf("--force goes with --apply or --remove: it replaces or removes a section that was edited by hand")
 			}
 
 			// --apply or dry-run path: needs source.
@@ -107,13 +124,28 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 			}
 			source, err := manager.Get(fromSource)
 			if err != nil {
-				return fmt.Errorf("source %q not configured: %w", fromSource, err)
+				return err
+			}
+			// The servers are read from csaw's checkout of the source. One
+			// that is a clone of another repository is not that source.
+			if err := refuseForeignCheckouts(manager, []string{fromSource}); err != nil {
+				return err
 			}
 			fragPath := filepath.Join(source.CheckoutPath(paths), "mcp", target.FragmentName)
+			// What the fragment says is merged into the project, so it
+			// must be the source's own file, not a link to another.
+			if _, statErr := os.Lstat(fragPath); statErr == nil {
+				if err := mount.CheckSourceFile(fromSource+"/mcp/"+target.FragmentName, fragPath, "mcp/"+target.FragmentName); err != nil {
+					return err
+				}
+			}
 
 			frag, err := mcpmerge.ReadFragment(target, fragPath, fromSource)
 			if err != nil {
 				return err
+			}
+			for _, note := range frag.Notes {
+				output.Warnf("%s", note)
 			}
 
 			plan, err := mcpmerge.PlanMerge(target, projectRoot, frag)
@@ -127,6 +159,7 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 				return nil
 			}
 
+			plan.Force = force
 			res, err := mcpmerge.Apply(plan, stateDir)
 			if err != nil {
 				return err
@@ -138,24 +171,17 @@ env_vars = ["VAR_NAME"] pattern or "$VAR" / "${env:VAR}" references.`,
 	cmd.Flags().StringVar(&fromSource, "from", "", "csaw source to read the MCP fragment from")
 	cmd.Flags().BoolVar(&apply, "apply", false, "actually write the merge (default is dry-run)")
 	cmd.Flags().BoolVar(&remove, "remove", false, "remove csaw-managed section from target file")
-	cmd.Flags().BoolVar(&force, "force", false, "with --remove: override drift detection if user has edited the managed section")
+	cmd.Flags().BoolVar(&force, "force", false, "with --apply or --remove: replace or remove csaw's section even though it was edited by hand")
 	return cmd
 }
 
 func runRemove(cmd *cobra.Command, target mcpmerge.MergeTarget, projectRoot, stateDir string, force bool) error {
-	res, err := mcpmerge.Remove(target, projectRoot, stateDir)
+	res, err := mcpmerge.RemoveWithOptions(target, projectRoot, stateDir, mcpmerge.RemoveOptions{Force: force})
 	if err != nil {
-		if !force {
-			return err
-		}
-		// Force path: re-read, strip section regardless of drift. Implemented
-		// here rather than in mcpmerge to keep the safe API safe.
-		// (Drift override is rare; if it becomes common, promote to package.)
-		fmt.Fprintf(cmd.ErrOrStderr(), "  %s --force: ignoring drift detection\n", output.Faint("⚠"))
-		// We can't easily force from here without re-implementing — for the
-		// MVP, document that --force isn't wired yet and surface the original
-		// error so the user understands the state. Recovery is a manual edit.
-		return fmt.Errorf("%w\n(--force not yet wired in MVP; inspect the section manually and remove it by hand if needed)", err)
+		return err
+	}
+	if res.Edited {
+		output.Warnf("the section had been edited by hand; --force removed it as it was")
 	}
 	output.Successf("removed csaw-managed section from %s (%d → %d bytes)", trimProjectPath(res.TargetPath, projectRoot), res.BytesBefore, res.BytesAfter)
 	for _, name := range res.Removed {
@@ -175,6 +201,9 @@ func renderPlan(cmd *cobra.Command, plan mcpmerge.Plan, willApply bool) {
 		extra := ""
 		if plan.HasManagedSection {
 			extra = " (has existing csaw-managed section — will replace)"
+		}
+		if plan.SectionEdited {
+			extra = " (has a csaw-managed section that was edited by hand since csaw wrote it — --apply replaces it only with --force)"
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "  target exists%s\n", extra)
 	}

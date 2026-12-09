@@ -7,6 +7,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 func TestKindOfRegistryPaths(t *testing.T) {
@@ -174,6 +177,66 @@ func TestResolveToolsAutoDetect(t *testing.T) {
 	got = toolNames(ResolveTools(dir, nil))
 	if want := []string{"claude", "codex"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("ResolveTools() after .codex = %v, want %v", got, want)
+	}
+}
+
+func TestResolveToolsIgnoresFoldersHoldingOnlyCsawFiles(t *testing.T) {
+	dir := t.TempDir()
+	rule := filepath.Join(dir, ".claude", "rules", "go.md")
+	if err := os.MkdirAll(filepath.Dir(rule), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rule, []byte("rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := workspace.MountState{Entries: []workspace.MountedStateEntry{
+		{RelativePath: ".claude/rules/go.md", SourceName: "reg", Mode: "copy"},
+	}}
+	if err := workspace.WriteMountState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// .claude holds only a file csaw mounted, so it says nothing about
+	// whether the user runs Claude Code.
+	if got := toolNames(ResolveTools(dir, []string{"codex"})); !reflect.DeepEqual(got, []string{"codex"}) {
+		t.Fatalf("ResolveTools() = %v, want only codex", got)
+	}
+
+	// A file csaw didn't place makes the folder the user's again.
+	if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolNames(ResolveTools(dir, []string{"codex"})); !reflect.DeepEqual(got, []string{"claude", "codex"}) {
+		t.Fatalf("ResolveTools() with a user file = %v, want claude and codex", got)
+	}
+}
+
+func TestResolveToolsCountsMergeTargetsCsawDidNotCreate(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	merged := workspace.MountedStateEntry{RelativePath: ".claude/settings.local.json", SourceName: "reg", Mode: workspace.ModeMergeHooks}
+
+	// The user had this file before csaw merged hooks into it.
+	if err := workspace.WriteMountState(dir, workspace.MountState{Entries: []workspace.MountedStateEntry{merged}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolNames(ResolveTools(dir, nil)); !reflect.DeepEqual(got, []string{"claude"}) {
+		t.Fatalf("ResolveTools() = %v, want claude for a user-owned settings file", got)
+	}
+
+	// csaw created the file, so it is csaw's.
+	merged.CreatedFile = true
+	if err := workspace.WriteMountState(dir, workspace.MountState{Entries: []workspace.MountedStateEntry{merged}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveTools(dir, nil); len(got) != 1 || got[0].Name != StandardFallback.Name {
+		t.Fatalf("ResolveTools() = %v, want the fallback", toolNames(got))
 	}
 }
 
@@ -427,19 +490,70 @@ func TestExpandToolTargetsPreservesProtectedMetadata(t *testing.T) {
 	}
 }
 
-func TestExpandToolTargetsKeepsUnsupportedKindsAtRegistryPath(t *testing.T) {
+func TestExpandToolTargetsSkipsKindsNoToolReads(t *testing.T) {
 	entries := []SourceEntry{
+		{SourceName: "reg", RelativePath: "AGENTS.md", FullPath: "/r/AGENTS.md"},
 		{SourceName: "reg", RelativePath: "rules/go.md", FullPath: "/r/rules/go.md"},
+		{SourceName: "reg", RelativePath: "rules/ts.md", FullPath: "/r/rules/ts.md"},
 		{SourceName: "reg", RelativePath: "agents/reviewer.md", FullPath: "/r/agents/reviewer.md"},
 	}
-	// Codex has no rules or agents directory, so with Codex alone the files
-	// stay where the registry put them.
-	paths := relPaths(ExpandToolTargets(entries, specs("codex")))
-	for _, want := range []string{"rules/go.md", "agents/reviewer.md"} {
-		if _, ok := paths[want]; !ok {
-			t.Errorf("expected %q to stay at its registry path, got %v", want, sortedPaths(paths))
+	// Codex has no rules or agents directory, so with Codex alone those files
+	// are skipped with one note per kind instead of being copied to paths
+	// nothing reads.
+	expanded := ExpandToolTargets(entries, specs("codex"))
+	paths := relPaths(expanded)
+	for _, unwanted := range []string{"rules/go.md", "rules/ts.md", "agents/reviewer.md"} {
+		if _, ok := paths[unwanted]; ok {
+			t.Errorf("%q should not be mounted when no tool reads it, got %v", unwanted, sortedPaths(paths))
 		}
 	}
+	if _, ok := paths["AGENTS.md"]; !ok {
+		t.Errorf("AGENTS.md should still be mounted, got %v", sortedPaths(paths))
+	}
+	notes := strings.Join(collectNotes(expanded), "\n")
+	for _, want := range []string{
+		"rules not mounted (2 files): none of the tools in use (codex) reads them",
+		"agents not mounted (1 file): none of the tools in use (codex) reads them",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes missing %q in:\n%s", want, notes)
+		}
+	}
+
+	// With Claude Code in use, the same files are projected as before.
+	paths = relPaths(ExpandToolTargets(entries, specs("claude", "codex")))
+	for _, want := range []string{".claude/rules/go.md", ".claude/agents/reviewer.md"} {
+		if _, ok := paths[want]; !ok {
+			t.Errorf("expected %q with claude in use, got %v", want, sortedPaths(paths))
+		}
+	}
+}
+
+func TestExpandToolTargetsFallbackSkipsToolSpecificKinds(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "reg", RelativePath: "rules/go.md", FullPath: "/r/rules/go.md"},
+		{SourceName: "reg", RelativePath: "hooks/scripts/guard.sh", FullPath: "/r/hooks/scripts/guard.sh"},
+	}
+	expanded := ExpandToolTargets(entries, []ToolSpec{StandardFallback})
+	paths := relPaths(expanded)
+	delete(paths, "") // note-only entries
+	if len(paths) != 0 {
+		t.Fatalf("no file should be mounted without a tool that reads it, got %v", sortedPaths(paths))
+	}
+	notes := strings.Join(collectNotes(expanded), "\n")
+	for _, want := range []string{"rules not mounted (1 file): no tool is configured", "hook scripts not mounted (1 file): no tool is configured"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes missing %q in:\n%s", want, notes)
+		}
+	}
+}
+
+func collectNotes(entries []SourceEntry) []string {
+	var notes []string
+	for _, entry := range entries {
+		notes = append(notes, entry.Notes...)
+	}
+	return notes
 }
 
 func TestExpandToolTargetsMergesHooksConfigPerTool(t *testing.T) {
@@ -650,5 +764,222 @@ func TestKnownTopLevelDirs(t *testing.T) {
 	got := KnownTopLevelDirs()
 	if want := []string{".agents", ".claude", ".codex"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("KnownTopLevelDirs() = %v, want %v", got, want)
+	}
+}
+
+func TestToolsByName(t *testing.T) {
+	tools, err := ToolsByName([]string{"codex", "claude", "codex"})
+	if err != nil {
+		t.Fatalf("ToolsByName() error = %v", err)
+	}
+	if got := ToolNames(tools); !reflect.DeepEqual(got, []string{"claude", "codex"}) {
+		t.Fatalf("ToolNames() = %v, want claude, codex once each", got)
+	}
+
+	// A mount made with no tool configured records the fallback's name.
+	fallback, err := ToolsByName([]string{StandardFallback.Name})
+	if err != nil || len(fallback) != 1 || fallback[0].Name != StandardFallback.Name {
+		t.Fatalf("ToolsByName(fallback) = %v, %v", fallback, err)
+	}
+
+	// A tool this build doesn't know must not be dropped silently: the
+	// mount it reproduced would differ from the one that was locked.
+	if _, err := ToolsByName([]string{"claude", "cursor"}); err == nil || !strings.Contains(err.Error(), `"cursor"`) {
+		t.Fatalf("ToolsByName(unknown) error = %v, want one naming the tool", err)
+	}
+}
+
+// A source that sorts its rules and agents into folders has files of one
+// name in several. Each keeps its folder in the project, where Claude Code
+// reads them; placed by file name alone, two met at one path and the mount
+// stopped with advice about source priority that could not apply.
+func TestExpandToolTargetsKeepsTheFoldersBelowRulesAndAgents(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "team", RelativePath: "rules/top.md", FullPath: "/team/rules/top.md"},
+		{SourceName: "team", RelativePath: "rules/backend/style.md", FullPath: "/team/rules/backend/style.md"},
+		{SourceName: "team", RelativePath: "rules/frontend/style.md", FullPath: "/team/rules/frontend/style.md"},
+		{SourceName: "team", RelativePath: "rules/frontend/web/forms.md", FullPath: "/team/rules/frontend/web/forms.md"},
+		{SourceName: "team", RelativePath: "agents/reviewer.md", FullPath: "/team/agents/reviewer.md"},
+		{SourceName: "team", RelativePath: "agents/ops/reviewer.md", FullPath: "/team/agents/ops/reviewer.md"},
+	}
+	tools, err := ToolsByName([]string{"claude", "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, entry := range ExpandToolTargets(entries, tools) {
+		if entry.FullPath != "" {
+			got[entry.RelativePath] = entry.FullPath
+		}
+	}
+	want := map[string]string{
+		".claude/rules/top.md":                "/team/rules/top.md",
+		".claude/rules/backend/style.md":      "/team/rules/backend/style.md",
+		".claude/rules/frontend/style.md":     "/team/rules/frontend/style.md",
+		".claude/rules/frontend/web/forms.md": "/team/rules/frontend/web/forms.md",
+		".claude/agents/reviewer.md":          "/team/agents/reviewer.md",
+		".claude/agents/ops/reviewer.md":      "/team/agents/ops/reviewer.md",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("projected %d paths, want %d: %v", len(got), len(want), got)
+	}
+	for path, source := range want {
+		if got[path] != source {
+			t.Errorf("%s comes from %q, want %q", path, got[path], source)
+		}
+	}
+}
+
+// Adopting a project takes its rules and agents from the folders below too,
+// to the same folders in the source. Only the ones at the top were found.
+func TestScanAdoptableFilesFindsRulesAndAgentsInFolders(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{
+		".claude/rules/top.md", ".claude/rules/backend/api.md", ".claude/rules/backend/db/queries.md",
+		".claude/rules/backend/notes.txt", ".claude/agents/reviewer.md", ".claude/agents/ops/reviewer.md",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := map[string]string{}
+	for _, file := range ScanAdoptableFiles(dir) {
+		found[file.RegistryPath] = file.ProjectPath
+	}
+	want := map[string]string{
+		"rules/top.md":                ".claude/rules/top.md",
+		"rules/backend/api.md":        ".claude/rules/backend/api.md",
+		"rules/backend/db/queries.md": ".claude/rules/backend/db/queries.md",
+		"agents/reviewer.md":          ".claude/agents/reviewer.md",
+		"agents/ops/reviewer.md":      ".claude/agents/ops/reviewer.md",
+	}
+	if len(found) != len(want) {
+		t.Fatalf("found %d files, want %d: %v", len(found), len(want), found)
+	}
+	for registryPath, projectPath := range want {
+		if found[registryPath] != projectPath {
+			t.Errorf("%s is taken from %q, want %q", registryPath, found[registryPath], projectPath)
+		}
+	}
+}
+
+// RegistryPathFor undoes the projection: for every file csaw places as a
+// file of its own, the path it gives is the one the file has in its source.
+func TestRegistryPathForReversesTheProjection(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"AGENTS.md":               "instructions",
+		"rules/go.md":             "rule",
+		"rules/backend/style.md":  "rule",
+		"agents/reviewer.md":      "---\nname: reviewer\ndescription: Reviews.\n---\n",
+		"agents/ops/reviewer.md":  "---\nname: ops-reviewer\ndescription: Reviews ops.\n---\n",
+		"skills/review/SKILL.md":  "---\nname: review\ndescription: Reviews code.\n---\nbody\n",
+		"skills/review/ref/a.md":  "reference",
+		"hooks/scripts/format.sh": "#!/bin/sh\n",
+		"docs/notes.md":           "notes",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := EnumerateSourceEntries(sources.CatalogSource{Name: "team", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := ToolsByName([]string{"claude", "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed := map[string]bool{}
+	for _, entry := range ExpandToolTargets(entries, tools) {
+		if entry.Generated || entry.MergeHooks || entry.FullPath == "" {
+			continue
+		}
+		placed[entry.SourceRel] = true
+		if got := RegistryPathFor(entry.RelativePath); got != entry.SourceRel {
+			t.Errorf("RegistryPathFor(%q) = %q, and the file comes from %q", entry.RelativePath, got, entry.SourceRel)
+		}
+	}
+	for rel := range files {
+		if !placed[rel] {
+			t.Errorf("%s was not placed, so the test did not cover it", rel)
+		}
+	}
+	if got := RegistryPathFor(".mcp.json"); got != "mcp/claude-code.json" {
+		t.Errorf("RegistryPathFor(.mcp.json) = %q", got)
+	}
+}
+
+// A source's list of MCP servers for Codex landed at mcp/codex.toml in the
+// project, where nothing reads it, and nothing said how the servers reach
+// Codex.
+func TestExpandToolTargetsLeavesTheCodexServerListToMCPSync(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "team", RelativePath: "AGENTS.md", SourceRel: "AGENTS.md"},
+		{SourceName: "team", RelativePath: "mcp/codex.toml", SourceRel: "mcp/codex.toml"},
+		{SourceName: "team", RelativePath: "mcp/claude-code.json", SourceRel: "mcp/claude-code.json"},
+	}
+	placed := func(expanded []SourceEntry) (paths []string, notes []string) {
+		for _, entry := range expanded {
+			if entry.RelativePath != "" {
+				paths = append(paths, entry.RelativePath)
+			}
+			notes = append(notes, entry.Notes...)
+		}
+		return paths, notes
+	}
+	has := func(items []string, want string) bool {
+		for _, item := range items {
+			if strings.Contains(item, want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	codex, err := ToolsByName([]string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, notes := placed(ExpandToolTargets(entries, codex))
+	if has(paths, "mcp/codex.toml") {
+		t.Errorf("mcp/codex.toml is mounted as a file: %v", paths)
+	}
+	if !has(paths, ".mcp.json") {
+		t.Errorf("the Claude Code server file should still be placed: %v", paths)
+	}
+	if !has(notes, "csaw mcp sync codex --from team --apply") {
+		t.Errorf("with Codex in use the notes should say how the servers reach it: %v", notes)
+	}
+
+	claude, err := ToolsByName([]string{"claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, notes = placed(ExpandToolTargets(entries, claude))
+	if has(paths, "mcp/codex.toml") || has(notes, "mcp sync") {
+		t.Errorf("without Codex the file is neither mounted nor mentioned: %v %v", paths, notes)
+	}
+	if paths, _ = placed(ExpandToolTargets(entries, nil)); has(paths, "mcp/codex.toml") {
+		t.Errorf("with no tools the file is still not one to mount: %v", paths)
+	}
+
+	// An earlier lock that lists the file is reproduced as written.
+	paths, notes = placed(ExpandToolTargetsWith(entries, codex, ProjectionOptions{KeepCodexServerList: true}))
+	if !has(paths, "mcp/codex.toml") || has(notes, "mcp sync") {
+		t.Errorf("kept for an earlier lock, the file is mounted and not called unmounted: %v %v", paths, notes)
+	}
+
+	if KindOfProjectPath(".codex/config.toml") != KindMCP {
+		t.Errorf("what csaw merges into .codex/config.toml is MCP, got %q", KindOfProjectPath(".codex/config.toml"))
 	}
 }

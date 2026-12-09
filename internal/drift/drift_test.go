@@ -1,6 +1,7 @@
 package drift
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -167,5 +168,105 @@ func TestInspectMountStateClassifiesGeneratedFiles(t *testing.T) {
 	statuses = InspectMountState(project, state, linkmode.Symlink)
 	if statuses[0].Healthy || statuses[0].Issue != IssueMissingFile {
 		t.Fatalf("missing generated file should report %s: %#v", IssueMissingFile, statuses[0])
+	}
+}
+
+func TestSourceOnlyIssuesLeaveTheProjectCopyIntact(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	source := filepath.Join(root, "source")
+	for _, dir := range []string{project, source} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mounted := workspace.ContentSHA256([]byte("v1"))
+	entry := func(name string) workspace.MountedStateEntry {
+		return workspace.MountedStateEntry{
+			RelativePath:  name,
+			SourceName:    "team",
+			SourcePath:    filepath.Join(source, name),
+			Mode:          "copy",
+			ContentSHA256: mounted,
+			SourceSHA256:  mounted,
+		}
+	}
+
+	cases := []struct {
+		name       string
+		project    string // "" means the project file is absent
+		source     string // "" means the source file is absent
+		wantIssue  string
+		sourceOnly bool
+	}{
+		{"source moved on", "v1", "v2", IssueStale, true},
+		{"source file gone, copy untouched", "v1", "", IssueMissingSource, true},
+		{"source file gone and copy edited", "edited", "", IssueMissingSource, false},
+		{"source file gone and copy deleted", "", "", IssueMissingSource, false},
+		{"copy edited", "edited", "v1", IssueModifiedLocally, false},
+		{"copy deleted", "", "v1", IssueMissingFile, false},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("file-%d.md", index)
+			if tc.project != "" {
+				write(filepath.Join(project, name), tc.project)
+			}
+			if tc.source != "" {
+				write(filepath.Join(source, name), tc.source)
+			}
+			statuses := InspectMountState(project, workspace.MountState{Entries: []workspace.MountedStateEntry{entry(name)}}, linkmode.Detect())
+			if len(statuses) != 1 {
+				t.Fatalf("got %d statuses, want 1", len(statuses))
+			}
+			status := statuses[0]
+			if status.Issue != tc.wantIssue {
+				t.Fatalf("Issue = %q, want %q", status.Issue, tc.wantIssue)
+			}
+			if status.SourceOnly() != tc.sourceOnly {
+				t.Fatalf("SourceOnly() = %v, want %v for %s", status.SourceOnly(), tc.sourceOnly, tc.wantIssue)
+			}
+		})
+	}
+}
+
+// The record is a file in the project folder and can name anything as the
+// place a copy came from. A device is not a source file: it is reported as
+// a source that is not there, and never opened, since reading one may
+// never end.
+func TestInspectMountStateDoesNotReadADeviceTheRecordNames(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), []byte("mounted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mounted, err := workspace.FileSHA256(filepath.Join(project, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	statuses := InspectMountState(project, workspace.MountState{
+		Entries: []workspace.MountedStateEntry{{
+			RelativePath:  "AGENTS.md",
+			SourceName:    "team",
+			SourcePath:    os.DevNull,
+			Mode:          "copy",
+			ContentSHA256: mounted,
+		}},
+	}, linkmode.Symlink)
+	if len(statuses) != 1 {
+		t.Fatalf("len(statuses) = %d, want 1", len(statuses))
+	}
+	got := statuses[0]
+	if got.Healthy || got.Issue != IssueMissingSource || got.SourceHash != "" {
+		t.Fatalf("status = %+v, want a missing source and nothing read from it", got)
+	}
+	if got.ActualHash != mounted {
+		t.Fatalf("ActualHash = %q, want the project file's own", got.ActualHash)
 	}
 }

@@ -1,7 +1,11 @@
 // Package lock writes and compares .csaw/lock.yml, a per-project record of
-// exactly what csaw mounted: each source's resolved commit and each mounted
-// file's content hash. Commit it to reproduce a mount with `csaw use
-// --frozen` and to let `csaw audit` prove the mounted context matches.
+// exactly what csaw mounted: the tools it was projected for, the commit each
+// source's files came from, and each mounted file's content hash.
+//
+// Until a project commits the lock, csaw treats it like the mounted files:
+// hidden from git and removed by a full unmount. Once git tracks it, csaw
+// keeps it current and leaves it in place, so a teammate can reproduce the
+// mount with `csaw sync` and `csaw audit` can prove the context matches.
 package lock
 
 import (
@@ -10,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -27,13 +32,21 @@ const (
 	DirName  = ".csaw"
 	FileName = "lock.yml"
 	Version  = 1
+	// RelPath is the lock's path from the project root, as git names it.
+	RelPath = runtime.LockRelPath
 )
 
 type File struct {
-	Version     int          `yaml:"version"`
-	GeneratedAt string       `yaml:"generated_at,omitempty"`
-	Sources     []SourceLock `yaml:"sources"`
-	Entries     []EntryLock  `yaml:"entries"`
+	Version     int    `yaml:"version"`
+	GeneratedAt string `yaml:"generated_at,omitempty"`
+	// Tools are the tools the mount was projected for. Entry paths depend
+	// on them, so reproducing the lock means projecting for the same tools.
+	Tools []string `yaml:"tools,omitempty"`
+	// Profiles name the profiles the mount was built from. They are for the
+	// reader; reproducing a lock goes by its entries.
+	Profiles []string     `yaml:"profiles,omitempty"`
+	Sources  []SourceLock `yaml:"sources"`
+	Entries  []EntryLock  `yaml:"entries"`
 }
 
 type SourceLock struct {
@@ -67,10 +80,16 @@ func Path(projectRoot string) string {
 
 // Read loads the project lock. found is false when there is none.
 func Read(projectRoot string) (File, bool, error) {
-	content, err := os.ReadFile(Path(projectRoot))
+	// The lock arrives through git, which can carry a link in its place.
+	// csaw never writes one, and a link can lead to a file outside the
+	// project or to a device that never ends.
+	content, err := runtime.ReadFileNoLink(Path(projectRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return File{}, false, nil
+		}
+		if errors.Is(err, runtime.ErrNotPlainFile) {
+			return File{}, false, fmt.Errorf("%w. csaw reads a lock only from a file of the project's own: restore it from git, or write it again with csaw use", err)
 		}
 		return File{}, false, err
 	}
@@ -78,15 +97,51 @@ func Read(projectRoot string) (File, bool, error) {
 	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &file); err != nil {
 		return File{}, false, fmt.Errorf("parse %s: %w", Path(projectRoot), err)
 	}
-	if file.Version != Version {
-		return File{}, false, fmt.Errorf("%s: unsupported lock version %d (want %d)", Path(projectRoot), file.Version, Version)
+	if err := checkVersion(file.Version); err != nil {
+		return File{}, false, fmt.Errorf("%s: %w", Path(projectRoot), err)
 	}
 	return file, true, nil
 }
 
+// NewerError is the error for a lock written in a later format than this
+// csaw reads. Such a lock is valid; it is this csaw that is behind. So it
+// is refused whole (reading the parts this one knows would mount something
+// other than what the lock's author committed to) and never written over.
+type NewerError struct {
+	Found int
+}
+
+func (e *NewerError) Error() string {
+	return fmt.Sprintf("this lock was written by a newer csaw (lock version %d; this csaw reads version %d). Upgrade csaw to use it", e.Found, Version)
+}
+
+// IsNewer reports whether err says the project's lock is from a newer
+// csaw.
+func IsNewer(err error) bool {
+	var newer *NewerError
+	return errors.As(err, &newer)
+}
+
+// checkVersion refuses a lock this csaw cannot read.
+func checkVersion(version int) error {
+	switch {
+	case version == Version:
+		return nil
+	case version > Version:
+		return &NewerError{Found: version}
+	default:
+		return fmt.Errorf("unsupported lock version %d (this csaw reads version %d). If the file was edited by hand, restore it from git or write it again with csaw use", version, Version)
+	}
+}
+
 // Write stores the lock at .csaw/lock.yml.
 func Write(projectRoot string, file File) error {
-	if err := os.MkdirAll(filepath.Dir(Path(projectRoot)), 0o755); err != nil {
+	// Refuses a .csaw directory that is a link out of the project.
+	path, err := workspace.ProjectPath(projectRoot, RelPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	file.Version = Version
@@ -97,21 +152,160 @@ func Write(projectRoot string, file File) error {
 	if err != nil {
 		return err
 	}
-	header := "# csaw lock: what is mounted in this project. Regenerated by csaw use, mount, and update.\n# Commit it to reproduce the mount with `csaw use --frozen` and to let `csaw audit` verify it.\n"
-	return os.WriteFile(Path(projectRoot), append([]byte(header), content...), 0o644)
+	header := "# csaw lock: what is mounted in this project. Rewritten whenever csaw changes the mount.\n# To share it, commit it with `git add -f .csaw/lock.yml`; teammates can then reproduce the mount with `csaw sync`.\n"
+	return runtime.WriteFileAtomic(path, append([]byte(header), content...), 0o644)
 }
 
 // Remove deletes the lock file if present.
 func Remove(projectRoot string) error {
-	if err := os.Remove(Path(projectRoot)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	path, err := workspace.ProjectPath(projectRoot, RelPath)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
 }
 
-// SourceInfos describes every configured source as the lock records it:
-// checkout root (the pinned worktree when the project pins it), requested
-// ref, and the commit currently checked out.
+// Tracked reports whether git tracks the lock, committed or staged.
+func Tracked(ctx context.Context, g git.Git, projectRoot string) (bool, error) {
+	out, err := g.Run(ctx, projectRoot, "ls-files", "--", RelPath)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) != "", nil
+}
+
+// Save writes the lock and sets whether git sees it. An untracked lock is
+// hidden through .git/info/exclude like the mounted files. A tracked lock is
+// left visible so changes to it show up for review. If git can't say, the
+// lock is hidden, which has no effect on a tracked file.
+//
+// A lock that already says the same thing is left byte-for-byte alone, so
+// remounting an unchanged context never shows up as a change to a committed
+// lock.
+func Save(ctx context.Context, g git.Git, projectRoot string, file File) error {
+	existing, found, readErr := Read(projectRoot)
+	if IsNewer(readErr) {
+		// A teammate's newer csaw wrote this one. Writing over it would
+		// take the project back to a format it has left.
+		return readErr
+	}
+	if readErr == nil && found {
+		file = keepURLSpelling(existing, file)
+	}
+	if readErr != nil || !found || !Equivalent(existing, file) {
+		if err := Write(projectRoot, file); err != nil {
+			return err
+		}
+	}
+	return SetVisibility(ctx, g, projectRoot)
+}
+
+// SetVisibility hides an untracked lock from git and stops hiding a tracked
+// one. It does not touch the lock itself.
+func SetVisibility(ctx context.Context, g git.Git, projectRoot string) error {
+	if tracked, err := Tracked(ctx, g, projectRoot); err == nil && tracked {
+		_, err := workspace.ReleaseExclusion(projectRoot, RelPath)
+		return err
+	}
+	_, err := workspace.AddExclusion(projectRoot, RelPath)
+	return err
+}
+
+// RemoveUntracked deletes a lock the project has not committed, along with
+// its exclude entry and the .csaw directory if that leaves it empty. A
+// tracked lock is left alone, and so is any lock when git can't say whether
+// it is tracked. It reports whether it removed the lock.
+//
+// With no lock there, it still takes out the exclude entry and the empty
+// directory: an unmount stopped right after deleting the lock leaves both,
+// and the entry would go on hiding a path that holds nothing.
+func RemoveUntracked(ctx context.Context, g git.Git, projectRoot string) (bool, error) {
+	if _, err := os.Lstat(Path(projectRoot)); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		if _, err := workspace.ReleaseExclusion(projectRoot, RelPath); err != nil {
+			return false, err
+		}
+		removeEmptyDir(projectRoot)
+		return false, nil
+	}
+	tracked, err := Tracked(ctx, g, projectRoot)
+	if err != nil {
+		return false, err
+	}
+	if tracked {
+		return false, nil
+	}
+	if err := Remove(projectRoot); err != nil {
+		return false, err
+	}
+	if _, err := workspace.ReleaseExclusion(projectRoot, RelPath); err != nil {
+		return true, err
+	}
+	removeEmptyDir(projectRoot)
+	return true, nil
+}
+
+// removeEmptyDir removes the .csaw directory when nothing is left in it
+// but what a stopped write of the lock left. It fails harmlessly when the
+// directory still holds other files, such as policy.yml, and leaves a
+// .csaw that is a link alone.
+func removeEmptyDir(projectRoot string) {
+	dir := filepath.Join(projectRoot, DirName)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return
+	}
+	runtime.RemoveStaleTemps(Path(projectRoot))
+	_ = os.Remove(dir)
+}
+
+// keepURLSpelling writes each source's URL the way the existing lock spells
+// it when both name the same repository. One teammate clones over SSH and
+// another over HTTPS; without this a shared lock would flip between the two
+// spellings with every update.
+func keepURLSpelling(existing File, file File) File {
+	spelled := indexSources(existing.Sources)
+	out := file
+	out.Sources = append([]SourceLock(nil), file.Sources...)
+	for index, source := range out.Sources {
+		if previous, ok := spelled[source.Name]; ok && sources.SameRepo(previous.URL, source.URL) {
+			out.Sources[index].URL = previous.URL
+		}
+	}
+	return out
+}
+
+// Equivalent reports whether two locks describe the same mount in every
+// recorded detail. Only the timestamp is ignored.
+func Equivalent(left File, right File) bool {
+	return reflect.DeepEqual(comparable(left), comparable(right))
+}
+
+// comparable returns file with the timestamp cleared and every list in a
+// canonical form, so a lock read from disk compares equal to one just built.
+func comparable(file File) File {
+	out := File{Version: Version}
+	out.Tools = append(out.Tools, file.Tools...)
+	sort.Strings(out.Tools)
+	out.Profiles = append(out.Profiles, file.Profiles...)
+	out.Sources = append(out.Sources, file.Sources...)
+	sort.Slice(out.Sources, func(i, j int) bool { return out.Sources[i].Name < out.Sources[j].Name })
+	out.Entries = append(out.Entries, file.Entries...)
+	sort.Slice(out.Entries, func(i, j int) bool { return out.Entries[i].Path < out.Entries[j].Path })
+	return out
+}
+
+// SourceInfos describes every configured source as it stands now: checkout
+// root (the pinned worktree when the project pins it), requested ref, and
+// the commit currently checked out. A local source's path is not recorded:
+// it differs on every machine and would leak a local path into a committed
+// lock. If a local source is a git clone, its origin URL is recorded
+// instead, so another machine can fetch the same repository. URLs are
+// recorded without credentials: the lock is meant to be committed.
 func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoot string) (map[string]SourceInfo, error) {
 	manager := sources.Manager{Paths: paths, Git: g}
 	cfg, err := manager.Load()
@@ -126,13 +320,26 @@ func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoo
 	for _, entry := range catalog {
 		roots[entry.Name] = entry.Root
 	}
-	pinState, _ := pinning.Read(projectRoot)
+	// Without the pins a pinned source would be described at its default
+	// branch, and a lock written from that would name the wrong commit.
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return nil, err
+	}
 
 	infos := make(map[string]SourceInfo, len(cfg.Sources))
 	for _, source := range cfg.Sources {
-		info := SourceInfo{Kind: source.Kind, URL: source.URL, RefRequested: source.Ref, Root: roots[source.Name]}
-		if source.Kind == sources.KindLocal {
-			info.URL = source.Path
+		info := SourceInfo{Kind: source.Kind, RefRequested: source.Ref, Root: roots[source.Name]}
+		// A local source that is a folder inside a larger repository has
+		// no remote or commit of its own: that repository's would send a
+		// teammate to the wrong place, at paths the source does not use.
+		ownRepo := source.Kind != sources.KindLocal || (info.Root != "" && manager.IsRepoRoot(ctx, info.Root))
+		if source.Kind != sources.KindLocal {
+			info.URL = sources.ShareableURL(source.URL)
+		} else if ownRepo {
+			if origin, err := g.Run(ctx, info.Root, "remote", "get-url", "origin"); err == nil {
+				info.URL = sources.ShareableURL(strings.TrimSpace(origin))
+			}
 		}
 		if ref, ok := pinning.Get(pinState, source.Name); ok && source.Kind == sources.KindRemote {
 			info.RefRequested = ref
@@ -141,7 +348,7 @@ func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoo
 				info.Root = worktree
 			}
 		}
-		if info.Root != "" {
+		if info.Root != "" && ownRepo {
 			if sha, err := g.Run(ctx, info.Root, "rev-parse", "HEAD"); err == nil {
 				info.RefResolved = strings.TrimSpace(sha)
 			}
@@ -151,26 +358,57 @@ func SourceInfos(ctx context.Context, g git.Git, paths runtime.Paths, projectRoo
 	return infos, nil
 }
 
-// FromState builds the lock for a mount state. Symlink-mode entries carry no
-// content hash in state, so the source file is hashed now.
-func FromState(state workspace.MountState, infos map[string]SourceInfo) (File, error) {
-	file := File{Version: Version}
-
-	used := make(map[string]bool)
-	for _, entry := range state.Entries {
-		used[entry.SourceName] = true
+// Provenance turns what is known about a source now into the record a mount
+// state keeps for it.
+func Provenance(name string, info SourceInfo) workspace.MountedSource {
+	return workspace.MountedSource{
+		Name:         name,
+		Kind:         info.Kind,
+		URL:          info.URL,
+		RefRequested: info.RefRequested,
+		RefResolved:  info.RefResolved,
 	}
-	for name := range used {
-		info := infos[name]
+}
+
+// FromState builds the lock for a mount state. Each source is described by
+// the provenance the state recorded when its files were mounted; infos, the
+// sources as they stand now, fill in for state written before provenance was
+// recorded. Symlink-mode entries carry no content hash in state, so the
+// source file is hashed now. A link whose source file is gone has no
+// content, and a lock that is going to be written cannot hold it: that is
+// an error here.
+func FromState(state workspace.MountState, infos map[string]SourceInfo) (File, error) {
+	return fromState(state, infos, false)
+}
+
+// FromStateToCompare is FromState for a command that compares the result
+// with a lock and never writes it. A link whose source file is gone is
+// described with no content, which no lock matches and Diff names for what
+// it is. csaw status, check and audit report on a mount in that state;
+// they used to stop at it.
+func FromStateToCompare(state workspace.MountState, infos map[string]SourceInfo) (File, error) {
+	return fromState(state, infos, true)
+}
+
+func fromState(state workspace.MountState, infos map[string]SourceInfo, toCompare bool) (File, error) {
+	file := File{Version: Version}
+	file.Tools = append(file.Tools, state.Tools...)
+	sort.Strings(file.Tools)
+	file.Profiles = append(file.Profiles, state.Profiles...)
+
+	for _, name := range state.UsedSources() {
+		recorded, ok := state.Source(name)
+		if !ok {
+			recorded = Provenance(name, infos[name])
+		}
 		file.Sources = append(file.Sources, SourceLock{
 			Name:         name,
-			Kind:         info.Kind,
-			URL:          info.URL,
-			RefRequested: info.RefRequested,
-			RefResolved:  info.RefResolved,
+			Kind:         sharedKind(recorded.URL),
+			URL:          recorded.URL,
+			RefRequested: recorded.RefRequested,
+			RefResolved:  recorded.RefResolved,
 		})
 	}
-	sort.Slice(file.Sources, func(i, j int) bool { return file.Sources[i].Name < file.Sources[j].Name })
 
 	for _, entry := range state.Entries {
 		locked := EntryLock{
@@ -187,12 +425,20 @@ func FromState(state workspace.MountState, infos map[string]SourceInfo) (File, e
 		}
 		if locked.ContentSHA256 == "" {
 			hash, err := workspace.FileSHA256(entry.SourcePath)
-			if err != nil {
+			switch {
+			case err == nil:
+				locked.ContentSHA256 = hash
+			case toCompare && errors.Is(err, os.ErrNotExist):
+				// Left empty: the file it links to is gone.
+			case errors.Is(err, os.ErrNotExist):
+				return File{}, fmt.Errorf("%s links to %s, which is no longer in its source, so a lock cannot say what it holds. Mount the profile again to go on without it (csaw use <profile>), or take it out (csaw unmount %s)", entry.RelativePath, entry.SourcePath, entry.RelativePath)
+			default:
 				return File{}, fmt.Errorf("hash %s: %w", entry.SourcePath, err)
 			}
-			locked.ContentSHA256 = hash
 		}
-		if root := infos[entry.SourceName].Root; root != "" {
+		if entry.SourceRel != "" {
+			locked.SourcePath = entry.SourceRel
+		} else if root := infos[entry.SourceName].Root; root != "" {
 			if rel, err := filepath.Rel(root, entry.SourcePath); err == nil && !strings.HasPrefix(rel, "..") {
 				locked.SourcePath = filepath.ToSlash(rel)
 			}
@@ -204,10 +450,30 @@ func FromState(state workspace.MountState, infos map[string]SourceInfo) (File, e
 	return file, nil
 }
 
+// sharedKind is the kind a lock records for a source. A lock is read on
+// other machines, so it says whether the source can be fetched (it has a
+// URL), not how this machine happens to hold it: a teammate's working copy
+// of the team repository and a managed clone of it are the same source.
+func sharedKind(url string) string {
+	if url == "" {
+		return sources.KindLocal
+	}
+	return sources.KindRemote
+}
+
 // Diff lists every way want differs from have, ignoring GeneratedAt. An
 // empty result means the two describe the same mount.
 func Diff(want File, have File) []string {
 	var diffs []string
+
+	// A lock written before tools were recorded says nothing about them.
+	if len(want.Tools) > 0 && len(have.Tools) > 0 {
+		wantTools := strings.Join(sortedCopy(want.Tools), ", ")
+		haveTools := strings.Join(sortedCopy(have.Tools), ", ")
+		if wantTools != haveTools {
+			diffs = append(diffs, fmt.Sprintf("tools %s, locked %s", haveTools, wantTools))
+		}
+	}
 
 	wantSources := indexSources(want.Sources)
 	haveSources := indexSources(have.Sources)
@@ -220,7 +486,10 @@ func Diff(want File, have File) []string {
 		case !inWant:
 			diffs = append(diffs, fmt.Sprintf("source %s: mounted but not locked", name))
 		default:
-			if w.URL != h.URL {
+			// A source may have no URL (a plain local directory), so compare
+			// only when both sides have one. The SSH and HTTPS URLs of one
+			// repository are the same source.
+			if w.URL != "" && h.URL != "" && !sources.SameRepo(w.URL, h.URL) {
 				diffs = append(diffs, fmt.Sprintf("source %s: url %s, locked %s", name, h.URL, w.URL))
 			}
 			if w.RefRequested != h.RefRequested {
@@ -249,7 +518,11 @@ func Diff(want File, have File) []string {
 			if w.Mode != h.Mode {
 				diffs = append(diffs, fmt.Sprintf("%s: mode %s, locked %s", path, h.Mode, w.Mode))
 			}
-			if w.ContentSHA256 != h.ContentSHA256 {
+			switch {
+			case w.ContentSHA256 == h.ContentSHA256:
+			case h.ContentSHA256 == "":
+				diffs = append(diffs, fmt.Sprintf("%s: its source file is gone, locked %s", path, short(w.ContentSHA256)))
+			default:
 				diffs = append(diffs, fmt.Sprintf("%s: content %s, locked %s", path, short(h.ContentSHA256), short(w.ContentSHA256)))
 			}
 		}
@@ -294,6 +567,12 @@ func sortedEntryPaths(a, b map[string]EntryLock) []string {
 		seen[path] = true
 	}
 	return sortedKeys(seen)
+}
+
+func sortedCopy(values []string) []string {
+	out := append([]string(nil), values...)
+	sort.Strings(out)
+	return out
 }
 
 func sortedKeys(set map[string]bool) []string {

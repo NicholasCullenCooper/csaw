@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/profiles"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
@@ -79,14 +81,27 @@ func runProfileList(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	broken := resolver.Broken()
 
-	if len(allProfiles) == 0 {
+	if len(allProfiles) == 0 && len(broken) == 0 {
 		fmt.Fprintln(cmd.OutOrStdout(), "no profiles found")
 		fmt.Fprintln(cmd.OutOrStdout(), "add a source: csaw source add <name> <url-or-path>")
 		return nil
 	}
 
-	fmt.Fprint(cmd.OutOrStdout(), renderProfileList(allProfiles))
+	if len(allProfiles) > 0 {
+		fmt.Fprint(cmd.OutOrStdout(), renderProfileList(allProfiles))
+	}
+	// A profile that extends one that is not there, or itself, is listed
+	// with the reason, after the ones that can be used.
+	names := make([]string, 0, len(broken))
+	for name := range broken {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		output.Warnf("%s cannot be used: %v", name, broken[name])
+	}
 	return nil
 }
 
@@ -95,7 +110,12 @@ func profileResolver(manager sources.Manager, paths runtime.Paths) (*profiles.Ca
 	if err != nil {
 		return nil, err
 	}
-	return profiles.NewCatalogResolver(paths, catalog)
+	resolver, err := profiles.NewCatalogResolver(paths, catalog)
+	if err != nil {
+		return nil, err
+	}
+	warnAboutProfiles(resolver)
+	return resolver, nil
 }
 
 func renderProfileList(allProfiles map[string]profiles.Profile) string {

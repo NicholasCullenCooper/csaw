@@ -54,7 +54,10 @@ func BuildSummary(ctx context.Context, projectRoot string, paths runtime.Paths, 
 		mounted = drift.InspectLinks(links)
 	}
 
-	pinState, _ := pinning.Read(projectRoot)
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return Summary{}, err
+	}
 
 	// Load per-source protected paths
 	protected := map[string][]string{}
@@ -160,7 +163,9 @@ func RenderSourceDetails(source sources.Source, paths runtime.Paths) (string, er
 	b.WriteString("\n\n")
 	writeLabel(&b, "kind", string(source.Kind))
 	if source.URL != "" {
-		writeLabel(&b, "url", source.URL)
+		// Without credentials: this is printed, and a config written by
+		// an earlier csaw may hold a password in the URL.
+		writeLabel(&b, "url", sources.ShareableURL(source.URL))
 	}
 	if source.Path != "" {
 		writeLabel(&b, "path", source.Path)

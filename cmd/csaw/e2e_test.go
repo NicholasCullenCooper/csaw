@@ -29,6 +29,13 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		t.Skip("git not available")
 	}
 
+	// A fixed git identity lets commands that commit (csaw init) behave
+	// the same locally and in CI, where no identity is configured.
+	t.Setenv("GIT_AUTHOR_NAME", "csaw test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "csaw test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
 	root := t.TempDir()
 	csawHome := filepath.Join(root, ".csaw")
 	projectDir := filepath.Join(root, "project")
@@ -177,6 +184,9 @@ func TestE2EInitSourceAddMountUnmount(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(registryDir, "skills", "commit-message", "SKILL.md")); err != nil {
 		t.Fatal("starter skill not created")
+	}
+	if status := gitOutput(t, registryDir, "status", "--porcelain"); status != "" {
+		t.Fatalf("init should commit the scaffold, git status:\n%s", status)
 	}
 
 	// 2. Source add
@@ -433,7 +443,10 @@ func TestE2EMountConflictDoesNotClearExistingContext(t *testing.T) {
 	}
 }
 
-func TestE2ERemountForceStashedPathFailsBeforeUnmount(t *testing.T) {
+// A file the user let csaw mount over stays set aside when the mount is
+// replaced: the question was settled the first time, and the original
+// still comes back when the path is unmounted.
+func TestE2ERemountKeepsASetAsideOriginalAsideWithoutAskingAgain(t *testing.T) {
 	env := newE2EEnv(t)
 
 	if err := os.WriteFile(filepath.Join(env.projectDir, "AGENTS.md"), []byte("local content"), 0o644); err != nil {
@@ -448,10 +461,65 @@ func TestE2ERemountForceStashedPathFailsBeforeUnmount(t *testing.T) {
 	env.run("source", "add", "reg", reg)
 	env.run("mount", "--profile", "reg/default", "--force")
 
-	env.runExpectError("mount", "--profile", "reg/default")
+	// The source moves on, so the remount has something new to write.
+	if err := os.WriteFile(filepath.Join(reg, "AGENTS.md"), []byte("registry content v2"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	env.run("mount", "--profile", "reg/default")
+	if got := env.readFile("AGENTS.md"); got != "registry content v2" {
+		t.Fatalf("remount should mount the source's current file, got: %s", got)
+	}
 
-	if env.readFile("AGENTS.md") != "registry content" {
-		t.Fatalf("mounted context should remain active, got: %s", env.readFile("AGENTS.md"))
+	env.run("unmount")
+	if got := env.readFile("AGENTS.md"); got != "local content" {
+		t.Fatalf("unmount should bring back the file that was there before csaw, got: %s", got)
+	}
+}
+
+// An unattended remount that cannot finish stops before the current mount
+// is removed, and says what each flag would do.
+func TestE2ERemountThatNeedsADecisionLeavesTheMountInPlace(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md":   "registry content",
+		"rules/go.md": "team rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("config", "set", "tools", "claude")
+	env.run("mount", "--profile", "reg/default")
+
+	// The profile grows to cover a path where the project has its own file.
+	if err := os.WriteFile(filepath.Join(reg, "csaw.yml"), []byte("default:\n  include:\n    - AGENTS.md\n    - rules/**\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	mine := filepath.Join(env.projectDir, ".claude", "rules", "go.md")
+	if err := os.MkdirAll(filepath.Dir(mine), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(mine, []byte("my rule"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	_, err := env.runAllowError("mount", "--profile", "reg/default")
+	if err == nil {
+		t.Fatal("a file csaw did not place is in the way; an unattended mount must stop")
+	}
+	for _, want := range []string{".claude/rules/go.md", "Nothing was changed", "--force", "--skip-conflicts", ".csaw-stash", "csaw unmount"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error should mention %q so the user knows what to do:\n%v", want, err)
+		}
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "my rule" {
+		t.Fatalf("the user's file must be untouched, got: %s", got)
+	}
+	if got := env.readFile("AGENTS.md"); got != "registry content" {
+		t.Fatalf("the mounted context should remain active, got: %s", got)
+	}
+	state, err := workspace.ReadMountState(env.projectDir)
+	if err != nil || len(state.Entries) == 0 {
+		t.Fatalf("the mount state should be as it was: %#v, err %v", state.Entries, err)
 	}
 }
 
@@ -692,6 +760,17 @@ func TestE2EVersionCommand(t *testing.T) {
 		// In test builds, version is "dev" (the default from root.go)
 		t.Fatalf("version output = %q, expected to contain 'dev'", out)
 	}
+}
+
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s failed: %v", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func runGit(t *testing.T, dir string, args ...string) {
@@ -968,14 +1047,134 @@ func TestE2ELockIsWrittenVerifiedAndFrozen(t *testing.T) {
 	}
 	env.run("mount", "--profile", "reg/default", "--tools", "claude", "--frozen")
 
-	// Policy can require the lock.
+	// Policy can require the lock. A lock nobody committed proves nothing:
+	// csaw rewrites it on every mount, so it always matches.
 	os.MkdirAll(filepath.Join(env.projectDir, ".csaw"), 0o755)
 	os.WriteFile(filepath.Join(env.projectDir, ".csaw", "policy.yml"), []byte("require_lock: true\n"), 0o644)
-	env.run("audit", "--strict")
-	os.Remove(filepath.Join(env.projectDir, ".csaw", "lock.yml"))
 	stdout, err := env.runAllowError("audit", "--json")
+	if err == nil || !strings.Contains(stdout, `"id": "lock.untracked"`) {
+		t.Fatalf("audit should fail with lock.untracked until the lock is committed: err %v\n%s", err, stdout)
+	}
+	runGit(t, env.projectDir, "add", "-f", ".csaw/lock.yml")
+	if out := env.run("audit", "--json"); !strings.Contains(out, `"id": "lock.match"`) {
+		t.Fatalf("audit should pass once the lock is committed:\n%s", out)
+	}
+	// This source is a directory with no remote, which a shared lock
+	// cannot point teammates at; strict mode says so.
+	stdout, err = env.runAllowError("audit", "--strict", "--json")
+	if err == nil || !strings.Contains(stdout, `"id": "lock.source.no_url"`) {
+		t.Fatalf("strict audit should flag a source with no URL in a committed lock: err %v\n%s", err, stdout)
+	}
+
+	runGit(t, env.projectDir, "rm", "-q", "--cached", ".csaw/lock.yml")
+	os.Remove(filepath.Join(env.projectDir, ".csaw", "lock.yml"))
+	stdout, err = env.runAllowError("audit", "--json")
 	if err == nil || !strings.Contains(stdout, `"id": "lock.missing"`) {
 		t.Fatalf("audit should fail with lock.missing when the policy requires a lock: err %v\n%s", err, stdout)
+	}
+}
+
+func TestE2ELockIsHiddenUntilCommitted(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": "instructions",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("mount", "--profile", "reg/default", "--tools", "codex")
+
+	// An uncommitted lock is hidden like the mounted files and records no
+	// local path.
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("mount should leave git status clean, got:\n%s", status)
+	}
+	lockText := env.readFile(".csaw/lock.yml")
+	if strings.Contains(lockText, filepath.ToSlash(reg)) || strings.Contains(lockText, reg) {
+		t.Fatalf("lock should not record the local source path:\n%s", lockText)
+	}
+
+	// A full unmount removes it and the .csaw directory.
+	env.run("unmount")
+	if _, err := os.Stat(filepath.Join(env.projectDir, ".csaw")); !os.IsNotExist(err) {
+		t.Fatalf(".csaw should be removed by unmount, stat err = %v", err)
+	}
+	if exclude, _ := os.ReadFile(filepath.Join(env.projectDir, ".git", "info", "exclude")); strings.Contains(string(exclude), ".csaw/lock.yml") {
+		t.Fatalf("unmount should drop the lock's exclude entry:\n%s", exclude)
+	}
+
+	// Once committed, the lock stays visible, stays current, and survives
+	// unmount.
+	env.run("mount", "--profile", "reg/default", "--tools", "codex")
+	runGit(t, env.projectDir, "add", "-f", ".csaw/lock.yml")
+	runGit(t, env.projectDir, "commit", "-q", "-m", "lock AI context")
+	if err := os.WriteFile(filepath.Join(reg, "AGENTS.md"), []byte("instructions v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.run("update")
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain"); !strings.Contains(status, ".csaw/lock.yml") {
+		t.Fatalf("an updated committed lock should show in git status, got %q", status)
+	}
+	env.run("unmount")
+	if _, err := os.Stat(filepath.Join(env.projectDir, ".csaw", "lock.yml")); err != nil {
+		t.Fatalf("unmount must keep a committed lock, stat err = %v", err)
+	}
+}
+
+func TestE2EPartialUnmountRewritesLock(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("mount", "--profile", "reg/default", "--tools", "claude")
+	if !strings.Contains(env.readFile(".csaw/lock.yml"), "path: .claude/rules/go.md") {
+		t.Fatal("lock should list the rule before the partial unmount")
+	}
+
+	env.run("unmount", ".claude/rules")
+
+	lockText := env.readFile(".csaw/lock.yml")
+	if strings.Contains(lockText, ".claude/rules/go.md") {
+		t.Fatalf("lock still lists an unmounted file:\n%s", lockText)
+	}
+	if !strings.Contains(lockText, "path: AGENTS.md") {
+		t.Fatalf("lock should keep the files still mounted:\n%s", lockText)
+	}
+	if out := env.run("audit", "--json"); !strings.Contains(out, `"id": "lock.match"`) {
+		t.Fatalf("audit should report lock.match after a partial unmount:\n%s", out)
+	}
+}
+
+func TestE2EDroppingAToolStopsWritingForIt(t *testing.T) {
+	env := newE2EEnv(t)
+
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("config", "set", "tools", "claude,codex")
+	env.run("use", "reg/default")
+	if !env.fileExists(".claude/rules/go.md") || !env.fileExists("CLAUDE.md") {
+		t.Fatal("first mount should write for Claude Code")
+	}
+
+	// The .claude folder from the first mount holds only csaw's files, so it
+	// must not keep Claude Code selected once the user drops it.
+	env.run("config", "set", "tools", "codex")
+	env.run("use", "reg/default")
+	for _, gone := range []string{".claude", "CLAUDE.md", "rules"} {
+		if env.fileExists(gone) {
+			t.Errorf("%s should not exist after switching to codex only", gone)
+		}
+	}
+	if !env.fileExists("AGENTS.md") {
+		t.Fatal("AGENTS.md should still be mounted for Codex")
 	}
 }
 

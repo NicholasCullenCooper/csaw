@@ -26,6 +26,17 @@ type Resolver interface {
 	All() (map[string]Profile, error)
 }
 
+// reservedKeys are top-level csaw.yml keys that are not profiles: "csaw"
+// holds source policy, and "vendors" holds csaw vendor declarations.
+var reservedKeys = []string{"csaw", "vendors"}
+
+// dropReservedKeys removes the non-profile keys from a parsed csaw.yml.
+func dropReservedKeys(raw map[string]any) {
+	for _, key := range reservedKeys {
+		delete(raw, key)
+	}
+}
+
 // SourcePolicy holds source-level policy from the reserved "csaw" key in csaw.yml.
 type SourcePolicy struct {
 	Protected []string
@@ -35,7 +46,15 @@ type FileResolver struct {
 	file        string
 	definitions map[string]definition
 	policy      SourcePolicy
+	warnings    []string
 }
+
+// profileFields are the fields a profile may have, and sourcePolicyKeys
+// the keys of the reserved "csaw" block.
+var (
+	profileFields    = []string{"description", "exclude", "extends", "include", "includeExperimental", "includeIgnored"}
+	sourcePolicyKeys = []string{"protected"}
+)
 
 type definition struct {
 	Description         string
@@ -44,6 +63,8 @@ type definition struct {
 	Exclude             []string
 	IncludeIgnored      bool
 	IncludeExperimental bool
+	// Unknown holds the fields the file gave that csaw does not read.
+	Unknown []string
 }
 
 func NewFileResolver(file string) (*FileResolver, error) {
@@ -59,21 +80,78 @@ func NewFileResolver(file string) (*FileResolver, error) {
 
 	// Extract source-level policy from reserved "csaw" key
 	var policy SourcePolicy
+	var warnings []string
 	if csawBlock, ok := raw["csaw"]; ok {
-		policy = extractSourcePolicy(csawBlock)
-		delete(raw, "csaw")
+		var unknown []string
+		var err error
+		policy, unknown, err = extractSourcePolicy(csawBlock)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, unknownPolicyKeyWarnings("csaw.yml", unknown)...)
 	}
+	dropReservedKeys(raw)
 
 	definitions := make(map[string]definition, len(raw))
-	for name, value := range raw {
-		definition, err := normalizeDefinition(name, value)
+	for _, name := range sortedKeys(raw) {
+		definition, err := normalizeDefinition(name, raw[name])
 		if err != nil {
 			return nil, err
 		}
 		definitions[name] = definition
+		warnings = append(warnings, unknownFieldWarnings("csaw.yml", name, definition.Unknown)...)
 	}
+	warnings = append(warnings, misplacedPolicyKeyWarnings("csaw.yml", sortedKeys(raw))...)
 
-	return &FileResolver{file: file, definitions: definitions, policy: policy}, nil
+	return &FileResolver{file: file, definitions: definitions, policy: policy, warnings: warnings}, nil
+}
+
+// Warnings lists what the file says that csaw does not read. Such a field
+// is ignored, which is right for one a later csaw added and wrong for one
+// that is misspelled, so the author is told.
+func (r *FileResolver) Warnings() []string {
+	return append([]string(nil), r.warnings...)
+}
+
+func sortedKeys(raw map[string]any) []string {
+	keys := make([]string, 0, len(raw))
+	for key := range raw {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func unknownFieldWarnings(where string, profile string, unknown []string) []string {
+	warnings := make([]string, 0, len(unknown))
+	for _, field := range unknown {
+		warnings = append(warnings, fmt.Sprintf("profile %s in %s has a field csaw does not read, %q, and ignores it. A profile's fields are %s", profile, where, field, strings.Join(profileFields, ", ")))
+	}
+	return warnings
+}
+
+// misplacedPolicyKeyWarnings speaks up when a key of the csaw block is
+// written at the top of the file, where it is a profile of that name. For
+// protected that is a list of files someone meant to protect, and nothing
+// protected.
+func misplacedPolicyKeyWarnings(where string, profileNames []string) []string {
+	var warnings []string
+	for _, name := range profileNames {
+		for _, key := range sourcePolicyKeys {
+			if name == key {
+				warnings = append(warnings, fmt.Sprintf("%s has %q at the top of the file, where it is a profile of that name and protects nothing. To protect files, put it under the csaw key: a line csaw:, then %s: and its paths indented below it", where, key, key))
+			}
+		}
+	}
+	return warnings
+}
+
+func unknownPolicyKeyWarnings(where string, unknown []string) []string {
+	warnings := make([]string, 0, len(unknown))
+	for _, key := range unknown {
+		warnings = append(warnings, fmt.Sprintf("the csaw block in %s has a key csaw does not read, %q, and ignores it. Its keys are %s", where, key, strings.Join(sourcePolicyKeys, ", ")))
+	}
+	return warnings
 }
 
 // Policy returns the source-level policy (protected files, etc.).
@@ -81,23 +159,43 @@ func (r *FileResolver) Policy() SourcePolicy {
 	return r.policy
 }
 
-// extractSourcePolicy parses the "csaw" block in csaw.yml.
-func extractSourcePolicy(value any) SourcePolicy {
+// extractSourcePolicy parses the "csaw" block in csaw.yml. It returns the
+// keys it does not know.
+//
+// The block says which files other sources may not override. Read
+// loosely, a mistake in it would switch that off without a word, so a
+// block or a list of the wrong shape is an error and not an empty policy.
+func extractSourcePolicy(value any) (SourcePolicy, []string, error) {
 	policy := SourcePolicy{}
+	if value == nil {
+		return policy, nil, nil
+	}
 	block, ok := toStringMap(value)
 	if !ok {
-		return policy
+		return policy, nil, errors.New("the csaw block in csaw.yml must be a mapping, such as `csaw: {protected: [AGENTS.md]}`")
 	}
-	if protected, ok := block["protected"]; ok {
-		if list, ok := protected.([]any); ok {
-			for _, item := range list {
-				if s, ok := item.(string); ok {
-					policy.Protected = append(policy.Protected, s)
-				}
-			}
+	var unknown []string
+	for _, key := range sortedKeys(block) {
+		if key != "protected" {
+			unknown = append(unknown, key)
 		}
 	}
-	return policy
+	switch protected := block["protected"].(type) {
+	case nil:
+	case string:
+		policy.Protected = []string{protected}
+	case []any:
+		for _, item := range protected {
+			path, ok := item.(string)
+			if !ok {
+				return SourcePolicy{}, nil, fmt.Errorf("csaw.protected in csaw.yml must be a list of paths; %v is not one", item)
+			}
+			policy.Protected = append(policy.Protected, path)
+		}
+	default:
+		return SourcePolicy{}, nil, errors.New("csaw.protected in csaw.yml must be a list of paths")
+	}
+	return policy, unknown, nil
 }
 
 // toStringMap normalizes either map[string]any or map[any]any to map[string]any.
@@ -245,6 +343,18 @@ func normalizeMapDefinition(name string, value map[string]any) (definition, erro
 			return definition{}, fmt.Errorf("profile %q: %w", name, err)
 		}
 		result.Exclude = exclude
+	}
+
+	for _, key := range sortedKeys(value) {
+		known := false
+		for _, field := range profileFields {
+			if key == field {
+				known = true
+			}
+		}
+		if !known {
+			result.Unknown = append(result.Unknown, key)
+		}
 	}
 
 	if len(result.Include) == 0 && len(result.Extends) == 0 {

@@ -21,6 +21,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/hooks"
 	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/skills"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
@@ -52,7 +53,10 @@ type Input struct {
 	Name        string
 	Version     string
 	Description string
-	Entries     []mount.SourceEntry
+	// Author is who publishes the plugin. Claude Code's validator asks
+	// for one; it is written to Claude Code manifests only.
+	Author  string
+	Entries []mount.SourceEntry
 }
 
 // Result lists what was written and what the format could not carry.
@@ -82,8 +86,10 @@ func ValidateName(format Format, name string) error {
 }
 
 // Plugin writes a plugin directory at out. out must not exist or must be an
-// empty directory unless force is set, in which case its contents are
-// replaced.
+// empty directory unless force is set, in which case an earlier export
+// there is replaced. A .git in out is never removed, and counts for
+// nothing when asking whether out is empty: a plugin may be kept in a
+// repository of its own.
 func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 	if err := ValidateName(format, in.Name); err != nil {
 		return Result{}, err
@@ -94,22 +100,33 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 
 	var result Result
 	write := func(rel string, content []byte, perm os.FileMode) error {
-		full := filepath.Join(out, filepath.FromSlash(rel))
+		full, err := workspace.OutputPath(out, rel)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(full, content, perm); err != nil {
+		if err := runtime.ReplaceFileAtomic(full, content, perm); err != nil {
 			return err
 		}
 		result.Written = append(result.Written, rel)
 		return nil
 	}
-	copyFile := func(rel string, src string) error {
-		full := filepath.Join(out, filepath.FromSlash(rel))
+	copyFile := func(rel string, entry mount.SourceEntry) error {
+		// An export is meant to be handed on, so a link in the source
+		// must not carry a file from elsewhere on this machine into it.
+		if err := mount.CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
+			return err
+		}
+		full, err := workspace.OutputPath(out, rel)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		if _, err := workspace.CopyFile(src, full); err != nil {
+		if _, err := workspace.CopyFile(entry.FullPath, full); err != nil {
 			return err
 		}
 		result.Written = append(result.Written, rel)
@@ -140,14 +157,25 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 					continue
 				}
 			}
-			if err := copyFile(path.Join("skills", name, rest), entry.FullPath); err != nil {
+			if err := copyFile(path.Join("skills", name, rest), entry); err != nil {
 				return result, err
 			}
 			continue
 		}
 		switch kind := mount.KindOf(entry); {
-		case rel == "hooks/hooks.json":
-			hooksConfig = &in.Entries[i]
+		case rel == "hooks/hooks.json", rel == "mcp/claude-code.json", rel == "mcp/codex.toml":
+			// These are read and rewritten into the export.
+			if err := mount.CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
+				return result, err
+			}
+			switch rel {
+			case "hooks/hooks.json":
+				hooksConfig = &in.Entries[i]
+			case "mcp/claude-code.json":
+				mcpJSON = &in.Entries[i]
+			default:
+				mcpTOML = &in.Entries[i]
+			}
 		case strings.HasPrefix(rel, "hooks/"):
 			if format != FormatClaudeCode {
 				omittedKinds["hooks"]++
@@ -157,7 +185,7 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 			if !strings.HasPrefix(target, "scripts/") {
 				target = "scripts/" + target
 			}
-			if err := copyFile(target, entry.FullPath); err != nil {
+			if err := copyFile(target, entry); err != nil {
 				return result, err
 			}
 		case kind == mount.KindAgent:
@@ -165,13 +193,13 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 				omittedKinds["agents"]++
 				continue
 			}
-			if err := copyFile(path.Join("agents", path.Base(rel)), entry.FullPath); err != nil {
+			// The folders below agents/ are kept, as a mount keeps them.
+			// Placed by file name alone, two agents of one name in two
+			// folders became one file and the other was lost unsaid.
+			// Claude Code names a plugin's agent by its folders too.
+			if err := copyFile(rel, entry); err != nil {
 				return result, err
 			}
-		case rel == "mcp/claude-code.json":
-			mcpJSON = &in.Entries[i]
-		case rel == "mcp/codex.toml":
-			mcpTOML = &in.Entries[i]
 		case kind == mount.KindRule:
 			omittedKinds["rules"]++
 		case kind == mount.KindInstruction:
@@ -229,6 +257,9 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		if in.Description != "" {
 			manifest["description"] = in.Description
 		}
+		if in.Author != "" {
+			manifest["author"] = map[string]any{"name": in.Author}
+		}
 		if err := write(".claude-plugin/plugin.json", marshal(manifest), 0o644); err != nil {
 			return result, err
 		}
@@ -283,7 +314,8 @@ type MarketplaceEntry struct {
 }
 
 // Marketplace writes .claude-plugin/marketplace.json at out for entries.
-func Marketplace(name string, owner string, entries []MarketplaceEntry, out string) error {
+// description says what the marketplace offers and may be empty.
+func Marketplace(name string, owner string, description string, entries []MarketplaceEntry, out string) error {
 	if name == "" || strings.ContainsAny(name, " \t\n") {
 		return fmt.Errorf("marketplace name %q must be non-empty and contain no spaces", name)
 	}
@@ -311,11 +343,39 @@ func Marketplace(name string, owner string, entries []MarketplaceEntry, out stri
 		"owner":   map[string]any{"name": owner},
 		"plugins": plugins,
 	}
-	full := filepath.Join(out, ".claude-plugin", "marketplace.json")
+	if description != "" {
+		doc["metadata"] = map[string]any{"description": description}
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	full, err := workspace.OutputPath(out, ".claude-plugin/marketplace.json")
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(full, marshal(doc), 0o644)
+	return runtime.WriteFileAtomic(full, marshal(doc), 0o644)
+}
+
+// PluginDir returns the folder a marketplace keeps one plugin in:
+// plugins/<name> under the marketplace's output folder. A marketplace is
+// often written into a folder that already exists, and Plugin empties and
+// fills what it is given, so neither plugins/ nor the plugin's own folder
+// may be a link to somewhere else.
+func PluginDir(marketplaceOut string, name string) (string, error) {
+	if err := os.MkdirAll(marketplaceOut, 0o755); err != nil {
+		return "", err
+	}
+	dir, err := workspace.OutputPath(marketplaceOut, "plugins/"+name)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("plugins/%s in %s is a link or a file, not a folder; csaw will not empty or fill what it points at. Remove it and export again", name, marketplaceOut)
+	}
+	return dir, nil
 }
 
 func prepareOut(out string, force bool) error {
@@ -326,18 +386,44 @@ func prepareOut(out string, force bool) error {
 		}
 		return err
 	}
-	if len(entries) == 0 {
+	// A plugin kept in a repository of its own has a .git beside it. That
+	// is the repository's, not the export's: it does not make the folder
+	// one with something in it, and it is never removed.
+	var holds []os.DirEntry
+	for _, entry := range entries {
+		if entry.Name() != ".git" {
+			holds = append(holds, entry)
+		}
+	}
+	if len(holds) == 0 {
 		return nil
 	}
 	if !force {
-		return fmt.Errorf("%s is not empty; pass --force to replace its contents", out)
+		return fmt.Errorf("%s is not empty; pass --force to replace an earlier export there", out)
 	}
-	for _, entry := range entries {
+	// --force empties the folder, so the folder has to be what it is for:
+	// an earlier export. Pointed at anything else by mistake (--out . in a
+	// project, a home folder) it would delete all of it.
+	if !holdsAnExport(out) {
+		return fmt.Errorf("%s is not empty and is not a plugin csaw exported (it has no .claude-plugin/plugin.json and no plugin.json), so --force will not empty it. Name a new or empty folder, or the folder of an earlier export", out)
+	}
+	for _, entry := range holds {
 		if err := os.RemoveAll(filepath.Join(out, entry.Name())); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// holdsAnExport reports whether dir has the manifest csaw export writes at
+// the top of a plugin, in either format, as a plain file.
+func holdsAnExport(dir string) bool {
+	for _, manifest := range []string{filepath.Join(".claude-plugin", "plugin.json"), "plugin.json"} {
+		if info, err := os.Lstat(filepath.Join(dir, manifest)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func marshal(doc map[string]any) []byte {

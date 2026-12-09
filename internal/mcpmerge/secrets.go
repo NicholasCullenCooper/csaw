@@ -2,6 +2,7 @@ package mcpmerge
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -98,4 +99,52 @@ func checkSensitiveValue(_ string, val interface{}) string {
 		return ""
 	}
 	return fmt.Sprintf("contains a literal string value (%d characters)", len(str))
+}
+
+// ValidateCodexServer checks one [mcp_servers.<name>] table bound for
+// Codex's config.toml. It refuses what ValidateNoLiteralSecrets refuses, and
+// says how Codex itself is given a secret: Codex hands an env value to the
+// server as it is written and reads no variable named in a value, so the
+// "$VAR" forms other tools expand are plain text to it. Such a value is not
+// a secret, and is not refused; it comes back as a note, because the server
+// would be started with the text in place of the secret. Read from Codex's
+// source at rust-v0.174.0 (codex-rs/config/src/mcp_types.rs and
+// codex-rs/rmcp-client/src/utils.rs).
+func ValidateCodexServer(serverName string, body map[string]interface{}) (notes []string, err error) {
+	for _, key := range sortedKeys(body) {
+		if !isSensitiveFieldName(key) {
+			continue
+		}
+		if violation := checkSensitiveValue(key, body[key]); violation != "" {
+			return nil, fmt.Errorf("[mcp_servers.%s].%s: %s. Codex takes a secret by the name of the environment variable that holds it: env_vars = [\"NAME\"] passes one to a command, and bearer_token_env_var = \"NAME\" gives an HTTP server its token", serverName, key, violation)
+		}
+		if text, ok := body[key].(string); ok && strings.HasPrefix(text, "$") {
+			notes = append(notes, fmt.Sprintf("[mcp_servers.%s].%s is %q, and Codex reads that text as it is, not the variable it names. Codex takes a secret by the name of its variable: env_vars = [\"NAME\"] for a command, bearer_token_env_var = \"NAME\" for an HTTP server", serverName, key, text))
+		}
+	}
+	env, _ := body["env"].(map[string]interface{})
+	for _, key := range sortedKeys(env) {
+		text, ok := env[key].(string)
+		if !ok {
+			continue
+		}
+		if isSensitiveFieldName(key) {
+			if violation := checkSensitiveValue(key, text); violation != "" {
+				return nil, fmt.Errorf("[mcp_servers.%s].env.%s: %s. Take it out of env and name the variable instead, so its value comes from the environment of whoever runs Codex: env_vars = [\"%s\"]", serverName, key, violation, key)
+			}
+		}
+		if strings.HasPrefix(text, "$") {
+			notes = append(notes, fmt.Sprintf("[mcp_servers.%s].env.%s is %q, and Codex gives the server that text as it is: it reads no variable named in a value. To pass %s from your environment, take it out of env and add env_vars = [\"%s\"]", serverName, key, text, key, key))
+		}
+	}
+	return notes, nil
+}
+
+func sortedKeys(table map[string]interface{}) []string {
+	keys := make([]string, 0, len(table))
+	for key := range table {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

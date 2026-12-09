@@ -1,6 +1,13 @@
 package mount
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
+)
 
 func TestFilterEntries(t *testing.T) {
 	planner := NewPlanner()
@@ -161,5 +168,83 @@ func TestFilterExperimentalRemovesAndCounts(t *testing.T) {
 		if IsExperimentalPath(e.RelativePath) {
 			t.Errorf("kept entry %q is experimental — should have been filtered", e.RelativePath)
 		}
+	}
+}
+
+func TestEnumerateSourceEntriesSkipsGitFilesAndPinWorktrees(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"AGENTS.md":                       "instructions",
+		"rules/go.md":                     "rule",
+		".git":                            "gitdir: /elsewhere/.git/worktrees/abc\n", // a worktree's .git is a file
+		".worktrees/abc123/AGENTS.md":     "another checkout of this source",
+		".worktrees/abc123/rules/go.md":   "another checkout of this source",
+		"skills/demo/.worktrees/notes.md": "an ordinary nested folder with the same name",
+	}
+	for rel, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	entries, err := EnumerateSourceEntries(sources.CatalogSource{Name: "team", Root: root})
+	if err != nil {
+		t.Fatalf("EnumerateSourceEntries() error = %v", err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.RelativePath)
+	}
+	want := []string{"AGENTS.md", "rules/go.md", "skills/demo/.worktrees/notes.md"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
+	}
+}
+
+// The folder a local source is registered as can be a link to where the
+// files are. The walk used to stop at the link and find nothing, and the
+// mount said no file matched. Each file is named under the folder as it
+// was registered, as it is for any other source.
+func TestEnumerateSourceEntriesGoesThroughALinkedSourceFolder(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real", "team")
+	files := map[string]string{
+		"AGENTS.md":                   "instructions",
+		"rules/go.md":                 "rule",
+		".worktrees/abc123/AGENTS.md": "another checkout of this source",
+		"vendor/upstream/SKILL.md":    "staged for review, never mounted",
+	}
+	for rel, content := range files {
+		full := filepath.Join(realDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "current")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Skipf("symbolic links are not allowed here: %v", err)
+	}
+
+	entries, err := EnumerateSourceEntries(sources.CatalogSource{Name: "team", Root: link})
+	if err != nil {
+		t.Fatalf("EnumerateSourceEntries() error = %v", err)
+	}
+	got := map[string]string{}
+	for _, entry := range entries {
+		got[entry.RelativePath] = entry.FullPath
+	}
+	want := map[string]string{
+		"AGENTS.md":   filepath.Join(link, "AGENTS.md"),
+		"rules/go.md": filepath.Join(link, "rules", "go.md"),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
 	}
 }

@@ -1,17 +1,76 @@
 # Security Policy
 
-## Supported Versions
+csaw places files that steer an AI agent, and an agent can read your code and run commands. csaw does that on the say-so of files other people can change: a project's lock, a source repository, a catalog you vendor. This page says what csaw promises about those files, what it leaves to you, and how to report a problem.
 
-The project is pre-1.0. Security fixes target the latest `main` branch state.
+## What csaw defends against
 
-## Reporting A Vulnerability
+csaw treats all of the following as input it cannot trust:
 
-Do not open public GitHub issues for suspected security vulnerabilities that could expose users or maintainers.
+- **A project you check out.** Every file in it may have been written by someone else, on a branch you were asked to look at. That includes `.csaw/lock.yml`, `.csaw/policy.yml`, and a `.csaw-stash/` that git tracks.
+- **A source you registered.** Its `csaw.yml`, `.csawignore`, `vendor.lock.yaml`, hooks and MCP files, its file names, and any link committed in it.
+- **A repository you vendor.**
+- **A folder you export into or run `csaw init` in.**
 
-Until a dedicated private reporting channel is published, report security issues directly to the maintainers through a private channel you already have or by opening a minimal public issue that requests a private contact path without disclosing exploit details.
+Against those, csaw makes these promises. A way around any of them is a vulnerability, and we want to hear about it.
 
-## Secret Handling
+- **Writes stay where you pointed csaw.** It writes, replaces, deletes, and restores files only inside the project, source, or output folder it is working in. It does not follow a link out of that folder. In a `.git` directory it writes two files of its own and nothing else: git's `info/exclude`, to hide what it mounts, and `info/csaw.lock` while a command runs. No mounted file, and no path named by a lock or a source, can land there.
+- **Files come from where they claim to.** csaw copies a file into a project, a source, or a plugin only from inside the source it belongs to. A link can't make csaw carry a file from elsewhere on your machine into something you commit or push.
+- **A lock is checked before it is obeyed.** `csaw sync` validates the lock before it fetches anything, clones a repository it hasn't seen only after you agree or pass `--yes`, checks every file against the hash in the lock, and refuses a lock the project's policy forbids.
+- **Audit reports what the policy rules out.** `csaw audit` and `csaw audit --lock` report every source, kind, and path that `.csaw/policy.yml` does not allow, and a lock that is missing, uncommitted, or out of step when the policy requires one.
+- **Credentials are not kept.** csaw has none of its own: your git signs in. It refuses a source or vendor URL that holds a password, refuses a lock that holds one, and writes a URL into a lock, and prints it, without its credentials.
+- **Your work is not lost.** csaw removes only what it placed, keeps a copy you edited, and restores what it displaced.
+- **No network connection of its own.** csaw has no telemetry, no update check, and no account. The binary contains no HTTP or TLS client, and a test keeps it that way. What reaches the network is the `git` csaw runs, against the repositories you named.
+- **Two programs, and no others.** csaw runs `git`, and the scanner command in your own `~/.csaw/config.yml` if you set one. It never runs a hook, a script, or an MCP server from a source; the tools you mount them for do that.
+
+[What csaw protects](docs/guide.md#what-csaw-protects) in the guide says the same at more length, and [Rules](docs/reference.md#rules) in the reference lists each rule.
+
+## What csaw leaves to you
+
+These are limits of the design, not vulnerabilities:
+
+- **What a source says.** csaw does not read your own sources for prompt injection. Review a change to a source as you would review code. Hooks and MCP servers in a source run commands on your machine, which is what they are for; a project that doesn't need them can set `blocked_kinds: [hooks, mcp]`.
+- **What an agent does.** Audit is a check, not a sandbox. It can't stop an agent from reading a file, and it doesn't see context a tool loads from outside the project.
+- **Who can read a source.** That is decided by the git host. csaw adds no authentication of its own.
+- **`--yes`.** It trusts the URLs in the lock. In CI, pair it with a policy that sets `allowed_sources`.
+- **Files that did not arrive through git.** A `.csaw-stash/` that git does not track is taken as this machine's own record of a mount: which files in the project csaw placed, and what to put back when they are unmounted. It cannot name a file elsewhere on your machine as a source: csaw copies, links, merges, or shows the file a record names only when it is a plain file inside a source registered on this machine. And csaw's own files in a project (the lock, the policy, the records in `.csaw-stash/`) are read only as plain files: a link in their place, which git can carry for the lock and the policy, is refused by name and not followed. Treat a project unpacked from an archive with the care you would give any archive.
+
+## Checking a download
+
+Every release is built by this repository's release workflow on GitHub's runners. The workflow names every action it runs by commit and the build tool by exact version, so what builds a release is what was reviewed here. From the first release after v0.10.0, each one is published with three things you can check.
+
+- **A signed record of the build.** GitHub signs a statement that names the commit, the workflow, and the SHA-256 of every archive and SBOM in the release. To check a file you downloaded against it:
+
+  ```bash
+  gh attestation verify csaw_1.2.3_linux_amd64.tar.gz --repo NicholasCullenCooper/csaw
+  ```
+
+  It passes only for a file a workflow in this repository built. Add `--signer-workflow NicholasCullenCooper/csaw/.github/workflows/release.yml` to accept the release workflow and no other. The repository's attestation list holds one record that is not a release: a snapshot built on 2026-12-08 to try the signing (`csaw_0.10.0-SNAPSHOT-011cf29_*`). Those files were never published, and only the command with `--signer-workflow` sets a release apart from them.
+- **An SBOM for each archive.** `<archive>.sbom.json` is an SPDX list of the Go modules compiled into the binary. The signed record covers it too.
+- **Nothing of the build machine.** Binaries are built with `-trimpath`, and every file in an archive carries the commit's time and `root` as its owner. No path, account, or clock of the machine that built a release is recorded in an archive. (An SBOM carries the time it was written.)
+
+`checksums.txt` lists the SHA-256 of every archive and SBOM, for a quick check that a download arrived whole. It proves nothing about where the file came from; the signed record does.
+
+What this leaves out:
+
+- **Homebrew and Scoop** install the same archives and check each against the SHA-256 in the cask or manifest, which the release workflow writes. They do not check the signed record.
+- **PyPI** wheels are built by a separate job of the same workflow, and the signed record above does not name them. PyPI publishes its own signed record for each wheel, shown on the file's page there. The binary inside a wheel is built with the same flags as the one in the archive for that system and is meant to be the same file, byte for byte: CI builds both on every push and fails when they differ. The release itself does not compare them, so to be sure of a published wheel, unpack it and the archive you have checked, and compare `csaw/bin/csaw` in the wheel with `csaw` in the archive (`cmp`). This holds for releases after v0.10.0, whose wheels were built another way.
+- **`go install`** builds from source on your machine. Go's checksum database checks the source.
+- **macOS and Windows** do not know csaw's publisher: the binaries carry no Apple notarization and no Authenticode signature.
+
+## Supported versions
+
+csaw is pre-1.0. Fixes land on `main` and ship in the next release. Earlier releases are not patched, so upgrade to the latest one.
+
+## Reporting a vulnerability
+
+Please keep the details of a suspected vulnerability out of public issues.
+
+If the repository's Security tab offers "Report a vulnerability", use it. If it does not, open an issue that asks for a private contact and says nothing about the problem, and a maintainer will reply with one.
+
+A useful report has the output of `csaw version`, your operating system, the smallest project or source that shows the problem, and what csaw did that it should not have.
+
+## Secrets in this repository
 
 - Never commit credentials, API tokens, passwords, private keys, or internal URLs.
 - Keep local runtime configuration in ignored files such as `.env` or tool-specific local config directories.
-- If a secret is committed accidentally, rotate it first and then remove it from the repository history.
+- If a secret is committed by accident, rotate it first and then remove it from the repository history.

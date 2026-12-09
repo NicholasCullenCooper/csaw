@@ -37,14 +37,18 @@ func newConfigCommand() *cobra.Command {
 
 			switch key {
 			case "tools":
-				tools := strings.Split(value, ",")
-				for _, t := range tools {
-					t = strings.TrimSpace(t)
-					if _, ok := mount.ToolRegistry[t]; !ok {
-						return fmt.Errorf("unknown tool %q; valid tools: %s", t, strings.Join(mount.AllToolNames(), ", "))
-					}
+				// The names saved are the names checked: a space after a
+				// comma is dropped here too, not kept as part of a name
+				// that no mount would then recognise.
+				tools, unknown := mount.SplitToolNames(strings.Split(value, ","))
+				if len(unknown) > 0 {
+					return fmt.Errorf("%s; valid tools: %s", mount.DescribeUnknownTools(unknown), strings.Join(mount.AllToolNames(), ", "))
+				}
+				if len(tools) == 0 {
+					return fmt.Errorf("name at least one tool; valid tools: %s", strings.Join(mount.AllToolNames(), ", "))
 				}
 				cfg.Tools = tools
+				value = strings.Join(tools, ",")
 			case "default_fork_target":
 				if _, err := manager.Get(value); err != nil {
 					return fmt.Errorf("source %q not found; add it first with: csaw source add %s <url>", value, value)

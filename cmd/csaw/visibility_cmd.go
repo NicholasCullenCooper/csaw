@@ -1,9 +1,14 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/output"
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -17,6 +22,12 @@ func newShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
 
 			for _, path := range args {
 				removed, err := workspace.RemoveExclusion(projectRoot, path)
@@ -57,9 +68,29 @@ func newHideCommand() *cobra.Command {
 				return err
 			}
 
+			release, err := holdMounts(cmd, projectRoot)
+			if err != nil {
+				return err
+			}
+			defer release()
+
 			for _, path := range args {
 				if workspace.IsGitIgnored(projectRoot, path) {
 					output.Infof("%s is already hidden by .gitignore", path)
+					continue
+				}
+
+				// git's exclude file is not read for a path git tracks, so
+				// an entry there would hide nothing and say it had.
+				if len(workspace.GitTracked(projectRoot, []string{path})) > 0 {
+					output.Warnf("git tracks %s, so it cannot be hidden: git shows a tracked file whatever is excluded. git rm --cached %s stops git tracking it and leaves the file", path, path)
+					continue
+				}
+
+				// An entry for a path where nothing is would hide the
+				// next file written there, and nothing now.
+				if !strings.ContainsAny(path, "*?[") && !somethingAt(projectRoot, path) {
+					output.Warnf("nothing is at %s and nothing is mounted there, so there is nothing to hide", path)
 					continue
 				}
 
@@ -77,4 +108,27 @@ func newHideCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// somethingAt reports whether the project has a file or folder at path, or
+// a mount that puts one there.
+func somethingAt(projectRoot string, path string) bool {
+	full, err := workspace.ProjectPath(projectRoot, path)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Lstat(full); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return false
+	}
+	want := runtime.NormalizeRegistryPath(path)
+	for _, entry := range state.Entries {
+		if runtime.NormalizeRegistryPath(entry.RelativePath) == want {
+			return true
+		}
+	}
+	return false
 }

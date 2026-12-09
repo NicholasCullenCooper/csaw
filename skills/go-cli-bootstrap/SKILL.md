@@ -10,7 +10,7 @@ Keep command wiring in `cmd/csaw` and behavior in `internal/`.
 ## Workflow
 
 1. Read [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`AGENTS.md`](../../AGENTS.md).
-2. Keep public commands aligned with the public product overview in [`../../docs/product/overview.md`](../../docs/product/overview.md), the CLI code, and the tests.
+2. Keep public commands aligned with the user docs ([`../../docs/guide.md`](../../docs/guide.md), [`../../docs/reference.md`](../../docs/reference.md)), the CLI code, and the tests.
 3. Prefer adding or extending behavior packages over stuffing logic into Cobra command handlers.
 4. Add or update tests with the code change.
 5. If command behavior, validation commands, or package boundaries change, update docs in the same patch.

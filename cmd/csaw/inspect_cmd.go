@@ -17,7 +17,7 @@ func newInspectCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "inspect",
-		Short: "Inspect configured sources and mounted state",
+		Short: "List sources, pins, and every mounted file by source and kind",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths, err := runtime.ResolvePaths()
 			if err != nil {

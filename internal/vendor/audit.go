@@ -119,7 +119,10 @@ func Audit(ctx context.Context, g git.Git, registryRoot, cacheRoot string) (Audi
 			})
 		}
 		// Also flag files on disk that aren't in the lockfile (extras).
-		vendorDir := filepath.Join(registryRoot, "vendor", name)
+		vendorDir, err := existingDir(registryRoot, name)
+		if err != nil {
+			return findings, err
+		}
 		extras, err := findExtraFiles(vendorDir, state.Files)
 		if err != nil {
 			return findings, err
@@ -147,6 +150,11 @@ func Audit(ctx context.Context, g git.Git, registryRoot, cacheRoot string) (Audi
 			if ref == "" {
 				ref = "HEAD"
 			}
+			// A vendor held at a commit cannot drift: the commit is what
+			// it is, and git ls-remote lists refs, not commits.
+			if looksLikeCommit(ref) && strings.HasPrefix(strings.ToLower(state.RefResolved), strings.ToLower(ref)) {
+				continue
+			}
 			upstream, err := remoteRefSHA(ctx, g, d.URL, ref)
 			if err != nil {
 				// Don't fail the whole audit; surface as a notice.
@@ -165,8 +173,16 @@ func Audit(ctx context.Context, g git.Git, registryRoot, cacheRoot string) (Audi
 		}
 	}
 
-	// 3. Promotion drift
-	for _, p := range lf.Promotions {
+	// 3. Promotion drift. The log is append-only; a path promoted to
+	// twice is described by the last promotion, not by both.
+	latest := make(map[string]int, len(lf.Promotions))
+	for i, p := range lf.Promotions {
+		latest[p.PromotedTo] = i
+	}
+	for i, p := range lf.Promotions {
+		if latest[p.PromotedTo] != i {
+			continue
+		}
 		// (a) Did the vendored origin file change since promote?
 		vendorAbs := filepath.Join(registryRoot, "vendor", p.Vendor, p.VendorPath)
 		currentVendorSHA, err := hashFile(vendorAbs)
@@ -232,7 +248,7 @@ func Audit(ctx context.Context, g git.Git, registryRoot, cacheRoot string) (Audi
 func remoteRefSHA(ctx context.Context, g git.Git, url, ref string) (string, error) {
 	// For "HEAD" we want the symref target; ls-remote prints it as "HEAD\trefs/heads/main"
 	// followed by the SHA. Simpler: use ls-remote with the explicit ref.
-	out, err := g.Run(ctx, "", "ls-remote", url, ref)
+	out, err := g.Run(ctx, "", "ls-remote", "--", url, ref)
 	if err != nil {
 		return "", err
 	}

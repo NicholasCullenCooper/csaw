@@ -61,9 +61,9 @@ type MergeTarget struct {
 
 // KnownMergeTargets is the registry of supported merge targets.
 //
-// The MVP supports only Codex. Per docs/planning/next-up.md, additional
-// targets (OpenCode, Copilot CLI, VS Code settings) are added when a real
-// user reports friction — not pre-emptively for parity.
+// Codex is the only target: csaw supports Claude Code and Codex, and Claude
+// Code reads a whole-file .mcp.json that the mount engine places directly.
+// The design for other targets is in docs/planning/mcp-merge-design.md.
 var KnownMergeTargets = []MergeTarget{
 	{
 		Name:         "codex",

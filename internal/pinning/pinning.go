@@ -3,11 +3,18 @@ package pinning
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
-const pinStateFileName = "pins.json"
+const pinStateFileName = workspace.PinStateFileName
+
+// relPath is the pins file as an error message names it.
+const relPath = ".csaw-stash/" + pinStateFileName
 
 type Pin struct {
 	Source string `json:"source"`
@@ -22,24 +29,33 @@ func PinStatePath(projectRoot string) string {
 	return filepath.Join(projectRoot, ".csaw-stash", pinStateFileName)
 }
 
+// Read gives the project's pins, and none when it has no pins file. A file
+// that is there and cannot be read is an error, never "no pins": without
+// them csaw would take each source at its default branch where the project
+// asked for something else. The error says which file and what to do.
 func Read(projectRoot string) (PinState, error) {
-	content, err := os.ReadFile(PinStatePath(projectRoot))
+	const cannot = "cannot read this project's pins, so csaw cannot tell which version of each source it wants: "
+	content, err := workspace.ReadRecord(PinStatePath(projectRoot))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PinState{}, nil
 		}
-		return PinState{}, err
+		return PinState{}, fmt.Errorf(cannot+"%w", err)
 	}
 
 	var state PinState
 	if err := json.Unmarshal(content, &state); err != nil {
-		return PinState{}, err
+		return PinState{}, fmt.Errorf(cannot+"%s does not parse (%w). Delete it and pin again with csaw pin <source>@<ref>", relPath, err)
 	}
 	return state, nil
 }
 
 func Write(projectRoot string, state PinState) error {
-	path := PinStatePath(projectRoot)
+	// Refuses a .csaw-stash directory that is a link out of the project.
+	path, err := workspace.ProjectPath(projectRoot, ".csaw-stash/"+pinStateFileName)
+	if err != nil {
+		return err
+	}
 	if len(state.Pins) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -56,7 +72,7 @@ func Write(projectRoot string, state PinState) error {
 		return err
 	}
 	content = append(content, '\n')
-	return os.WriteFile(path, content, 0o644)
+	return runtime.WriteFileAtomic(path, content, 0o644)
 }
 
 func Set(state PinState, source, ref string) PinState {
