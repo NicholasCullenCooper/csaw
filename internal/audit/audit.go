@@ -238,6 +238,7 @@ func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 	// MCP servers merged into a tool's own settings file are context from
 	// a source like any mounted file, and the rules apply to them.
 	statuses = append(statuses[:len(statuses):len(statuses)], report.checkMergedMCP(projectRoot)...)
+	report.checkCheckouts(paths, statuses)
 	if policyFound {
 		// A source is described by what was recorded when its files were
 		// mounted; sources as configured now fill in for anything older.
@@ -707,6 +708,38 @@ func (r *Report) checkMountHealth(statuses []drift.Status, lockSettles bool) {
 			finding.Detail = fmt.Sprintf("%d have a newer version in their source; csaw update moves the project and its lock forward", behind)
 		}
 		r.add(finding)
+	}
+}
+
+// checkCheckouts reports an active source whose checkout on this machine
+// is a clone of another repository than the one the source is registered
+// at. What is mounted from it came from that repository, whatever the lock
+// and the allowlist say about the source's URL. csaw use, update, sync,
+// and pull refuse such a checkout; one can still be there under files
+// mounted earlier, or be pointed elsewhere by hand afterwards.
+func (r *Report) checkCheckouts(paths runtime.Paths, statuses []drift.Status) {
+	manager := sources.Manager{Paths: paths, Git: git.ExecGit{}}
+	names := make([]string, 0)
+	for name := range allSources(statuses) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		source, err := manager.Get(name)
+		if err != nil {
+			continue
+		}
+		foreign := manager.ForeignCheckout(context.Background(), source)
+		if foreign == nil {
+			continue
+		}
+		r.add(Finding{
+			ID:       "source.checkout.foreign",
+			Severity: SeverityError,
+			Message:  fmt.Sprintf("csaw's checkout of source %q is a clone of %s, not of %s, where the source is registered", name, foreign.Origin, foreign.URL),
+			Source:   name,
+			Detail:   fmt.Sprintf("what is mounted from %s cannot be traced to its registered repository; csaw pull %s replaces the checkout with a clone of that repository, or says what the checkout holds that is not pushed", name, name),
+		})
 	}
 }
 

@@ -257,3 +257,36 @@ func TestE2ESyncDoesNotReadACheckoutOfAnotherRepository(t *testing.T) {
 		t.Errorf("the lock changed:\n%s", got)
 	}
 }
+
+// csaw audit and csaw status read a checkout whose origin is another
+// repository and reported the mount as healthy and matching its lock:
+// the lock names the source's URL, and the files came from somewhere else.
+func TestE2EAuditAndStatusSayWhenACheckoutIsOfAnotherRepository(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	oldURL, newURL, _ := twoRepositories(env)
+	checkout := filepath.Join(env.csawHome, "sources", "team")
+	env.run("source", "add", "team", newURL)
+	env.run("use", "team/default", "--tools", "claude")
+
+	if out := env.said("audit"); strings.Contains(out, "source.checkout.foreign") {
+		t.Fatalf("audit calls the source's own checkout another repository's:\n%s", out)
+	}
+	if out := env.said("status"); strings.Contains(out, "checkout:") {
+		t.Fatalf("status calls the source's own checkout another repository's:\n%s", out)
+	}
+
+	runGit(t, checkout, "remote", "set-url", "origin", oldURL)
+	out := env.said("audit")
+	for _, want := range []string{"source.checkout.foreign", "is a clone of " + oldURL, "csaw pull team"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("audit should say %q:\n%s", want, out)
+		}
+	}
+	if _, err := env.runAllowError("audit"); err == nil {
+		t.Error("audit should fail when what is mounted cannot be traced to the registered repository")
+	}
+	if out := env.said("status"); !strings.Contains(out, "checkout:") || !strings.Contains(out, "is a clone of "+oldURL) {
+		t.Errorf("status should say whose clone the checkout is:\n%s", out)
+	}
+}

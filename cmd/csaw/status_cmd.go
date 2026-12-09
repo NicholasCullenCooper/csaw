@@ -118,6 +118,17 @@ whether any mounted file needs a look.
 				label("git:", fmt.Sprintf("tracks %d mounted %s %s", len(tracked), pluralize("path", len(tracked)),
 					output.Faint("("+summarizePaths(tracked)+"; git shows a change whenever one differs from the commit)")))
 			}
+			// What is mounted from such a checkout did not come from the
+			// repository the source names.
+			for _, name := range names {
+				source, err := manager.Get(name)
+				if err != nil {
+					continue
+				}
+				if foreign := manager.ForeignCheckout(ctx, source); foreign != nil {
+					label("checkout:", output.Warn(fmt.Sprintf("csaw's checkout of %s is a clone of %s, not of %s, where the source is registered. csaw pull %s puts it right or says what is in the way", name, foreign.Origin, foreign.URL, name)))
+				}
+			}
 			for _, source := range report.Sources {
 				if source.PinIgnored {
 					label("pin:", output.Warn(fmt.Sprintf("%s is pinned to %s here, and the pin is not in force: %s is a local folder, and csaw mounts a local source as the folder stands. csaw unpin %s drops the pin", source.Name, source.Pin, source.Name, source.Name)))
