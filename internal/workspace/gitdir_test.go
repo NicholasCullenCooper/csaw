@@ -187,7 +187,7 @@ func TestReleaseExclusionKeepsEntriesASiblingWorktreeStillMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := "\n" + strings.Join(lines, "\n") + "\n"
-	for _, want := range []string{"\nAGENTS.md\n", "\n.csaw-stash\n"} {
+	for _, want := range []string{"\n/AGENTS.md\n", "\n/.csaw-stash\n"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("exclude file lost %q:\n%s", want, joined)
 		}

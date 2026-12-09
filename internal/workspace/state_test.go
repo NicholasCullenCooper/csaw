@@ -82,7 +82,9 @@ func TestAddExclusion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadExclude() error = %v", err)
 	}
-	if len(lines) < 2 || lines[len(lines)-2] != runtime.ManagedComment || lines[len(lines)-1] != "AGENTS.md" {
+	// A leading slash: the file at the project root, and no file of the
+	// same name below it.
+	if len(lines) < 2 || lines[len(lines)-2] != runtime.ManagedComment || lines[len(lines)-1] != "/AGENTS.md" {
 		t.Fatalf("exclude contents = %v", lines)
 	}
 }
@@ -137,7 +139,7 @@ func TestRemoveExclusionKeepsOtherEntriesSeparated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{runtime.ManagedComment, "A.md", "", runtime.ManagedComment, "C.md"}
+	want := []string{runtime.ManagedComment, "/A.md", "", runtime.ManagedComment, "/C.md"}
 	if strings.Join(lines, "|") != strings.Join(want, "|") {
 		t.Fatalf("exclude = %q, want %q", lines, want)
 	}

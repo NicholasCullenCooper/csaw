@@ -95,9 +95,91 @@ func TestE2EHideNeedsSomethingToHide(t *testing.T) {
 	}
 	env.run("use", "reg/default", "--tools", "claude")
 	content, _ := os.ReadFile(exclude)
-	for _, want := range []string{"\nnotes.md\n", "\n*.log\n", "\nAGENTS.md\n"} {
+	for _, want := range []string{"\n/notes.md\n", "\n*.log\n", "\n/AGENTS.md\n"} {
 		if !strings.Contains(string(content), want) {
 			t.Errorf("the exclude file lost %q:\n%s", want, content)
 		}
+	}
+}
+
+// csaw's entry for the AGENTS.md it mounts at the project root was the
+// bare name, which git reads as that name in every folder. A monorepo's
+// own packages/api/AGENTS.md, new and not yet committed, did not show in
+// git status, and git add -A passed it by.
+func TestE2EAMountedRootFileDoesNotHideOneOfTheSameNameInASubfolder(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include: [AGENTS.md]\n",
+		"AGENTS.md": "team",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("use", "reg/default", "--tools", "claude")
+
+	writeProjectFile(t, env, "packages/api/AGENTS.md", "the api package's own")
+	writeProjectFile(t, env, "packages/api/CLAUDE.md", "the api package's own")
+	status := "\n" + gitOutput(t, env.projectDir, "status", "--porcelain", "--untracked-files=all") + "\n"
+	for _, shown := range []string{"packages/api/AGENTS.md", "packages/api/CLAUDE.md"} {
+		if !strings.Contains(status, "?? "+shown+"\n") {
+			t.Errorf("git status does not show %s, which csaw did not mount:\n%s", shown, status)
+		}
+	}
+	for _, hidden := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if strings.Contains(status, "?? "+hidden+"\n") {
+			t.Errorf("git status shows the mounted %s:\n%s", hidden, status)
+		}
+	}
+	runGit(t, env.projectDir, "add", "-A")
+	if staged := gitOutput(t, env.projectDir, "diff", "--cached", "--name-only"); !strings.Contains(staged, "packages/api/AGENTS.md") || strings.Contains(staged, "\nAGENTS.md") || strings.HasPrefix(staged, "AGENTS.md") {
+		t.Errorf("git add -A should take the package's file and leave the mounted one:\n%s", staged)
+	}
+}
+
+// A project mounted by an earlier release has the bare names in its
+// exclude file. The next command that changes mounts rewrites them and
+// says what changes in git status; unmount then takes them out as before.
+func TestE2EEntriesAnEarlierReleaseWroteStopHidingSubfolders(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":  "default:\n  include: [AGENTS.md]\n",
+		"AGENTS.md": "team",
+	})
+	env.run("source", "add", "reg", reg)
+	exclude := filepath.Join(env.projectDir, ".git", "info", "exclude")
+	before, _ := os.ReadFile(exclude)
+	env.run("use", "reg/default", "--tools", "claude")
+
+	// What the earlier release left: the same entries without the slash.
+	content, err := os.ReadFile(exclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := strings.NewReplacer("\n/AGENTS.md\n", "\nAGENTS.md\n", "\n/CLAUDE.md\n", "\nCLAUDE.md\n", "\n/.csaw-stash\n", "\n.csaw-stash\n").Replace(string(content))
+	if earlier == string(content) || strings.Contains(earlier, "\n/") {
+		t.Fatalf("setup: expected entries with a leading slash to rewrite:\n%s", content)
+	}
+	if err := os.WriteFile(exclude, []byte(earlier), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, env, "packages/api/AGENTS.md", "the api package's own")
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain", "--untracked-files=all"); strings.Contains(status, "packages/api/AGENTS.md") {
+		t.Fatalf("setup: the earlier entries should hide the nested file:\n%s", status)
+	}
+
+	out := env.said("use", "reg/default", "--tools", "claude")
+	if !strings.Contains(out, "git's exclude file hid AGENTS.md, CLAUDE.md in every folder") || strings.Contains(out, ".csaw-stash") {
+		t.Errorf("use should say which entries it rewrote, and leave its own stash folder out of it:\n%s", out)
+	}
+	if status := gitOutput(t, env.projectDir, "status", "--porcelain", "--untracked-files=all"); !strings.Contains(status, "?? packages/api/AGENTS.md") || strings.Contains(status, "?? AGENTS.md") {
+		t.Errorf("git status should show the nested file and not the mounted one:\n%s", status)
+	}
+	if out := env.said("use", "reg/default", "--tools", "claude"); strings.Contains(out, "in every folder") {
+		t.Errorf("the note is for the one time the entries are rewritten:\n%s", out)
+	}
+
+	env.run("unmount")
+	if after, _ := os.ReadFile(exclude); string(after) != string(before) {
+		t.Errorf("unmount should leave git's exclude file as it was before the mount:\n%q\nwant:\n%q", after, before)
 	}
 }

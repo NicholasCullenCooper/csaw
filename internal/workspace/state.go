@@ -668,6 +668,30 @@ func WriteExclude(projectRoot string, lines []string) error {
 	return runtime.WriteFileAtomic(path, []byte(content), 0o644)
 }
 
+// excludeEntry is the line csaw writes in git's exclude file for a path.
+//
+// git reads a line with no slash in it as a name to ignore at every depth:
+// "AGENTS.md" on a line of its own hides packages/api/AGENTS.md too. A
+// leading slash holds the line to the project root, which is the one file
+// csaw mounted. A path with a slash inside it is held to the root by git
+// already and is written as it is, and so is a pattern, which only the
+// user writes (csaw hide "*.log").
+func excludeEntry(path string) string {
+	path = runtime.NormalizeRegistryPath(path)
+	if path == "" || strings.Contains(path, "/") || strings.HasPrefix(path, "!") || strings.ContainsAny(path, "*?[") {
+		return path
+	}
+	return "/" + path
+}
+
+// excludeLineNames reports whether a line of the exclude file is an entry
+// for path: as csaw writes it now, or as releases before the leading slash
+// wrote it.
+func excludeLineNames(line string, path string) bool {
+	line = strings.TrimSpace(line)
+	return line == path || line == excludeEntry(path)
+}
+
 func AddExclusion(projectRoot string, filename string) (bool, error) {
 	lines, err := ReadExclude(projectRoot)
 	if err != nil {
@@ -676,7 +700,7 @@ func AddExclusion(projectRoot string, filename string) (bool, error) {
 
 	trimmed := runtime.NormalizeRegistryPath(filename)
 	for _, line := range lines {
-		if strings.TrimSpace(line) == trimmed {
+		if excludeLineNames(line, trimmed) {
 			return false, nil
 		}
 	}
@@ -684,8 +708,36 @@ func AddExclusion(projectRoot string, filename string) (bool, error) {
 	if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
 		lines = append(lines, "")
 	}
-	lines = append(lines, runtime.ManagedComment, trimmed)
+	lines = append(lines, runtime.ManagedComment, excludeEntry(trimmed))
 	return true, WriteExclude(projectRoot, lines)
+}
+
+// AnchorExclusions rewrites the csaw-managed entries that earlier releases
+// wrote as a bare name ("AGENTS.md") to the form that names the file at
+// the project root only ("/AGENTS.md"), and returns the names it rewrote.
+// Until then such an entry also hides every file of that name in a
+// subfolder. Lines without csaw's marker above them are the user's and
+// stay as they are.
+func AnchorExclusions(projectRoot string) ([]string, error) {
+	lines, err := ReadExclude(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	var anchored []string
+	for index := 0; index+1 < len(lines); index++ {
+		if strings.TrimSpace(lines[index]) != runtime.ManagedComment {
+			continue
+		}
+		name := strings.TrimSpace(lines[index+1])
+		if want := excludeEntry(name); name != "" && want != name {
+			lines[index+1] = want
+			anchored = append(anchored, name)
+		}
+	}
+	if len(anchored) == 0 {
+		return nil, nil
+	}
+	return anchored, WriteExclude(projectRoot, lines)
 }
 
 // RemoveExclusion removes the csaw-managed entry for filename, along with
@@ -704,7 +756,7 @@ func RemoveExclusion(projectRoot string, filename string) (bool, error) {
 
 	for index := 0; index < len(lines); index++ {
 		line := strings.TrimSpace(lines[index])
-		if line == runtime.ManagedComment && index+1 < len(lines) && strings.TrimSpace(lines[index+1]) == trimmed {
+		if line == runtime.ManagedComment && index+1 < len(lines) && excludeLineNames(lines[index+1], trimmed) {
 			for len(filtered) > 0 && strings.TrimSpace(filtered[len(filtered)-1]) == "" {
 				filtered = filtered[:len(filtered)-1]
 			}
@@ -803,8 +855,11 @@ func DropUnusedExclusions(projectRoot string) ([]string, error) {
 
 	unused := map[string]bool{}
 	var dropped []string
-	for _, path := range managed {
-		if mounted[runtime.NormalizeRegistryPath(path)] || strings.ContainsAny(path, "*?[!") || unused[path] {
+	for _, line := range managed {
+		// The line is a path from the project root, with or without the
+		// leading slash that says so.
+		path := strings.TrimPrefix(line, "/")
+		if mounted[runtime.NormalizeRegistryPath(path)] || strings.ContainsAny(line, "*?[!") || unused[line] {
 			continue
 		}
 		inUse := false
@@ -820,7 +875,7 @@ func DropUnusedExclusions(projectRoot string) ([]string, error) {
 			}
 		}
 		if !inUse {
-			unused[path] = true
+			unused[line] = true
 			dropped = append(dropped, path)
 		}
 	}

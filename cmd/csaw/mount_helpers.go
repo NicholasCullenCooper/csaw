@@ -771,9 +771,29 @@ func holdMounts(cmd *cobra.Command, projectRoot string) (func(), error) {
 	if err != nil {
 		return release, err
 	}
+
+	// First thing under the hold: entries an earlier release wrote as a
+	// bare name, which git reads as that name in every folder. Done before
+	// the command's own work so it is said once, whatever the command goes
+	// on to rewrite.
+	if anchored, err := workspace.AnchorExclusions(projectRoot); err == nil {
+		// csaw's own stash folder is only ever at the root; its line is
+		// rewritten with the rest and not worth a word.
+		var files []string
+		for _, name := range anchored {
+			if name != runtime.StashDirName {
+				files = append(files, name)
+			}
+		}
+		if len(files) > 0 {
+			output.Infof("git's exclude file hid %s in every folder, where csaw meant the %s at the project root; it now hides only %s. A file of the same name in a subfolder shows in git status again",
+				strings.Join(files, ", "), pluralFiles(len(files)), pluralThose(len(files)))
+		}
+	}
+
 	return func() {
-		// Last thing under the hold: entries in git's exclude file that a
-		// worktree left behind when it was removed with files mounted.
+		// Last thing under the hold: entries that a worktree left behind
+		// when it was removed with files mounted.
 		if dropped, err := workspace.DropUnusedExclusions(projectRoot); err == nil && len(dropped) > 0 {
 			shown := dropped
 			more := ""
@@ -786,6 +806,20 @@ func holdMounts(cmd *cobra.Command, projectRoot string) (func(), error) {
 		}
 		release()
 	}, nil
+}
+
+func pluralFiles(count int) string {
+	if count == 1 {
+		return "one"
+	}
+	return "ones"
+}
+
+func pluralThose(count int) string {
+	if count == 1 {
+		return "that one"
+	}
+	return "those"
 }
 
 func pluralEntries(count int) string {
