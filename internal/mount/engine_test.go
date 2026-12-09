@@ -211,6 +211,37 @@ func TestResolveConflictsByPriorityTiedErrors(t *testing.T) {
 	}
 }
 
+// Two files of one source on one path were reported as "multiple sources
+// with equal priority", naming the source twice, with advice to set a
+// priority, which is between sources and settles nothing here.
+func TestResolveConflictsSaysWhenTheTwoFilesAreInOneSource(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "team", RelativePath: ".claude/skills/review/SKILL.md", SourceRel: "skills/review/SKILL.md"},
+		{SourceName: "team", RelativePath: ".claude/skills/review/SKILL.md", SourceRel: "skills/experimental/review/SKILL.md"},
+	}
+	_, err := resolveConflictsByPriority(entries)
+	if err == nil {
+		t.Fatal("expected an error for two files on one path")
+	}
+	for _, want := range []string{"two files of one source", ".claude/skills/review/SKILL.md (skills/experimental/review/SKILL.md and skills/review/SKILL.md, both in team)", "experimental/"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error should say %q:\n%v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "priority") {
+		t.Errorf("priority cannot settle two files of one source:\n%v", err)
+	}
+
+	// Two sources at one priority is still a question of priority.
+	_, err = resolveConflictsByPriority([]SourceEntry{
+		{SourceName: "team", RelativePath: "AGENTS.md", SourceRel: "AGENTS.md"},
+		{SourceName: "mine", RelativePath: "AGENTS.md", SourceRel: "AGENTS.md"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "ambiguous mount selection") || !strings.Contains(err.Error(), "--priority") {
+		t.Errorf("two sources at one priority: %v", err)
+	}
+}
+
 func TestResolveConflictsProtectedWinsOverPriority(t *testing.T) {
 	// Even with higher priority on personal, the team's protected file wins.
 	entries := []SourceEntry{

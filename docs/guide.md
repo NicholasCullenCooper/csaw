@@ -118,7 +118,7 @@ frontend:
 
 Two ways to keep work in progress out of mounts:
 
-- **`experimental/` folders.** Any path containing a folder named `experimental` is skipped unless you pass `--include-experimental` or set `includeExperimental: true` on the profile. When a skill is ready, `csaw promote <source>/skills/experimental/<name>` moves it to `skills/<name>`.
+- **`experimental/` folders.** Any path containing a folder named `experimental` is skipped unless you pass `--include-experimental` or set `includeExperimental: true` on the profile. When a skill is ready, `csaw promote <source>/skills/experimental/<name>` moves it to `skills/<name>`. Give a skill you are trying out a name no stable skill has: `skills/experimental/review` is mounted where `skills/review` is, so a profile that includes experimental files cannot mount both, and says so.
 - **`.csawignore`.** One pattern per line, matched against paths in the source; lines starting with `#` are comments. Matching files are skipped unless you pass `--include-ignored` or set `includeIgnored: true`.
 
 Preview a profile with `csaw profile show <source>/<profile>`; list them all with `csaw profile list`.
@@ -632,6 +632,8 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | csaw says the `tools` setting names a tool nothing is mounted for | The setting was saved by v0.10.0, which mounted for more tools, or edited by hand. `csaw config set tools claude,codex` |
 | csaw says no tools are set | An unattended mount with no `tools` configured writes only `AGENTS.md` and `.agents/skills`, which Codex reads. `csaw config set tools claude,codex`, then mount again |
 | `ambiguous mount selection` | Two sources provide the same file at the same priority; change one with `csaw source remove` and `csaw source add ... --priority` |
+| `two files of one source would be mounted at the same path` | One source holds two files that land on one path in the project, most often a skill under `skills/experimental/` with the name of a stable one. Rename one of them in the source, or mount without experimental files |
+| `profile cycle`, or a profile `extends` one and `there is no profile of that name` | A mistake in the source's `csaw.yml`, in the profile the message names. `csaw profile list` shows every profile that can be used and, after them, each one that cannot with the reason |
 | Claude Code ignores the instructions | Check that `claude` is in `csaw config get tools` and that `CLAUDE.md` was mounted (`csaw inspect`) |
 | A skill wasn't mounted | Its folder name breaks the naming rule or doesn't match its frontmatter `name`; the mount output says which |
 | csaw says Claude Code will not load a skill | Its `SKILL.md` is in a folder inside a folder under `skills/` (`skills/<group>/<name>/`), and Claude Code takes a skill only from the top of a folder in `.claude/skills`. In the source, move the skill to `skills/<name>/`, then mount again |

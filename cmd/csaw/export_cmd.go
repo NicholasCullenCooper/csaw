@@ -202,6 +202,19 @@ func (c *exportContext) profilesOf(sourceName string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every profile of the source becomes a plugin; one that cannot be
+	// resolved would be left out of the marketplace without a word.
+	broken := c.resolver.Broken()
+	var brokenHere []string
+	for qualified := range broken {
+		if source, _, ok := strings.Cut(qualified, "/"); ok && source == sourceName {
+			brokenHere = append(brokenHere, qualified)
+		}
+	}
+	if len(brokenHere) > 0 {
+		sort.Strings(brokenHere)
+		return nil, broken[brokenHere[0]]
+	}
 	var names []string
 	for qualified := range all {
 		if source, profile, ok := strings.Cut(qualified, "/"); ok && source == sourceName {

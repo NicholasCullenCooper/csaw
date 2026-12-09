@@ -69,7 +69,7 @@ func (r *CatalogResolver) ProtectedPaths() map[string]bool {
 }
 
 func (r *CatalogResolver) Resolve(name string) (Profile, error) {
-	resolved, err := resolveDefinition(name, r.definitions, map[string]bool{})
+	resolved, err := resolveDefinition(name, r.definitions, nil)
 	if err == nil {
 		return resolved, nil
 	}
@@ -88,7 +88,7 @@ func (r *CatalogResolver) Resolve(name string) (Profile, error) {
 			}
 		}
 		if len(matches) == 1 {
-			return resolveDefinition(matches[0], r.definitions, map[string]bool{})
+			return resolveDefinition(matches[0], r.definitions, nil)
 		}
 	}
 
@@ -132,16 +132,31 @@ func listSome(names []string) string {
 	return fmt.Sprintf("%s, and %d more (csaw profile list shows them all)", strings.Join(names[:most], ", "), len(names)-most)
 }
 
+// All returns every profile that resolves. One that does not, because it
+// extends a profile that is not there or extends itself, is left out and
+// reported by Broken: a mistake in one profile of one source must not hide
+// every other profile from a command that lists them.
 func (r *CatalogResolver) All() (map[string]Profile, error) {
 	results := make(map[string]Profile, len(r.definitions))
 	for name := range r.definitions {
-		profile, err := r.Resolve(name)
+		profile, err := resolveDefinition(name, r.definitions, nil)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		results[name] = profile
 	}
 	return results, nil
+}
+
+// Broken returns, for each defined profile that cannot be resolved, why.
+func (r *CatalogResolver) Broken() map[string]error {
+	broken := make(map[string]error)
+	for name := range r.definitions {
+		if _, err := resolveDefinition(name, r.definitions, nil); err != nil {
+			broken[name] = err
+		}
+	}
+	return broken
 }
 
 func loadDefinitionsInto(target map[string]definition, policies map[string]SourcePolicy, warnings *[]string, file string, namespace string, read func(string) ([]byte, error)) error {
@@ -222,18 +237,27 @@ func qualifyDefinition(namespace string, definition definition) definition {
 	return qualified
 }
 
-func resolveDefinition(name string, definitions map[string]definition, stack map[string]bool) (Profile, error) {
-	if stack[name] {
-		return Profile{}, errors.New("profile cycle detected")
+// resolveDefinition resolves name and everything it extends. chain is the
+// profiles being resolved on the way to name, outermost first, so an error
+// can say which profile holds the mistake: the one a person asked for is
+// often not the one that is wrong.
+func resolveDefinition(name string, definitions map[string]definition, chain []string) (Profile, error) {
+	for index, seen := range chain {
+		if seen == name {
+			return Profile{}, fmt.Errorf("profile cycle: %s extends %s", strings.Join(chain[index:], " extends "), name)
+		}
 	}
 
 	definition, ok := definitions[name]
 	if !ok {
-		return Profile{}, errors.New("unknown profile " + name)
+		if len(chain) == 0 {
+			return Profile{}, errors.New("unknown profile " + name)
+		}
+		return Profile{}, missingParent(chain[len(chain)-1], name, definitions)
 	}
 
-	stack[name] = true
-	defer delete(stack, name)
+	// A copy, so that two parents of one profile do not see each other.
+	chain = append(chain[:len(chain):len(chain)], name)
 
 	profile := Profile{
 		Name:        name,
@@ -241,7 +265,7 @@ func resolveDefinition(name string, definitions map[string]definition, stack map
 	}
 
 	for _, parentName := range definition.Extends {
-		parent, err := resolveDefinition(parentName, definitions, stack)
+		parent, err := resolveDefinition(parentName, definitions, chain)
 		if err != nil {
 			return Profile{}, err
 		}
@@ -257,4 +281,26 @@ func resolveDefinition(name string, definitions map[string]definition, stack map
 	profile.IncludeExperimental = profile.IncludeExperimental || definition.IncludeExperimental
 
 	return profile, nil
+}
+
+// missingParent is the error for a profile whose extends names a profile
+// nothing defines. It names the profile that holds the line, and what the
+// parent's source does define, since the usual cause is a misspelling.
+func missingParent(child string, parent string, definitions map[string]definition) error {
+	message := fmt.Sprintf("profile %s extends %s, and there is no profile of that name", child, parent)
+	source, _, qualified := strings.Cut(parent, "/")
+	if !qualified {
+		return errors.New(message)
+	}
+	var inSource []string
+	for candidate := range definitions {
+		if strings.HasPrefix(candidate, source+"/") && candidate != child {
+			inSource = append(inSource, candidate)
+		}
+	}
+	if len(inSource) == 0 {
+		return fmt.Errorf("%s: no registered source named %s defines another profile", message, source)
+	}
+	sort.Strings(inSource)
+	return fmt.Errorf("%s. Source %s has: %s", message, source, listSome(inSource))
 }

@@ -16,13 +16,13 @@ Exact commands, files, and rules. For task-by-task instructions see the [guide](
 | `csaw pull [source]` | Update remote sources. Flag: `--stash` to stash uncommitted changes in the checkout first. A checkout that holds commits its remote lacks while the remote holds commits it lacks has diverged: csaw moves nothing and prints the command for each way out. A checkout that is a clone of another repository than the source is registered as (its `remote.origin.url`, compared as host and path, so two spellings of one repository are the same) is never pulled into: when it holds nothing of its own a clone of the registered repository takes its place, and otherwise csaw leaves it and says what it holds. `csaw use`, `csaw mount`, `csaw update`, and `csaw sync` read nothing from such a checkout, since the lock would give the registered URL beside a commit of the other repository. |
 | `csaw push [source]` | Commit and push changes in a source. Flag: `-m <message>`. With no source, pushes the only one with changes. A commit already made in the checkout and not pushed counts as a change and is sent, with no new commit. When the remote refuses the push, the change stays as a commit in the checkout and the command says where. |
 | `csaw fork <source/path>` / `csaw fork <mounted file>` | Copy a file into another source. Named as `<source>/<path>` it takes the source's version; named as a file mounted in this project (`.claude/rules/go.md`) it takes the mounted copy, with the edits made to it here. Flag: `--into <source>` (default: `default_fork_target`). Refuses protected files, a file that is a link out of its source, and a file csaw writes itself (the `CLAUDE.md` bridge, merged hooks). Never writes over a file the target source already has: the same file is left as it is, a different one stops the fork. A mounted file is forked only to the path this csaw places it from. |
-| `csaw promote <source>/skills/experimental/<name>` | Move a skill from `skills/experimental/` to `skills/`. |
+| `csaw promote <source>/skills/experimental/<name>` | Move a skill from `skills/experimental/` to `skills/`. The source comes first. Refused when the source has no such experimental skill (the ones it has are listed) or already has a stable skill of that name. |
 
 ### Profiles and mounting
 
 | Command | Does |
 |---|---|
-| `csaw profile list` | List profiles across all sources. |
+| `csaw profile list` | List profiles across all sources. A profile that cannot be resolved, because it extends a profile that is not there or extends itself, is listed after the others with the reason, and does not hide them. |
 | `csaw profile show <profile>` | Show a profile's resolved includes and excludes. |
 | `csaw use <profile>` | Mount a profile, replacing the current mount. |
 | `csaw mount` | Pick a profile interactively. |
@@ -133,7 +133,7 @@ backend:                # a profile
   includeIgnored: false
 ```
 
-A profile needs `include` or `extends`. A field in a profile, or a key in the `csaw` block, that csaw does not read is ignored, and every command that loads profiles says so: it may be one a later csaw added, or one that is misspelled. `protected` is a list of paths; one path may be written without the list. Any other shape is an error that stops the source being read, because read loosely it would protect nothing. `protected` written at the top of the file, outside the `csaw` block, is a profile of that name and protects nothing; that gets a warning too.
+A profile needs `include` or `extends`. A profile that extends a name no profile has, or that extends itself through others, cannot be used: csaw names the profile that holds the line (`profile team/typo extends team/bse, and there is no profile of that name`, `profile cycle: team/a extends team/b extends team/a`), and the other profiles are not affected. A field in a profile, or a key in the `csaw` block, that csaw does not read is ignored, and every command that loads profiles says so: it may be one a later csaw added, or one that is misspelled. `protected` is a list of paths; one path may be written without the list. Any other shape is an error that stops the source being read, because read loosely it would protect nothing. `protected` written at the top of the file, outside the `csaw` block, is a profile of that name and protects nothing; that gets a warning too.
 
 ### In a project
 

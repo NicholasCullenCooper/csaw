@@ -1679,6 +1679,7 @@ func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {
 
 	resolved := make([]SourceEntry, 0, len(entries))
 	var problems []string
+	var withinSource []string
 	var protectionViolations []string
 
 	for _, entry := range entries {
@@ -1727,6 +1728,12 @@ func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {
 				names[i] = g.SourceName
 			}
 			sort.Strings(names)
+			// Two files of one source that land on one path: priority is
+			// between sources and cannot settle it.
+			if within := collidingInOneSource(group); within != "" {
+				withinSource = append(withinSource, fmt.Sprintf("%s (%s)", entry.RelativePath, within))
+				continue
+			}
 			problems = append(problems, fmt.Sprintf("%s (%s)", entry.RelativePath, strings.Join(names, ", ")))
 			continue
 		}
@@ -1743,6 +1750,16 @@ func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {
 		return nil, fmt.Errorf("protection conflict; multiple sources protect the same path: %s", strings.Join(deduped, "; "))
 	}
 
+	if len(withinSource) > 0 {
+		sort.Strings(withinSource)
+		deduped := dedupeStrings(withinSource)
+		hint := "Rename one of the two in the source, or leave one out of the profile"
+		if strings.Contains(strings.Join(deduped, " "), "/experimental/") {
+			hint = "A file under an experimental/ folder is mounted where the stable one of that name goes, so the two cannot be mounted together. Rename the experimental one, or mount without experimental files (includeExperimental in the profile, --include-experimental on the command)"
+		}
+		return nil, fmt.Errorf("two files of one source would be mounted at the same path: %s\n%s", strings.Join(deduped, "; "), hint)
+	}
+
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		deduped := dedupeStrings(problems)
@@ -1750,6 +1767,23 @@ func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {
 	}
 
 	return resolved, nil
+}
+
+// collidingInOneSource describes the first pair of entries in group that
+// come from the same source, by the paths they have in it, or returns ""
+// when every entry is from a different source.
+func collidingInOneSource(group []SourceEntry) string {
+	for i := range group {
+		for j := i + 1; j < len(group); j++ {
+			if group[i].SourceName != group[j].SourceName {
+				continue
+			}
+			paths := []string{group[i].SourceRel, group[j].SourceRel}
+			sort.Strings(paths)
+			return fmt.Sprintf("%s and %s, both in %s", paths[0], paths[1], group[i].SourceName)
+		}
+	}
+	return ""
 }
 
 // withoutNotesOnly drops entries that exist only to carry Notes (no

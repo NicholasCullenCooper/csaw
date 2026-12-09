@@ -261,8 +261,88 @@ func TestCatalogResolverSaysWhatExistsWhenAProfileIsUnknown(t *testing.T) {
 		t.Errorf("Resolve(backend) = %v, %v", profile.Name, err)
 	}
 	// A profile that exists and extends one that does not is a different
-	// mistake, and the error names the missing parent, not the list.
-	if _, err := resolver.Resolve("team/frontend"); err == nil || !strings.Contains(err.Error(), "missing") || strings.Contains(err.Error(), "Source team has") {
-		t.Errorf("Resolve(team/frontend) = %v, want the missing parent named", err)
+	// mistake: the error names the profile that holds the line and the
+	// parent it asks for, does not call the profile itself unknown, and
+	// offers the source's other profiles as what the parent may have meant.
+	_, err = resolver.Resolve("team/frontend")
+	if err == nil || !strings.Contains(err.Error(), "profile team/frontend extends team/missing") || strings.Contains(err.Error(), "unknown profile") {
+		t.Errorf("Resolve(team/frontend) = %v, want the profile and its missing parent named", err)
+	}
+	if err != nil && (!strings.Contains(err.Error(), "Source team has: team/backend") || strings.Contains(err.Error(), "team/backend, team/frontend")) {
+		t.Errorf("Resolve(team/frontend) = %v, want the other profiles of the source offered, without the profile itself", err)
+	}
+}
+
+// One profile that cannot be resolved failed every command that lists
+// profiles, with an error that named neither the profile nor the source:
+// "profile cycle detected", or "unknown profile team/bse" for a name nobody
+// had asked for.
+func TestCatalogResolverListsTheProfilesThatResolveAndSaysWhyTheOthersDoNot(t *testing.T) {
+	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+	teamRoot := filepath.Join(t.TempDir(), "team")
+	if err := os.MkdirAll(teamRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `base:
+  include: [AGENTS.md]
+go:
+  extends: base
+  include: [rules/go.md]
+web:
+  extends: base
+  include: [rules/web.md]
+full:
+  extends: [go, web]
+loop-a:
+  extends: loop-b
+loop-b:
+  extends: loop-a
+typo:
+  extends: bse
+over-typo:
+  extends: typo
+`
+	if err := os.WriteFile(filepath.Join(teamRoot, runtime.ProfilesFile), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := NewCatalogResolver(paths, []sources.CatalogSource{{Name: "team", Root: teamRoot}})
+	if err != nil {
+		t.Fatalf("NewCatalogResolver() error = %v", err)
+	}
+
+	all, err := resolver.All()
+	if err != nil {
+		t.Fatalf("All() error = %v", err)
+	}
+	for _, name := range []string{"team/base", "team/go", "team/web", "team/full"} {
+		if _, ok := all[name]; !ok {
+			t.Errorf("All() leaves out %s, which resolves: %v", name, SortedNames(all))
+		}
+	}
+	// Two parents that share a parent are not a cycle.
+	if got := all["team/full"].Include; len(got) != 3 {
+		t.Errorf("team/full includes %v, want AGENTS.md once and both rules", got)
+	}
+
+	broken := resolver.Broken()
+	want := map[string]string{
+		"team/loop-a":    "profile cycle: team/loop-a extends team/loop-b extends team/loop-a",
+		"team/loop-b":    "profile cycle: team/loop-b extends team/loop-a extends team/loop-b",
+		"team/typo":      "profile team/typo extends team/bse, and there is no profile of that name",
+		"team/over-typo": "profile team/typo extends team/bse, and there is no profile of that name",
+	}
+	if len(broken) != len(want) {
+		t.Errorf("Broken() = %v, want %d profiles", broken, len(want))
+	}
+	for name, message := range want {
+		if _, listed := all[name]; listed {
+			t.Errorf("All() lists %s, which cannot be resolved", name)
+		}
+		if broken[name] == nil || !strings.Contains(broken[name].Error(), message) {
+			t.Errorf("Broken()[%s] = %v, want %q", name, broken[name], message)
+		}
+	}
+	if _, err := resolver.Resolve("team/over-typo"); err == nil || !strings.Contains(err.Error(), want["team/over-typo"]) {
+		t.Errorf("Resolve(team/over-typo) = %v, want the profile that holds the mistake named", err)
 	}
 }

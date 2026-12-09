@@ -166,6 +166,18 @@ in the personal source.`,
 			}
 			sourceName, relPath := parts[0], parts[1]
 
+			// The source is looked up first: with it left off, the first
+			// folder of the path was taken for it, and the complaint was
+			// about a path the person had not typed.
+			manager, err := newSourcesManager()
+			if err != nil {
+				return err
+			}
+			source, err := manager.Get(sourceName)
+			if err != nil {
+				return fmt.Errorf("%w. csaw promote takes the source first: csaw promote <source>/skills/experimental/<name>", err)
+			}
+
 			// Validate it's an experimental skill path
 			if !strings.HasPrefix(relPath, "skills/experimental/") {
 				return fmt.Errorf("can only promote from skills/experimental/; got %q", relPath)
@@ -175,16 +187,6 @@ in the personal source.`,
 			skillName = strings.TrimSuffix(skillName, "/")
 			if skillName == "" {
 				return fmt.Errorf("missing skill name")
-			}
-
-			manager, err := newSourcesManager()
-			if err != nil {
-				return err
-			}
-
-			source, err := manager.Get(sourceName)
-			if err != nil {
-				return err
 			}
 
 			root := source.CheckoutPath(manager.Paths)
@@ -203,10 +205,21 @@ in the personal source.`,
 			}
 
 			if _, err := os.Stat(srcDir); os.IsNotExist(err) {
-				return fmt.Errorf("experimental skill not found: %s", srcDir)
+				var have []string
+				if entries, err := os.ReadDir(filepath.Dir(srcDir)); err == nil {
+					for _, entry := range entries {
+						if entry.IsDir() {
+							have = append(have, entry.Name())
+						}
+					}
+				}
+				if len(have) == 0 {
+					return fmt.Errorf("source %s has no skills/experimental/%s, and no experimental skills at all", sourceName, skillName)
+				}
+				return fmt.Errorf("source %s has no skills/experimental/%s. Its experimental skills: %s", sourceName, skillName, summarizePaths(have))
 			}
 			if _, err := os.Stat(dstDir); err == nil {
-				return fmt.Errorf("stable skill already exists: %s", dstDir)
+				return fmt.Errorf("source %s already has skills/%s, so skills/experimental/%s cannot be moved there. Give the experimental one another name, or replace the stable one yourself in %s", sourceName, skillName, skillName, root)
 			}
 
 			if err := os.Rename(srcDir, dstDir); err != nil {
