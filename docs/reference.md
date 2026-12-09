@@ -42,7 +42,7 @@ Flags shared by `use` and `mount`:
 | `--kind <kinds>` | Only these kinds: `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, `ignore`. |
 | `--mode copy\|symlink` | Placement mode, overriding config. Default `copy`. |
 | `--keep` | Add to the current mount instead of replacing it. |
-| `--force` | Mount over files that are in the way. They are kept in `.csaw-stash/` and come back on unmount. Not needed for a file that already holds what would be mounted; see [Rules](#rules). |
+| `--force` | Mount over files that are in the way. They are kept in `.csaw-stash/`, no more readable there than they were, and come back on unmount. Not needed for a file that already holds what would be mounted; see [Rules](#rules). |
 | `--skip-conflicts` | Leave files that are in the way as they are and mount the rest. csaw names the paths it left. The choice for a repository you don't own, where the file in the way is one git tracks. |
 | `--exclude <glob>` | Leave out matching files (repeatable). |
 | `--include-experimental` | Include paths under an `experimental/` folder. |
@@ -65,7 +65,7 @@ Flags shared by `use` and `mount`:
 
 | Command | Does |
 |---|---|
-| `csaw mcp sync codex --from <source>` | Preview merging `<source>/mcp/codex.toml` into `.codex/config.toml`. Flags: `--apply` (write), `--remove` (delete csaw's section), `--force` (with `--apply` or `--remove`, go ahead although the section was edited by hand). The section carries a checksum of what csaw wrote; when the section no longer matches it, `--apply` and `--remove` change nothing and say so. `csaw status` and `csaw audit` list the merged servers, and a full `csaw unmount` says they are still there. |
+| `csaw mcp sync codex --from <source>` | Preview merging `<source>/mcp/codex.toml` into `.codex/config.toml`. Flags: `--apply` (write), `--remove` (delete csaw's section), `--force` (with `--apply` or `--remove`, go ahead although the section was edited by hand). The section carries a checksum of what csaw wrote; when the section no longer matches it, `--apply` and `--remove` change nothing and say so. `--apply` also changes nothing when the file would not parse with the servers added, which is the case when it writes `mcp_servers` as one inline table: write each of your servers as its own `[mcp_servers.<name>]` table first. `csaw status` and `csaw audit` list the merged servers, and a full `csaw unmount` says they are still there. |
 | `csaw vendor add <name> <url>` | Declare a vendor in the current source's `csaw.yml`. Flags: `--ref` (a branch, tag, or commit; the remote's default branch without it), `--include <glob>`, `--exclude <glob>`. Run inside the source directory, like all `vendor` commands: each one refuses a folder that has no `csaw.yml` and is not a registered source. |
 | `csaw vendor sync [name]` | Bring `vendor/<name>/` to what the vendor's ref names upstream now, record the commit, hashes, and content findings in `vendor.lock.yaml`, and run the configured scanner. A vendor that moved is printed with the commit it was at; one whose ref is a tag or a commit stays where it is. With no name every vendor is synced, in name order, and one that fails does not stop the others: the command names those at the end and exits non-zero. Links that lead out of the fetched repository are left out and listed. A sync empties the folder first, so it stops when a vendored file was edited or the folder holds a file csaw did not put there (a folder of that name the source already had, included). Flag: `--force` to overwrite the edits and delete those files. |
 | `csaw vendor list` | Declared vendors and their sync state. |
@@ -191,12 +191,12 @@ Two locks are the same when everything but `generated_at` matches.
 
 | Key | Value | Rule |
 |---|---|---|
-| `required_sources` | List of names, or of `{name, url, ref}` | Each source must be mounted and healthy. `url` must name the same repository the source was mounted from. `ref` must equal the project pin. |
+| `required_sources` | List of names, or of `{name, url, ref}` | Each source must have a file mounted that is still as csaw mounted it; a newer version in the source does not change that, an edit in the project does. `url` must name the same repository the source was mounted from. `ref` must equal the project pin. |
 | `allowed_sources` | List of repository URLs or `host/path` globs; `local:<name>` for a source with no remote | When not empty, every mounted source must match an entry. |
 | `blocked_sources` | List of source names or globs | No mounted source may match. |
-| `required_kinds` | List of kinds | Each kind must be mounted and healthy. |
-| `blocked_kinds` | List of kinds | No mounted file may be of these kinds. |
-| `blocked_paths` | List of project paths, directories, or globs | No mounted file may match. Paths are where files are mounted (`.claude/rules/**`), not where they sit in a source (`rules/**`); an entry that only matches the latter is reported as `path.blocked.source_form`. |
+| `required_kinds` | List of kinds | Each kind must have a file mounted that is still as csaw mounted it, counted as for `required_sources`. |
+| `blocked_kinds` | List of kinds | No mounted file may be of these kinds. A file counts for as long as it is in the project: edited since, or behind its source, it is still there. |
+| `blocked_paths` | List of project paths, directories, or globs | No mounted file may match, counted as for `blocked_kinds`. Paths are where files are mounted (`.claude/rules/**`), not where they sit in a source (`rules/**`); an entry that only matches the latter is reported as `path.blocked.source_form`. |
 | `require_lock` | `true` or `false` | The lock must exist, be tracked by git, and match the mount. |
 
 Unknown keys are reported as `policy.unknown_key` warnings. Findings are listed in [audit-json.md](reference/audit-json.md).

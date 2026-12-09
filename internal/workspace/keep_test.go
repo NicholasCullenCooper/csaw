@@ -313,3 +313,26 @@ func TestDropStashedIfSame(t *testing.T) {
 		t.Fatalf("the project file was changed: %q", got)
 	}
 }
+
+// The copy csaw sets aside was written 0644 whatever the original was, so
+// a file kept to its owner could be read by every user of the machine for
+// as long as the mount stood.
+func TestStashFileKeepsTheCopyAsPrivateAsTheOriginal(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows has no group and other permission bits")
+	}
+	for _, perm := range []os.FileMode{0o600, 0o640, 0o400} {
+		project := t.TempDir()
+		writeIn(t, project, "AGENTS.md", "notes with a token\n", perm)
+		if err := StashFile(FileStateStore{}, project, "AGENTS.md", ""); err != nil {
+			t.Fatalf("StashFile() error = %v", err)
+		}
+		info, err := os.Stat(filepath.Join(project, runtime.StashDirName, "AGENTS.md"))
+		if err != nil {
+			t.Fatalf("Stat() error = %v", err)
+		}
+		if wider := info.Mode().Perm() &^ (perm | 0o600); wider != 0 {
+			t.Errorf("a %o file was set aside as %o, readable by more than the original", perm, info.Mode().Perm())
+		}
+	}
+}

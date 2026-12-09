@@ -257,6 +257,86 @@ func TestResolveConflictsProtectedWinsOverPriority(t *testing.T) {
 	}
 }
 
+// A protected file wins over other sources. Two files of its own source on
+// one path were not reported: the protected one was queued once for each.
+func TestResolveConflictsReportsTwoFilesOfTheProtectingSource(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "team", RelativePath: ".claude/skills/review/SKILL.md", SourceRel: "skills/review/SKILL.md", Protected: true},
+		{SourceName: "team", RelativePath: ".claude/skills/review/SKILL.md", SourceRel: "skills/experimental/review/SKILL.md"},
+		{SourceName: "mine", RelativePath: ".claude/skills/review/SKILL.md", SourceRel: "skills/review/SKILL.md", Priority: 10},
+	}
+	resolved, err := resolveConflictsByPriority(entries)
+	if err == nil {
+		t.Fatalf("expected an error for two files of one source on one path, got %d entries", len(resolved))
+	}
+	if !strings.Contains(err.Error(), "two files of one source") || !strings.Contains(err.Error(), "both in team") {
+		t.Errorf("error should name the two files and their source:\n%v", err)
+	}
+}
+
+// A hooks file that gives a tool nothing it can run is planned as an entry
+// that carries only the notes saying so. It names the tool's hooks file and
+// no source, and it stood against another source's hooks for that file as
+// a rival of equal priority: the mount stopped with "ambiguous mount
+// selection ... (, tools)", or with "two files of one source ... ( and ,
+// both in )" when two sources each gave the tool nothing.
+func TestHooksAToolCannotRunAreNoRivalForItsHooksFile(t *testing.T) {
+	nothing := func(source string) SourceEntry {
+		return SourceEntry{RelativePath: ".codex/hooks.json", MergeHooks: true, Notes: []string{source + "/hooks/hooks.json: nothing Codex can run; skipped"}}
+	}
+	real := SourceEntry{
+		SourceName:   "tools",
+		RelativePath: ".codex/hooks.json",
+		SourceRel:    "hooks/hooks.json",
+		MergeHooks:   true,
+		Content:      `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"done.sh"}]}]}}`,
+	}
+
+	resolved, err := resolveConflictsByPriority(withoutNotesOnly([]SourceEntry{nothing("extra"), real}))
+	if err != nil {
+		t.Fatalf("one source with hooks the tool runs, one without: %v", err)
+	}
+	if len(resolved) != 1 || resolved[0].SourceName != "tools" {
+		t.Fatalf("the hooks the tool can run should be the only entry, got %+v", resolved)
+	}
+
+	resolved, err = resolveConflictsByPriority(withoutNotesOnly([]SourceEntry{nothing("extra"), nothing("team")}))
+	if err != nil {
+		t.Fatalf("two sources that give the tool nothing: %v", err)
+	}
+	if len(resolved) != 0 {
+		t.Fatalf("nothing should be placed, got %+v", resolved)
+	}
+
+	if _, err := PlannedState([]SourceEntry{nothing("extra"), real}, DefaultMountMode); err != nil {
+		t.Fatalf("PlannedState: %v", err)
+	}
+}
+
+// The same entry had the tool's folder made before it was passed over, so
+// a project that never had .codex/ got an empty one that no record named
+// and unmount left behind. A hooks file that does not parse did the same
+// with a hooks/ folder at the project root.
+func TestApplyMakesNoFolderForHooksAToolCannotRun(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	project := filepath.Join(root, "project")
+	os.MkdirAll(filepath.Join(project, ".git", "info"), 0o755)
+
+	entries := []SourceEntry{
+		{RelativePath: ".codex/hooks.json", MergeHooks: true, Notes: []string{"team/hooks/hooks.json: nothing Codex can run; skipped"}},
+		{SourceName: "team", RelativePath: "hooks/hooks.json", MergeHooks: true, Notes: []string{"team/hooks/hooks.json: does not parse; hooks not projected"}},
+	}
+	if _, err := Apply(project, paths, entries, staticResolver{action: ConflictSkip}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	for _, folder := range []string{".codex", "hooks"} {
+		if _, err := os.Lstat(filepath.Join(project, folder)); !os.IsNotExist(err) {
+			t.Errorf("%s/ should not be made for hooks that are not placed (err = %v)", folder, err)
+		}
+	}
+}
+
 func TestResolveConflictsTwoSourcesProtectSamePathErrors(t *testing.T) {
 	entries := []SourceEntry{
 		{SourceName: "team", RelativePath: "AGENTS.md", Protected: true},

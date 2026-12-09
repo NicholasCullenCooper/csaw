@@ -602,3 +602,38 @@ func TestMergeDoesNotCopyAFileFromElsewhereIntoTheConfig(t *testing.T) {
 		t.Fatalf("the file the link points at was changed: %q", got)
 	}
 }
+
+// A Codex config that writes mcp_servers as one inline table cannot have a
+// [mcp_servers.<name>] table added below it. csaw added one and said it
+// wrote the file, which Codex could then not load at all.
+func TestApplyRefusesAFileThatWouldNotParseWithItsServersAdded(t *testing.T) {
+	tmp := t.TempDir()
+	projectRoot := filepath.Join(tmp, "project")
+	targetPath := filepath.Join(projectRoot, ".codex", "config.toml")
+	original := "model = \"x\"\nmcp_servers = { mine = { command = \"mine\" } }\n"
+	writeFile(t, targetPath, original)
+
+	fragPath := filepath.Join(tmp, "src", "codex.toml")
+	writeFile(t, fragPath, "[mcp_servers.docs]\ncommand = \"docs-server\"\n")
+	frag, err := ReadFragment(KnownMergeTargets[0], fragPath, "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanMerge(KnownMergeTargets[0], projectRoot, frag)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Apply(plan, filepath.Join(tmp, "state"))
+	if err == nil {
+		t.Fatal("Apply() wrote a file that does not parse")
+	}
+	for _, want := range []string{".codex/config.toml", "inline table", "Nothing was changed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error should say %q:\n%v", want, err)
+		}
+	}
+	if content, _ := os.ReadFile(targetPath); string(content) != original {
+		t.Errorf("the file was changed:\n%s", content)
+	}
+}

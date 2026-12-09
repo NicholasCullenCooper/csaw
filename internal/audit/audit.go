@@ -1261,7 +1261,7 @@ func (r *Report) checkBlockedKinds(kinds []mount.Kind, statuses []drift.Status) 
 	var active []mount.Kind
 	where := map[mount.Kind][]string{}
 	for _, status := range statuses {
-		if !status.Healthy {
+		if !inProject(status) {
 			continue
 		}
 		kind := mount.KindOfProjectPath(status.RelativePath)
@@ -1299,7 +1299,7 @@ func (r *Report) checkBlockedPaths(patterns []string, statuses []drift.Status) {
 
 	blocked := 0
 	for _, status := range statuses {
-		if !status.Healthy {
+		if !inProject(status) {
 			continue
 		}
 		for _, pattern := range patterns {
@@ -1332,7 +1332,7 @@ func (r *Report) checkBlockedPaths(patterns []string, statuses []drift.Status) {
 		var meant []drift.Status
 		for _, status := range statuses {
 			inSource := mount.RegistryPathFor(status.RelativePath)
-			if !status.Healthy || inSource == runtime.NormalizeRegistryPath(status.RelativePath) || !blockedPathMatches(pattern, inSource) {
+			if !inProject(status) || inSource == runtime.NormalizeRegistryPath(status.RelativePath) || !blockedPathMatches(pattern, inSource) {
 				continue
 			}
 			meant = append(meant, status)
@@ -1378,7 +1378,7 @@ func firstFew(items []string, limit int) string {
 // second is not one that blocks nothing.
 func blocksAMountedPath(pattern string, statuses []drift.Status) bool {
 	for _, status := range statuses {
-		if status.Healthy && blockedPathMatches(pattern, status.RelativePath) {
+		if inProject(status) && blockedPathMatches(pattern, status.RelativePath) {
 			return true
 		}
 	}
@@ -1410,10 +1410,26 @@ func (r *Report) checkRequiredKinds(kinds []mount.Kind, statuses []drift.Status)
 	}
 }
 
+// inProject reports whether the project holds something at a mounted path,
+// which is what a rule that blocks a kind or a path asks. A file edited
+// since it was mounted, or one its source has moved ahead of, is still
+// there. Counting only the healthy ones let a blocked path pass as clear
+// from the day its source had a newer version of the file.
+func inProject(status drift.Status) bool {
+	return status.Issue != drift.IssueMissingFile && status.Issue != drift.IssueMissingLink
+}
+
+// asMounted reports whether the project holds exactly what csaw mounted at
+// a path, which is what a rule that requires a kind or a source asks. A
+// file its source has moved ahead of is that; one edited since is not.
+func asMounted(status drift.Status) bool {
+	return status.Healthy || status.SourceOnly()
+}
+
 func healthySources(statuses []drift.Status) map[string]bool {
 	sources := make(map[string]bool)
 	for _, status := range statuses {
-		if status.Healthy && status.SourceName != "" {
+		if asMounted(status) && status.SourceName != "" {
 			sources[status.SourceName] = true
 		}
 	}
@@ -1433,7 +1449,7 @@ func allSources(statuses []drift.Status) map[string]bool {
 func healthyKinds(statuses []drift.Status) map[mount.Kind]bool {
 	kinds := make(map[mount.Kind]bool)
 	for _, status := range statuses {
-		if status.Healthy {
+		if asMounted(status) {
 			kinds[mount.KindOfProjectPath(status.RelativePath)] = true
 		}
 	}

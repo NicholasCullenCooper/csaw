@@ -298,6 +298,9 @@ func (m Manager) WorktreeCheckout(ctx context.Context, source Source, ref string
 		if err := ignoreWorktreesDir(mainCheckout); err != nil {
 			return "", err
 		}
+		// A worktree whose folder was deleted by hand is still on git's
+		// list, and git refuses to add it again until it is pruned.
+		_, _ = m.Git.Run(ctx, mainCheckout, "worktree", "prune")
 		if _, err := m.Git.Run(ctx, mainCheckout, "worktree", "add", "--detach", worktreePath, checkoutRef); err != nil {
 			return "", fmt.Errorf("failed to create worktree for %s@%s: %w", source.Name, ref, err)
 		}

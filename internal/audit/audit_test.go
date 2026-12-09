@@ -1192,3 +1192,63 @@ func TestLoadPolicySaysWhenTheFileIsNotASetOfRules(t *testing.T) {
 		t.Errorf("LoadPolicy() of a policy with a key twice = %v, want the duplicate named", err)
 	}
 }
+
+// The policy rules counted only files with nothing to report. A file whose
+// source has a newer version is one with something to report, so from the
+// day its source moved on a blocked path was called clear and a required
+// kind and source missing, with the same file in the project all along.
+func TestPolicyRulesCountAFileItsSourceHasMovedAheadOf(t *testing.T) {
+	project := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(t.TempDir(), ".csaw"))
+	if err := os.MkdirAll(filepath.Join(project, ".claude", "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePolicy(t, project, `
+blocked_paths:
+  - .claude/rules/go.md
+blocked_kinds:
+  - rules
+required_kinds:
+  - rules
+required_sources:
+  - team
+`)
+	source := writeCopiedFile(t, project, ".claude/rules/go.md", "v1")
+	if err := os.WriteFile(source, []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := Run(project, paths)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertFinding(t, report, "mount.stale", SeverityWarn)
+	assertFinding(t, report, "path.blocked.active", SeverityError)
+	assertFinding(t, report, "kind.blocked.active", SeverityError)
+	assertFinding(t, report, "kind.required.present", SeverityOK)
+	assertFinding(t, report, "source.required.present", SeverityOK)
+
+	// Edited in the project, the file is still at the blocked path. It is
+	// no longer what the source gives, so it does not meet a requirement.
+	if err := os.WriteFile(filepath.Join(project, ".claude", "rules", "go.md"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err = Run(project, paths)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertFinding(t, report, "path.blocked.active", SeverityError)
+	assertFinding(t, report, "kind.blocked.active", SeverityError)
+	assertFinding(t, report, "kind.required.missing", SeverityError)
+
+	// Gone from the project, it is at no path at all.
+	if err := os.Remove(filepath.Join(project, ".claude", "rules", "go.md")); err != nil {
+		t.Fatal(err)
+	}
+	report, err = Run(project, paths)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertFinding(t, report, "path.blocked.clear", SeverityOK)
+	assertFinding(t, report, "kind.blocked.clear", SeverityOK)
+}

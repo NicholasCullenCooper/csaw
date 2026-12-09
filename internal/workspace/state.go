@@ -170,7 +170,10 @@ func StashFile(store StateStore, projectRoot string, relativePath string, source
 		return err
 	}
 
-	if err := runtime.WriteFileAtomic(stashPath, content, 0o644); err != nil {
+	// The copy is no more readable than the original was: a file kept to
+	// its owner (0600, a note with a token in it) was set aside as 0644,
+	// open to every user of the machine for as long as the mount stood.
+	if err := runtime.ReplaceFileAtomic(stashPath, content, info.Mode().Perm()|0o600); err != nil {
 		return err
 	}
 
@@ -712,6 +715,23 @@ func AddExclusion(projectRoot string, filename string) (bool, error) {
 	return true, WriteExclude(projectRoot, lines)
 }
 
+// managedEntry returns the entry under csaw's marker, when lines[index] is
+// the marker and an entry follows it. A marker with a comment or another
+// marker under it has no entry (a hand edit that took a path out and left
+// its marker). Read as one, the second marker was rewritten as a path and
+// dropped with the first, and the entry under it was left without a marker,
+// where no csaw command takes it out.
+func managedEntry(lines []string, index int) (string, bool) {
+	if strings.TrimSpace(lines[index]) != runtime.ManagedComment || index+1 >= len(lines) {
+		return "", false
+	}
+	entry := strings.TrimSpace(lines[index+1])
+	if entry == "" || strings.HasPrefix(entry, "#") {
+		return "", false
+	}
+	return entry, true
+}
+
 // AnchorExclusions rewrites the csaw-managed entries that earlier releases
 // wrote as a bare name ("AGENTS.md") to the form that names the file at
 // the project root only ("/AGENTS.md"), and returns the names it rewrote.
@@ -724,12 +744,12 @@ func AnchorExclusions(projectRoot string) ([]string, error) {
 		return nil, err
 	}
 	var anchored []string
-	for index := 0; index+1 < len(lines); index++ {
-		if strings.TrimSpace(lines[index]) != runtime.ManagedComment {
+	for index := range lines {
+		name, ok := managedEntry(lines, index)
+		if !ok {
 			continue
 		}
-		name := strings.TrimSpace(lines[index+1])
-		if want := excludeEntry(name); name != "" && want != name {
+		if want := excludeEntry(name); want != name {
 			lines[index+1] = want
 			anchored = append(anchored, name)
 		}
@@ -829,11 +849,8 @@ func DropUnusedExclusions(projectRoot string) ([]string, error) {
 		return nil, err
 	}
 	var managed []string
-	for index := 0; index+1 < len(lines); index++ {
-		if strings.TrimSpace(lines[index]) != runtime.ManagedComment {
-			continue
-		}
-		if path := strings.TrimSpace(lines[index+1]); path != "" {
+	for index := range lines {
+		if path, ok := managedEntry(lines, index); ok {
 			managed = append(managed, path)
 		}
 	}
@@ -885,7 +902,7 @@ func DropUnusedExclusions(projectRoot string) ([]string, error) {
 
 	filtered := make([]string, 0, len(lines))
 	for index := 0; index < len(lines); index++ {
-		if strings.TrimSpace(lines[index]) == runtime.ManagedComment && index+1 < len(lines) && unused[strings.TrimSpace(lines[index+1])] {
+		if entry, ok := managedEntry(lines, index); ok && unused[entry] {
 			for len(filtered) > 0 && strings.TrimSpace(filtered[len(filtered)-1]) == "" {
 				filtered = filtered[:len(filtered)-1]
 			}

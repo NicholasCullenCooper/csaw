@@ -177,6 +177,17 @@ func Apply(plan Plan, stateDir string) (Result, error) {
 	}
 	res.BytesAfter = len(newContent)
 
+	// The user's part parsed and so did the source's servers; the two
+	// together may still not. A file that writes mcp_servers as one inline
+	// table cannot have a [mcp_servers.<name>] table added below it, and
+	// written anyway it is a config the tool cannot load at all.
+	if plan.Target.Format == FormatTOML {
+		var parsed map[string]interface{}
+		if err := toml.Unmarshal(newContent, &parsed); err != nil {
+			return res, fmt.Errorf("%s would not parse with the source's servers added below your own (%v). csaw adds each server as a [mcp_servers.<name>] table; if the file writes mcp_servers as one inline table (mcp_servers = { ... }), write each of your servers as its own [mcp_servers.<name>] table and run this again. Nothing was changed", plan.Target.ProjectPath, err)
+		}
+	}
+
 	// Write atomically.
 	if err := os.MkdirAll(filepath.Dir(plan.TargetPath), 0o755); err != nil {
 		return res, fmt.Errorf("ensure target dir: %w", err)

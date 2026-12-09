@@ -1704,6 +1704,19 @@ func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {
 			}
 		}
 		if protected != nil {
+			// The protected file wins over other sources. Two files of
+			// its own source on the path are still two files, and
+			// protection says nothing about which of them is meant.
+			var own []SourceEntry
+			for _, candidate := range group {
+				if candidate.SourceName == protected.SourceName {
+					own = append(own, candidate)
+				}
+			}
+			if within := collidingInOneSource(own); within != "" {
+				withinSource = append(withinSource, fmt.Sprintf("%s (%s)", entry.RelativePath, within))
+				continue
+			}
 			if entry.SourceName == protected.SourceName {
 				resolved = append(resolved, *protected)
 			}
@@ -1786,12 +1799,16 @@ func collidingInOneSource(group []SourceEntry) string {
 	return ""
 }
 
-// withoutNotesOnly drops entries that exist only to carry Notes (no
-// project path), which the CLI prints and the engine must not place.
+// withoutNotesOnly drops entries that exist only to carry Notes, which the
+// CLI prints and the engine must not place: one with no project path, and
+// one for a hooks file that gives a tool nothing it can run. The second
+// names the tool's hooks file and no source. Left in, it stood against
+// another source's hooks for that file as a rival of equal priority, which
+// stopped the mount, and it had the tool's folder made for nothing.
 func withoutNotesOnly(entries []SourceEntry) []SourceEntry {
 	kept := make([]SourceEntry, 0, len(entries))
 	for _, entry := range entries {
-		if entry.RelativePath == "" {
+		if entry.RelativePath == "" || (entry.MergeHooks && entry.Content == "") {
 			continue
 		}
 		kept = append(kept, entry)

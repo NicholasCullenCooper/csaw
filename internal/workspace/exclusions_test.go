@@ -253,3 +253,38 @@ func TestAnchorExclusionsRewritesWhatEarlierReleasesWrote(t *testing.T) {
 		t.Errorf("RemoveExclusion(AGENTS.md) of an earlier release's entry = %v, %v; want removed", removed, err)
 	}
 }
+
+// A marker with another marker under it (a hand edit took a path out and
+// left its marker) was read as a marker and its entry: the second marker
+// was rewritten as the path "/# csaw-managed", both were then dropped as an
+// entry for a file that is not there, and the entry under them was left
+// with no marker, where no csaw command takes it out.
+func TestAMarkerWithNoEntryUnderItIsNotReadAsOne(t *testing.T) {
+	project := gitRepo(t, filepath.Join(t.TempDir(), "project"))
+	exclude := excludePathOf(t, project)
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	edited := "# csaw-managed\n# csaw-managed\n/AGENTS.md\n"
+	if err := os.WriteFile(exclude, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if anchored, err := AnchorExclusions(project); err != nil || len(anchored) != 0 {
+		t.Fatalf("AnchorExclusions() = %v, %v; want nothing rewritten", anchored, err)
+	}
+	if content, _ := os.ReadFile(exclude); string(content) != edited {
+		t.Fatalf("AnchorExclusions changed the file:\n%q", content)
+	}
+
+	// AGENTS.md is not mounted and not there, so its entry goes, with the
+	// marker above it.
+	dropped, err := DropUnusedExclusions(project)
+	if err != nil || !reflect.DeepEqual(dropped, []string{"AGENTS.md"}) {
+		t.Fatalf("DropUnusedExclusions() = %v, %v; want AGENTS.md", dropped, err)
+	}
+	content, _ := os.ReadFile(exclude)
+	if strings.Contains(string(content), "AGENTS.md") {
+		t.Errorf("the entry should be gone with its marker:\n%q", content)
+	}
+}

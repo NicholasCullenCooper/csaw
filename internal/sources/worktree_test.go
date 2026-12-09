@@ -549,3 +549,27 @@ func TestConvertedLineEndingsFindsFilesGitCheckedOutWithCRLF(t *testing.T) {
 		t.Fatalf("ConvertedLineEndings(one file) = %v", got)
 	}
 }
+
+// A pin's worktree folder deleted by hand stopped csaw use and csaw pin
+// with git's "missing but already registered worktree": git keeps the
+// worktree on its list until it is pruned.
+func TestWorktreeCheckoutAfterItsFolderWasDeleted(t *testing.T) {
+	manager, source, _ := remoteFixture(t)
+	ctx := context.Background()
+	project := t.TempDir()
+
+	worktree, err := manager.WorktreeCheckout(ctx, source, "main", project)
+	if err != nil {
+		t.Fatalf("WorktreeCheckout() error = %v", err)
+	}
+	if err := os.RemoveAll(worktree); err != nil {
+		t.Fatal(err)
+	}
+	again, err := manager.WorktreeCheckout(ctx, source, "main", project)
+	if err != nil {
+		t.Fatalf("WorktreeCheckout() after the folder was deleted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(again, "AGENTS.md")); err != nil {
+		t.Fatalf("the worktree should be there again: %v", err)
+	}
+}
