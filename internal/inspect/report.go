@@ -77,6 +77,23 @@ type SourceReport struct {
 	MountedCommit string `json:"mounted_commit,omitempty"`
 	// Uncommitted counts files with uncommitted changes in the checkout.
 	Uncommitted int `json:"uncommitted"`
+	// ForeignOrigin is set when csaw's checkout of the source is a clone
+	// of another repository than the one the source is registered at: the
+	// URL that checkout was cloned from. What is mounted from the source
+	// is then compared with that other repository's files.
+	ForeignOrigin string `json:"foreign_origin,omitempty"`
+}
+
+// ForeignCheckouts lists the sources with files mounted here whose
+// checkout is a clone of another repository.
+func (r Report) ForeignCheckouts() []SourceReport {
+	var foreign []SourceReport
+	for _, source := range r.Sources {
+		if source.ForeignOrigin != "" && source.Mounted > 0 {
+			foreign = append(foreign, source)
+		}
+	}
+	return foreign
 }
 
 type FileReport struct {
@@ -293,6 +310,9 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		}
 		if dirty, err := manager.DirtyFiles(ctx, source.Name); err == nil {
 			entry.Uncommitted = len(dirty)
+		}
+		if foreign := manager.ForeignCheckout(ctx, source); foreign != nil {
+			entry.ForeignOrigin = foreign.Origin
 		}
 		report.Sources = append(report.Sources, entry)
 	}

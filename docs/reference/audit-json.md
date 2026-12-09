@@ -167,7 +167,7 @@ blocked_kinds:
 ```
 
 `blocked_paths` supports exact project-relative paths, directory prefixes, and
-glob patterns:
+glob patterns. A path with a leading slash, or one that leads out of the project, is refused when the policy is loaded:
 
 ```yaml
 blocked_paths:

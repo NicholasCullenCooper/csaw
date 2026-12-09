@@ -120,13 +120,9 @@ whether any mounted file needs a look.
 			}
 			// What is mounted from such a checkout did not come from the
 			// repository the source names.
-			for _, name := range names {
-				source, err := manager.Get(name)
-				if err != nil {
-					continue
-				}
-				if foreign := manager.ForeignCheckout(ctx, source); foreign != nil {
-					label("checkout:", output.Warn(fmt.Sprintf("csaw's checkout of %s is a clone of %s, not of %s, where the source is registered. csaw pull %s puts it right or says what is in the way", name, foreign.Origin, foreign.URL, name)))
+			for _, source := range report.Sources {
+				if source.ForeignOrigin != "" {
+					label("checkout:", output.Warn(foreignCheckoutLine(source)))
 				}
 			}
 			for _, source := range report.Sources {

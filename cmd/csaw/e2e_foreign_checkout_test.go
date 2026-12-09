@@ -290,3 +290,33 @@ func TestE2EAuditAndStatusSayWhenACheckoutIsOfAnotherRepository(t *testing.T) {
 		t.Errorf("status should say whose clone the checkout is:\n%s", out)
 	}
 }
+
+// csaw check compares mounted files with the source's checkout. With a
+// checkout that is a clone of another repository it answered "files
+// healthy", beside an audit that fails for the same mount.
+func TestE2ECheckDoesNotPassAMountOverACheckoutOfAnotherRepository(t *testing.T) {
+	env := newE2EEnv(t)
+	env.seedProject()
+	oldURL, newURL, _ := twoRepositories(env)
+	checkout := filepath.Join(env.csawHome, "sources", "team")
+	env.run("source", "add", "team", newURL)
+	env.run("use", "team/default", "--tools", "claude")
+	env.run("check")
+
+	runGit(t, checkout, "remote", "set-url", "origin", oldURL)
+	for _, args := range [][]string{{"check"}, {"check", "--json"}} {
+		_, err := env.runAllowError(args...)
+		if err == nil || !strings.Contains(err.Error(), "csaw's checkout of team is a clone of another repository") {
+			t.Errorf("csaw %s = %v, want it to fail on the checkout", strings.Join(args, " "), err)
+		}
+	}
+	if out := env.said("check"); !strings.Contains(out, "is a clone of "+oldURL) || !strings.Contains(out, "csaw pull team") {
+		t.Errorf("check should say whose clone the checkout is and what puts it right:\n%s", out)
+	}
+	if out := env.said("check", "--json"); !strings.Contains(out, `"foreign_origin"`) {
+		t.Errorf("the JSON report should carry the checkout's origin:\n%s", out)
+	}
+	if out := env.said("status", "--json"); !strings.Contains(out, `"foreign_origin"`) {
+		t.Errorf("status --json should carry it too:\n%s", out)
+	}
+}

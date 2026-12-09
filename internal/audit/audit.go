@@ -481,6 +481,15 @@ var policyKeys = []string{"required_sources", "blocked_sources", "allowed_source
 func parsePolicy(content []byte) (Policy, error) {
 	var raw map[string]any
 	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &raw); err != nil {
+		// A file that is good YAML and not a set of named rules (a bare
+		// list, a line of text) gets its own message in place of the
+		// YAML library's about types.
+		var anything any
+		if yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &anything) == nil && anything != nil {
+			if _, named := anything.(map[string]any); !named {
+				return Policy{}, fmt.Errorf("a policy is a set of named rules (%s), and this file holds something else at its top level", strings.Join(policyKeys, ", "))
+			}
+		}
 		return Policy{}, err
 	}
 
@@ -589,6 +598,15 @@ func normalizePathPatterns(value any) ([]string, error) {
 		pattern = runtime.NormalizeRegistryPath(pattern)
 		if pattern == "" || pattern == "." {
 			return nil, errors.New("path pattern cannot be empty")
+		}
+		// Paths are counted from the project root. A leading slash, as
+		// .gitignore writes "at the root", matched nothing here, and the
+		// rule then passed every audit.
+		if strings.HasPrefix(pattern, "/") {
+			return nil, fmt.Errorf("%q starts with a slash. Paths here are counted from the project root already: write %q", pattern, strings.TrimLeft(pattern, "/"))
+		}
+		if pattern == ".." || strings.HasPrefix(pattern, "../") || strings.Contains(pattern, "/../") || strings.HasSuffix(pattern, "/..") {
+			return nil, fmt.Errorf("%q leads out of the project, where nothing is mounted", pattern)
 		}
 		if _, err := doublestar.PathMatch(pattern, ""); err != nil {
 			return nil, fmt.Errorf("invalid pattern %q: %w", pattern, err)

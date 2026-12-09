@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -57,6 +58,17 @@ version is wanted, and a newer one is an update on offer.
 				return err
 			}
 			attention := report.NeedsAttention()
+			// Files are compared with the source's checkout. One that is a
+			// clone of another repository makes every comparison with it
+			// beside the point, healthy or not.
+			foreign := report.ForeignCheckouts()
+			foreignErr := func() error {
+				names := make([]string, 0, len(foreign))
+				for _, source := range foreign {
+					names = append(names, source.Name)
+				}
+				return fmt.Errorf("csaw's checkout of %s is a clone of another repository, so what is mounted from it cannot be checked against its source", strings.Join(names, ", "))
+			}
 
 			if jsonOut {
 				content, err := report.JSON()
@@ -68,6 +80,9 @@ version is wanted, and a newer one is an update on offer.
 				}
 				if attention > 0 {
 					return fmt.Errorf("%d mounted file(s) need attention", attention)
+				}
+				if len(foreign) > 0 {
+					return foreignErr()
 				}
 				return nil
 			}
@@ -97,11 +112,17 @@ version is wanted, and a newer one is an update on offer.
 				}
 			}
 
+			for _, source := range foreign {
+				output.Warnf("%s", foreignCheckoutLine(source))
+			}
 			if attention > 0 {
 				fmt.Fprintln(out)
 				output.Warnf("%d unhealthy, %d healthy", attention, report.Summary.Mounted-attention)
 				printDriftHints(cmd, report)
 				return fmt.Errorf("%d mounted file(s) need attention", attention)
+			}
+			if len(foreign) > 0 {
+				return foreignErr()
 			}
 
 			output.Successf("%d files healthy", report.Summary.Mounted)
@@ -443,4 +464,11 @@ func writeDriftHints(cmd *cobra.Command, refreshable int, modified int, gone int
 	if modified > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Edited files:", "csaw diff <path> to review, csaw fork <path> --into <a source of yours> to keep the edit as your own variant, or csaw unmount <path> to drop it (edits are kept under .csaw-stash/modified/)"))
 	}
+}
+
+// foreignCheckoutLine says whose clone a source's checkout is, for status
+// and check.
+func foreignCheckoutLine(source inspect.SourceReport) string {
+	return fmt.Sprintf("csaw's checkout of %s is a clone of %s, not of %s, where the source is registered. csaw pull %s puts it right or says what is in the way",
+		source.Name, source.ForeignOrigin, source.URL, source.Name)
 }

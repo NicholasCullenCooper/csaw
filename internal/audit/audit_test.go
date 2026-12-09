@@ -1121,3 +1121,74 @@ func TestLoadPolicyTakesThePolicyOnlyFromAPlainFile(t *testing.T) {
 		}
 	}
 }
+
+// A blocked path written with a leading slash, as .gitignore writes "at
+// the root", matched nothing: the policy loaded, the rule passed every
+// audit, and the file it named stayed mounted.
+func TestLoadPolicyRefusesABlockedPathThatCanMatchNothing(t *testing.T) {
+	for pattern, want := range map[string]string{
+		"/AGENTS.md":     `write "AGENTS.md"`,
+		"/.claude/rules": `write ".claude/rules"`,
+		"../other":       "leads out of the project",
+		"a/../../b":      "leads out of the project",
+	} {
+		projectRoot := t.TempDir()
+		policyPath := filepath.Join(projectRoot, PolicyDirName, PolicyFileName)
+		if err := os.MkdirAll(filepath.Dir(policyPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(policyPath, []byte("blocked_paths: [\""+pattern+"\"]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, err := LoadPolicy(projectRoot)
+		if err == nil || !strings.Contains(err.Error(), "blocked_paths") || !strings.Contains(err.Error(), want) {
+			t.Errorf("LoadPolicy() with blocked_paths %q = %v, want it refused saying %q", pattern, err, want)
+		}
+	}
+
+	// A path that only looks like those is still a path in the project.
+	projectRoot := t.TempDir()
+	policyPath := filepath.Join(projectRoot, PolicyDirName, PolicyFileName)
+	if err := os.MkdirAll(filepath.Dir(policyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(policyPath, []byte("blocked_paths: [\"./AGENTS.md\", \".claude/rules/\", \"docs/..hidden\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policy, _, _, err := LoadPolicy(projectRoot)
+	if err != nil || len(policy.BlockedPaths) != 3 {
+		t.Errorf("LoadPolicy() = %v, %v, want three paths accepted", policy.BlockedPaths, err)
+	}
+}
+
+// A policy that is good YAML and not a set of named rules was refused in
+// the YAML library's words: "cannot unmarshal !!seq into map[string]interface {}".
+func TestLoadPolicySaysWhenTheFileIsNotASetOfRules(t *testing.T) {
+	for _, content := range []string{"- team\n- mine\n", "allowed_sources\n"} {
+		projectRoot := t.TempDir()
+		policyPath := filepath.Join(projectRoot, PolicyDirName, PolicyFileName)
+		if err := os.MkdirAll(filepath.Dir(policyPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(policyPath, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, err := LoadPolicy(projectRoot)
+		if err == nil || !strings.Contains(err.Error(), "a policy is a set of named rules") || strings.Contains(err.Error(), "unmarshal") {
+			t.Errorf("LoadPolicy() of %q = %v, want it to say what a policy is", content, err)
+		}
+	}
+
+	// A mistake inside a set of rules keeps the message that names it.
+	projectRoot := t.TempDir()
+	policyPath := filepath.Join(projectRoot, PolicyDirName, PolicyFileName)
+	if err := os.MkdirAll(filepath.Dir(policyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(policyPath, []byte("blocked_kinds: [hooks]\nblocked_kinds: [mcp]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := LoadPolicy(projectRoot); err == nil || !strings.Contains(err.Error(), "already defined") {
+		t.Errorf("LoadPolicy() of a policy with a key twice = %v, want the duplicate named", err)
+	}
+}
