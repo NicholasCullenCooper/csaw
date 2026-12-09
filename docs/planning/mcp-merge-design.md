@@ -5,7 +5,7 @@
 Architecture and design rationale for projecting MCP server configurations into target files csaw does not fully own (Codex `config.toml`, OpenCode `opencode.json`, GitHub Copilot CLI `mcp-config.json`, VS Code workspace `settings.json`). Captured 2026-05-26; updated when v0.9.0 shipped Codex support.
 
 **Status (v0.9.0):**
-- **Codex shipped** — `csaw mcp sync codex` works end-to-end with bounded-section approach, schema-based secret validation, conflict reporting, SHA-based drift detection on rollback. See `internal/mcpmerge/` and [the guide](../guide.md#mcp-servers).
+- **Codex shipped** — `csaw mcp sync codex` works end-to-end with bounded-section approach, schema-based secret validation, conflict reporting, and a checksum in the section itself, so `--apply` and `--remove` both leave a section that was edited by hand (the checksum was first kept in csaw's home, one record for all projects, which broke `--remove` in every project but the last). See `internal/mcpmerge/` and [the guide](../guide.md#mcp-servers).
 - **OpenCode / Copilot CLI / VS Code workspace** — pre-staged in this design but not yet wired. The bounded-section architecture applies to all of them; each needs a `MergeTarget` entry, format-specific marker bytes (`//` for JSONC, sentinel keys for plain JSON), and conflict-detection parsing. ~1 day per target when a real user reports friction.
 
 ## What problem this would solve

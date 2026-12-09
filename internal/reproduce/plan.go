@@ -210,8 +210,14 @@ func Plan(locked lock.File, roots []sources.CatalogSource, protected map[string]
 	}
 	placedAt := make(map[string][]string, len(selected))
 	merged := make(map[string]bool)
+	// A lock written before csaw left mcp/codex.toml to csaw mcp sync
+	// lists it as a mounted file. That lock is reproduced as written.
+	var asLocked mount.ProjectionOptions
+	if want, ok := lockedByPath[mount.CodexMCPFragment]; ok && want.SourcePath == mount.CodexMCPFragment {
+		asLocked.KeepCodexServerList = true
+	}
 	var entries []mount.SourceEntry
-	for _, entry := range mount.ExpandToolTargets(selected, tools) {
+	for _, entry := range mount.ExpandToolTargetsWith(selected, tools, asLocked) {
 		key := fileKey(entry.SourceName, entry.SourceRel)
 		if entry.MergeHooks {
 			merged[key] = true

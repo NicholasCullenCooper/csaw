@@ -21,13 +21,18 @@ import (
 // Renders cleanly for the CLI dry-run output.
 type Plan struct {
 	Target            MergeTarget
-	TargetPath        string   // absolute path
-	TargetExists      bool     // does the target file currently exist on disk?
-	HasManagedSection bool     // is there already a csaw-managed section to replace?
-	UserOwnedServers  []string // mcp_servers.* names found OUTSIDE the managed section
-	Fragment          Fragment
-	Conflicts         []Conflict  // entries to skip because the user already has same name
-	WillApply         []MCPServer // entries that will actually be merged
+	TargetPath        string // absolute path
+	TargetExists      bool   // does the target file currently exist on disk?
+	HasManagedSection bool   // is there already a csaw-managed section to replace?
+	// SectionEdited reports that the section there was changed by hand
+	// since csaw wrote it. Apply replaces it only with Force.
+	SectionEdited bool
+	// Force lets Apply replace a section that was edited by hand.
+	Force            bool
+	UserOwnedServers []string // mcp_servers.* names found OUTSIDE the managed section
+	Fragment         Fragment
+	Conflicts        []Conflict  // entries to skip because the user already has same name
+	WillApply        []MCPServer // entries that will actually be merged
 }
 
 // Conflict describes a server entry csaw will NOT write because the user
@@ -45,6 +50,9 @@ type Result struct {
 	Added       []string
 	Removed     []string
 	Skipped     []Conflict
+	// Edited reports that the section Remove took out had been edited by
+	// hand, which it does only when forced.
+	Edited bool
 }
 
 // PlanMerge dry-runs the merge: reads the target file (if it exists),
@@ -90,14 +98,15 @@ func PlanMerge(target MergeTarget, projectRoot string, fragment Fragment) (Plan,
 	if plan.TargetExists {
 		// Find existing managed section so we can exclude it from the
 		// "user's existing servers" check.
-		start, end, found, err := FindManagedSection(content, target)
+		section, err := InspectSection(content, target)
 		if err != nil {
 			return plan, err
 		}
-		plan.HasManagedSection = found
-		if found {
-			userContent = append([]byte{}, content[:start]...)
-			userContent = append(userContent, content[end:]...)
+		plan.HasManagedSection = section.Found
+		plan.SectionEdited = section.Edited
+		if section.Found {
+			userContent = append([]byte{}, content[:section.Start]...)
+			userContent = append(userContent, content[section.End:]...)
 		} else {
 			userContent = content
 		}
@@ -143,6 +152,11 @@ func PlanMerge(target MergeTarget, projectRoot string, fragment Fragment) (Plan,
 // user has already opted in by passing --apply at the CLI.
 func Apply(plan Plan, stateDir string) (Result, error) {
 	res := Result{TargetPath: plan.TargetPath}
+	// The section is csaw's to rewrite, and nothing keeps what it held:
+	// an edit made inside it would be gone without a word.
+	if plan.SectionEdited && !plan.Force {
+		return res, fmt.Errorf("the csaw-managed section in %s was edited by hand since csaw wrote it, and --apply replaces it with the source's servers. Move what you want to keep outside the section (a server of your own goes above it), or re-run with --force to replace it as it is. Nothing was changed", plan.Target.ProjectPath)
+	}
 
 	// Read existing content (may not exist).
 	var existing []byte
@@ -171,12 +185,10 @@ func Apply(plan Plan, stateDir string) (Result, error) {
 		return res, err
 	}
 
-	// Persist state manifest for rollback drift detection.
-	if err := writeManifest(stateDir, plan); err != nil {
-		// Don't unwind the write — manifest write failure shouldn't
-		// re-corrupt the target. Surface as a non-fatal warning.
-		return res, fmt.Errorf("merge applied but state manifest write failed: %w (rollback drift detection will be unreliable)", err)
-	}
+	// The section says what csaw wrote. An earlier csaw kept that in its
+	// home instead, one record for every project: drop one that is about
+	// this file, which the new section has outdated.
+	dropLegacyManifest(stateDir, plan.Target, plan.TargetPath)
 
 	for _, s := range plan.WillApply {
 		res.Added = append(res.Added, s.Name)
@@ -185,12 +197,22 @@ func Apply(plan Plan, stateDir string) (Result, error) {
 	return res, nil
 }
 
-// Remove undoes a previous Apply: locates the bounded section, verifies its
-// hash matches the manifest (drift check), and rewrites the target file
-// without the section. Returns error if the managed-section content has
-// drifted from what csaw wrote (user edited inside the bounds) — caller
-// must decide whether to override.
+// RemoveOptions says how far Remove may go.
+type RemoveOptions struct {
+	// Force removes a section that was edited by hand since csaw wrote it.
+	Force bool
+}
+
+// Remove undoes a previous Apply: locates the bounded section, checks that
+// it is still what csaw wrote, and rewrites the target file without it. A
+// section that was edited inside its bounds is left alone.
 func Remove(target MergeTarget, projectRoot string, stateDir string) (Result, error) {
+	return RemoveWithOptions(target, projectRoot, stateDir, RemoveOptions{})
+}
+
+// RemoveWithOptions is Remove, taking the section out even when it was
+// edited if options.Force is set.
+func RemoveWithOptions(target MergeTarget, projectRoot string, stateDir string, options RemoveOptions) (Result, error) {
 	targetPath, err := workspace.ProjectPath(projectRoot, filepath.ToSlash(target.ProjectPath))
 	if err != nil {
 		return Result{}, err
@@ -206,29 +228,32 @@ func Remove(target MergeTarget, projectRoot string, stateDir string) (Result, er
 	}
 	res.BytesBefore = len(content)
 
-	start, end, found, err := FindManagedSection(content, target)
+	section, err := InspectSection(content, target)
 	if err != nil {
 		return res, err
 	}
-	if !found {
+	if !section.Found {
 		return res, fmt.Errorf("no csaw-managed section found in %s — nothing to remove", targetPath)
 	}
+	start, end := section.Start, section.End
 
-	section := content[start:end]
-
-	// Drift check against manifest.
-	manifest, err := readManifest(stateDir, target)
-	if err == nil {
-		actualHash := sha256.Sum256(section)
-		if hex.EncodeToString(actualHash[:]) != manifest.SectionSHA256 {
-			return res, fmt.Errorf("csaw-managed section in %s has been modified since csaw wrote it (SHA mismatch) — refusing to remove. Inspect the section, then re-run with --force to remove anyway", targetPath)
-		}
-		for _, name := range manifest.Servers {
-			res.Removed = append(res.Removed, name)
+	// A section csaw writes now carries its own checksum. One from an
+	// earlier csaw does not: that csaw kept the checksum in its home, in
+	// one record for all projects, so the record counts only when it is
+	// about this file. Without either there is nothing to compare with,
+	// and the section is taken out.
+	edited := section.Edited
+	if !section.Checked {
+		if manifest, err := readManifest(stateDir, target); err == nil && runtime.PathsEqual(manifest.TargetPath, targetPath) {
+			actualHash := sha256.Sum256(content[start:end])
+			edited = hex.EncodeToString(actualHash[:]) != manifest.SectionSHA256
 		}
 	}
-	// Manifest absent is non-fatal: removal still works, drift just can't
-	// be detected. Common after fresh clone or csaw home wipe.
+	if edited && !options.Force {
+		return res, fmt.Errorf("the csaw-managed section in %s was edited by hand since csaw wrote it, and removing it would lose the edit. Move what you want to keep outside the section, or re-run with --force to remove it as it is. Nothing was changed", target.ProjectPath)
+	}
+	res.Edited = edited
+	res.Removed = section.Servers
 
 	// Strip preceding separator whitespace that Apply added. If start-2..start
 	// is "\n\n", that's the blank-line separator we inserted between user
@@ -253,8 +278,7 @@ func Remove(target MergeTarget, projectRoot string, stateDir string) (Result, er
 		return res, err
 	}
 
-	// Best-effort manifest cleanup.
-	_ = os.Remove(manifestPath(stateDir, target))
+	dropLegacyManifest(stateDir, target, targetPath)
 
 	return res, nil
 }
@@ -304,8 +328,12 @@ func atomicWrite(path string, content []byte) error {
 
 // --- state manifest ---
 
-// Manifest is the on-disk record of what csaw wrote into a target file.
-// Used by Remove to detect post-write drift.
+// Manifest is the record an earlier csaw kept, in its home, of what it
+// wrote into a target file. There was one per tool, not per project, so
+// the second project to get a section took the record over and the first
+// could no longer have its section removed. csaw no longer writes it: the
+// section carries its own checksum. It is still read for a section that
+// has none.
 type Manifest struct {
 	TargetName    string    `json:"target_name"`
 	TargetPath    string    `json:"target_path"`
@@ -319,33 +347,12 @@ func manifestPath(stateDir string, target MergeTarget) string {
 	return filepath.Join(stateDir, "mcpmerge-"+target.Name+".json")
 }
 
-func writeManifest(stateDir string, plan Plan) error {
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return err
+// dropLegacyManifest removes an earlier csaw's record when it is about
+// targetPath. One about another project's file is that project's.
+func dropLegacyManifest(stateDir string, target MergeTarget, targetPath string) {
+	if manifest, err := readManifest(stateDir, target); err == nil && runtime.PathsEqual(manifest.TargetPath, targetPath) {
+		_ = os.Remove(manifestPath(stateDir, target))
 	}
-
-	// Recompute the rendered section SHA on the freshly-rendered bytes.
-	rendered := RenderManagedSection(plan.WillApply, plan.Target, plan.Fragment.SourceName)
-	sum := sha256.Sum256(rendered)
-
-	names := make([]string, len(plan.WillApply))
-	for i, s := range plan.WillApply {
-		names[i] = s.Name
-	}
-
-	m := Manifest{
-		TargetName:    plan.Target.Name,
-		TargetPath:    plan.TargetPath,
-		SourceName:    plan.Fragment.SourceName,
-		Servers:       names,
-		SectionSHA256: hex.EncodeToString(sum[:]),
-		WrittenAt:     time.Now().UTC(),
-	}
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	return runtime.WriteFileAtomic(manifestPath(stateDir, plan.Target), data, 0o644)
 }
 
 func readManifest(stateDir string, target MergeTarget) (Manifest, error) {
@@ -366,4 +373,56 @@ func stringSet(items []string) map[string]bool {
 		set[it] = true
 	}
 	return set
+}
+
+// Merged is the csaw-managed section found in one tool's file in a project.
+type Merged struct {
+	Target  MergeTarget
+	Section Section
+	// Err is set when the file has the start of a section and no end, so
+	// what the section holds cannot be told.
+	Err error
+}
+
+// FindMerged looks in a project for the sections csaw mcp sync wrote. They
+// are not mounted files: no mount record or lock lists them, so a command
+// that reports what a project takes from its sources asks here. A target
+// file that is missing, or is a link, holds no section of csaw's.
+func FindMerged(projectRoot string) []Merged {
+	var merged []Merged
+	for _, target := range KnownMergeTargets {
+		targetPath, err := workspace.ProjectPath(projectRoot, filepath.ToSlash(target.ProjectPath))
+		if err != nil {
+			continue
+		}
+		content, err := runtime.ReadFileNoLink(targetPath)
+		if err != nil {
+			continue
+		}
+		section, err := InspectSection(content, target)
+		if err != nil {
+			merged = append(merged, Merged{Target: target, Err: err})
+			continue
+		}
+		if section.Found {
+			merged = append(merged, Merged{Target: target, Section: section})
+		}
+	}
+	return merged
+}
+
+// Summary says what a section holds in a few words: "2 servers from team".
+func (m Merged) Summary() string {
+	if m.Err != nil {
+		return "a csaw-managed section with no end marker"
+	}
+	servers := "servers"
+	if len(m.Section.Servers) == 1 {
+		servers = "server"
+	}
+	from := ""
+	if m.Section.Source != "" {
+		from = " from " + m.Section.Source
+	}
+	return fmt.Sprintf("%d %s%s", len(m.Section.Servers), servers, from)
 }

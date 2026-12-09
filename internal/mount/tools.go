@@ -677,6 +677,24 @@ func isRuleEntry(entry SourceEntry) bool {
 //
 // With no tools, entries are returned after MCP and ignore projection only.
 func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
+	return ExpandToolTargetsWith(entries, tools, ProjectionOptions{})
+}
+
+// ProjectionOptions adjusts the projection for a caller that is not
+// mounting a profile afresh.
+type ProjectionOptions struct {
+	// KeepCodexServerList mounts mcp/codex.toml as a file at that path, as
+	// csaw did before it left the file to csaw mcp sync. A lock written
+	// then lists the file, and is reproduced as it was written.
+	KeepCodexServerList bool
+}
+
+// ExpandToolTargetsWith is ExpandToolTargets with options.
+func ExpandToolTargetsWith(entries []SourceEntry, tools []ToolSpec, options ProjectionOptions) []SourceEntry {
+	var mergeInputs []string
+	if !options.KeepCodexServerList {
+		entries, mergeInputs = withoutMCPMergeInputs(entries)
+	}
 	entries = expandMCPTargets(entries)
 	entries = expandIgnoreTargets(entries)
 	if len(tools) == 0 {
@@ -782,7 +800,49 @@ func ExpandToolTargets(entries []SourceEntry, tools []ToolSpec) []SourceEntry {
 		}
 	}
 
+	for _, tool := range tools {
+		if tool.Name != CodexMCPTool {
+			continue
+		}
+		for _, source := range mergeInputs {
+			expanded = append(expanded, SourceEntry{SourceName: source, Notes: []string{fmt.Sprintf(
+				"MCP servers for Codex (%s in %s) are not mounted as a file: Codex keeps them in %s among its other settings. To merge them in: csaw mcp sync codex --from %s --apply",
+				CodexMCPFragment, source, CodexMCPPath, source)}})
+		}
+	}
+
 	return expanded
+}
+
+// A source lists the MCP servers it has for Codex in mcp/codex.toml. Codex
+// reads no such file: it keeps its servers in .codex/config.toml, beside
+// the user's own settings, and csaw mcp sync merges them into a marked
+// section there.
+const (
+	CodexMCPTool     = "codex"
+	CodexMCPFragment = "mcp/codex.toml"
+	CodexMCPPath     = ".codex/config.toml"
+)
+
+// withoutMCPMergeInputs takes the Codex server list out of what is
+// mounted. As a file it landed at mcp/codex.toml in the project, where
+// nothing reads it. It returns the sources that have one, in the order
+// they came.
+func withoutMCPMergeInputs(entries []SourceEntry) ([]SourceEntry, []string) {
+	var kept []SourceEntry
+	var sources []string
+	seen := make(map[string]bool)
+	for _, entry := range entries {
+		if filepath.ToSlash(entry.RelativePath) != CodexMCPFragment {
+			kept = append(kept, entry)
+			continue
+		}
+		if !seen[entry.SourceName] {
+			seen[entry.SourceName] = true
+			sources = append(sources, entry.SourceName)
+		}
+	}
+	return kept, sources
 }
 
 // unreadKindLabels names each projected kind in user-facing notes.
@@ -944,6 +1004,10 @@ func KindOfProjectPath(rel string) Kind {
 		if rel == target.ProjectPath {
 			return KindMCP
 		}
+	}
+	// csaw writes into Codex's settings file only to merge MCP servers.
+	if rel == CodexMCPPath {
+		return KindMCP
 	}
 	base := filepath.Base(rel)
 	if base == "mcp.json" || base == ".mcp.json" {

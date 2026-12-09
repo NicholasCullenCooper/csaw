@@ -152,6 +152,7 @@ Where files land:
 | `hooks/hooks.json` | merged into `.claude/settings.local.json` | merged into `.codex/hooks.json` |
 | `hooks/scripts/*` | `.claude/hooks/scripts/` | `.codex/hooks/scripts/` |
 | `mcp/claude-code.json` | `.mcp.json` | none; see [MCP servers](#mcp-servers) |
+| `mcp/codex.toml` | none | merged into `.codex/config.toml` by `csaw mcp sync codex`; see [MCP servers](#mcp-servers) |
 
 Folders below `rules/` and `agents/` are kept: `rules/backend/style.md` lands at `.claude/rules/backend/style.md`, so a source can sort its rules by area and have a `style.md` in each. Claude Code reads both folders through their subfolders.
 
@@ -518,7 +519,11 @@ csaw mcp sync codex --from team --apply    # write a marked section at the end o
 csaw mcp sync codex --remove               # remove that section
 ```
 
-`csaw mcp sync` runs separately from `csaw use` and `unmount`. It refuses literal secrets in token, key, or password fields. Give Codex the name of the environment variable instead: `env_vars = ["GITHUB_TOKEN"]` passes it to a command, and `bearer_token_env_var = "GITHUB_TOKEN"` gives an HTTP server its token. Codex hands an `env` value to the server exactly as written, so `"$GITHUB_TOKEN"` there is that text and not the variable; csaw warns when a fragment has one. Codex reads a project's `.codex/config.toml` only in trusted projects.
+`csaw mcp sync` runs separately from `csaw use` and `unmount`: a mount does not write `mcp/codex.toml` into the project, and tells you to run the merge when Codex is among your tools; a full unmount leaves the section and says so. The lock does not list the merged servers, so `csaw sync` does not reproduce them and each person runs the merge. `csaw status` shows them, and `csaw audit` counts them as `mcp` from their source, so a policy's `blocked_kinds`, `required_kinds`, `allowed_sources`, and `blocked_sources` apply to them.
+
+The section is csaw's: the next `--apply` rewrites it and `--remove` deletes it. It carries a checksum of what csaw wrote, and if you have edited inside it both commands stop and leave the file alone; `--force` goes ahead. Put a server of your own outside the section, where csaw never writes. A server of yours with the name of one in the source wins, and csaw skips the source's.
+
+It refuses literal secrets in token, key, or password fields. Give Codex the name of the environment variable instead: `env_vars = ["GITHUB_TOKEN"]` passes it to a command, and `bearer_token_env_var = "GITHUB_TOKEN"` gives an HTTP server its token. Codex hands an `env` value to the server exactly as written, so `"$GITHUB_TOKEN"` there is that text and not the variable; csaw warns when a fragment has one. Codex reads a project's `.codex/config.toml` only in trusted projects.
 
 ## Bring in an external catalog safely
 

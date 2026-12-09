@@ -356,6 +356,14 @@ shows as the - lines.`,
 						if err := refuseForeignRecord(entry); err != nil {
 							return err
 						}
+						// A file csaw writes itself (CLAUDE.md, so that
+						// Claude Code loads AGENTS.md) is no copy of the
+						// source file its record names, and a diff of the
+						// two read as if updating would replace it.
+						if entry.Generated {
+							output.Infof("%s is written by csaw, not copied from a file in the source, so there is nothing to compare it with. csaw check says whether it is still what csaw wrote", target)
+							return nil
+						}
 						resolvedTarget = entry.SourcePath
 						found = true
 						break

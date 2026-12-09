@@ -339,3 +339,48 @@ func TestPlanCallsHooksThatDoNotGiveTheLockedPathChanged(t *testing.T) {
 		t.Fatalf("error %q should say the hooks file is not the locked content", err.Error())
 	}
 }
+
+// csaw used to mount a source's list of MCP servers for Codex as a file at
+// mcp/codex.toml, and a lock written then lists it. Now that the file is
+// left to csaw mcp sync, such a lock is still reproduced as written: a
+// teammate on the newer csaw was told the lock "was written from files
+// that were not committed".
+func TestPlanReproducesALockThatListsTheCodexServerList(t *testing.T) {
+	root := writeSource(t, map[string]string{"AGENTS.md": "instructions", "mcp/codex.toml": "[mcp_servers.docs]\ncommand = \"docs-server\"\n"})
+	catalog := []sources.CatalogSource{{Name: "team", Root: root}}
+
+	all, err := mount.EnumerateSourceEntries(catalog[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs, err := mount.ToolsByName([]string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := mount.PlannedState(mount.ExpandToolTargetsWith(all, specs, mount.ProjectionOptions{KeepCodexServerList: true}), mount.ModeCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned.Tools = []string{"codex"}
+	earlier, err := lock.FromState(planned, map[string]lock.SourceInfo{"team": {Kind: "remote", URL: "git@example.com:org/team.git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entries, _, err := Plan(earlier, catalog, nil)
+	if err != nil {
+		t.Fatalf("Plan() of a lock that lists mcp/codex.toml = %v", err)
+	}
+	if got := paths(entries); !reflect.DeepEqual(got, []string{"AGENTS.md", "mcp/codex.toml"}) {
+		t.Fatalf("Plan() = %v, want the lock's two files", got)
+	}
+
+	// A lock written now does not list the file, and none is mounted.
+	entries, _, err = Plan(lockFor(t, "team", root, []string{"codex"}, everything), catalog, nil)
+	if err != nil {
+		t.Fatalf("Plan() = %v", err)
+	}
+	if got := paths(entries); !reflect.DeepEqual(got, []string{"AGENTS.md"}) {
+		t.Fatalf("Plan() = %v, want AGENTS.md alone", got)
+	}
+}

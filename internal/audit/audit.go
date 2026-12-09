@@ -18,6 +18,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -234,6 +235,9 @@ func Run(projectRoot string, paths runtime.Paths) (Report, error) {
 	report.checkMountHealth(statuses, settled)
 	report.checkSkills(statuses)
 	report.Findings = append(report.Findings, lockReport.Findings...)
+	// MCP servers merged into a tool's own settings file are context from
+	// a source like any mounted file, and the rules apply to them.
+	statuses = append(statuses[:len(statuses):len(statuses)], report.checkMergedMCP(projectRoot)...)
 	if policyFound {
 		// A source is described by what was recorded when its files were
 		// mounted; sources as configured now fill in for anything older.
@@ -706,6 +710,54 @@ func (r *Report) checkMountHealth(statuses []drift.Status, lockSettles bool) {
 	}
 }
 
+// checkMergedMCP reports the MCP servers csaw mcp sync merged into a
+// tool's settings file. No mount record or lock lists them, so without
+// this an audit passed over servers csaw itself had put there, and a
+// policy that blocks MCP, or allows only some sources, said nothing. It
+// returns each section as an active entry for the policy checks.
+func (r *Report) checkMergedMCP(projectRoot string) []drift.Status {
+	var active []drift.Status
+	for _, merged := range mcpmerge.FindMerged(projectRoot) {
+		rel := merged.Target.ProjectPath
+		if merged.Err != nil {
+			r.add(Finding{
+				ID:       "mcp.merged.edited",
+				Severity: SeverityWarn,
+				Message:  fmt.Sprintf("%s has the start of a csaw-managed section and no end, so csaw cannot tell which MCP servers it holds", rel),
+				Path:     rel,
+				Kind:     string(mount.KindMCP),
+			})
+			continue
+		}
+		source := merged.Section.Source
+		if source == "" {
+			source = "unknown"
+		}
+		r.add(Finding{
+			ID:       "mcp.merged",
+			Severity: SeverityOK,
+			Message:  fmt.Sprintf("%s merged into %s by csaw mcp sync", merged.Summary(), rel),
+			Path:     rel,
+			Source:   source,
+			Kind:     string(mount.KindMCP),
+			Detail:   strings.Join(merged.Section.Servers, ", "),
+		})
+		if merged.Section.Edited {
+			r.add(Finding{
+				ID:       "mcp.merged.edited",
+				Severity: SeverityWarn,
+				Message:  fmt.Sprintf("the csaw-managed section in %s was edited by hand, so it is not what source %q gave", rel, source),
+				Path:     rel,
+				Source:   source,
+				Kind:     string(mount.KindMCP),
+				Detail:   fmt.Sprintf("csaw mcp sync %s --from %s --apply --force writes the source's servers again; a server of your own goes outside the section", merged.Target.Name, source),
+			})
+		}
+		active = append(active, drift.Status{Healthy: true, RelativePath: rel, SourceName: source, Merge: true})
+	}
+	return active
+}
+
 // checkSkills validates every mounted skill directory name and SKILL.md
 // frontmatter name against the Agent Skills rules, catching hand-placed
 // skills csaw did not mount as well as mounted ones.
@@ -1097,23 +1149,29 @@ func (r *Report) checkBlockedKinds(kinds []mount.Kind, statuses []drift.Status) 
 		blocked[kind] = true
 	}
 
+	// One finding per kind, as before, now saying where the kind is.
 	var active []mount.Kind
-	seen := map[mount.Kind]bool{}
+	where := map[mount.Kind][]string{}
 	for _, status := range statuses {
 		if !status.Healthy {
 			continue
 		}
 		kind := mount.KindOfProjectPath(status.RelativePath)
-		if !blocked[kind] || seen[kind] {
+		if !blocked[kind] {
 			continue
 		}
-		seen[kind] = true
-		active = append(active, kind)
+		if len(where[kind]) == 0 {
+			active = append(active, kind)
+		}
+		where[kind] = append(where[kind], status.RelativePath)
+	}
+	for _, kind := range active {
 		r.add(Finding{
 			ID:       "kind.blocked.active",
 			Severity: SeverityError,
 			Message:  fmt.Sprintf("blocked kind %q is active", mount.KindLabel(kind)),
 			Kind:     string(kind),
+			Detail:   firstFew(where[kind], 3),
 		})
 	}
 

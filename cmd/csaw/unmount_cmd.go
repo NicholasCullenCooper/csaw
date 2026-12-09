@@ -10,6 +10,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/inspect"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
@@ -42,6 +43,9 @@ func newUnmountCommand() *cobra.Command {
 				reportNotRestored(projectRoot, result)
 				reportUnrecordedStash(projectRoot)
 				syncLockAfterUnmount(projectRoot, false)
+				if len(args) == 0 {
+					reportMergedMCP(projectRoot)
+				}
 				return nil
 			}
 
@@ -52,9 +56,22 @@ func newUnmountCommand() *cobra.Command {
 			reportNotRestored(projectRoot, result)
 			reportUnrecordedStash(projectRoot)
 			syncLockAfterUnmount(projectRoot, true)
+			if len(args) == 0 {
+				reportMergedMCP(projectRoot)
+			}
 			fmt.Printf("\n  %s\n", tui.HintLine("Remount:", "csaw mount --restore"))
 			return nil
 		},
+	}
+}
+
+// reportMergedMCP says what a full unmount leaves in a tool's settings
+// file. csaw mcp sync put it there and is what takes it out: the file is
+// the user's, and unmount only removes what a mount wrote.
+func reportMergedMCP(projectRoot string) {
+	for _, merged := range mcpmerge.FindMerged(projectRoot) {
+		output.Infof("%s still has %s that csaw mcp sync merged in; csaw mcp sync %s --remove takes them out",
+			merged.Target.ProjectPath, merged.Summary(), merged.Target.Name)
 	}
 }
 

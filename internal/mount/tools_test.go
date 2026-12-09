@@ -918,3 +918,68 @@ func TestRegistryPathForReversesTheProjection(t *testing.T) {
 		t.Errorf("RegistryPathFor(.mcp.json) = %q", got)
 	}
 }
+
+// A source's list of MCP servers for Codex landed at mcp/codex.toml in the
+// project, where nothing reads it, and nothing said how the servers reach
+// Codex.
+func TestExpandToolTargetsLeavesTheCodexServerListToMCPSync(t *testing.T) {
+	entries := []SourceEntry{
+		{SourceName: "team", RelativePath: "AGENTS.md", SourceRel: "AGENTS.md"},
+		{SourceName: "team", RelativePath: "mcp/codex.toml", SourceRel: "mcp/codex.toml"},
+		{SourceName: "team", RelativePath: "mcp/claude-code.json", SourceRel: "mcp/claude-code.json"},
+	}
+	placed := func(expanded []SourceEntry) (paths []string, notes []string) {
+		for _, entry := range expanded {
+			if entry.RelativePath != "" {
+				paths = append(paths, entry.RelativePath)
+			}
+			notes = append(notes, entry.Notes...)
+		}
+		return paths, notes
+	}
+	has := func(items []string, want string) bool {
+		for _, item := range items {
+			if strings.Contains(item, want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	codex, err := ToolsByName([]string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, notes := placed(ExpandToolTargets(entries, codex))
+	if has(paths, "mcp/codex.toml") {
+		t.Errorf("mcp/codex.toml is mounted as a file: %v", paths)
+	}
+	if !has(paths, ".mcp.json") {
+		t.Errorf("the Claude Code server file should still be placed: %v", paths)
+	}
+	if !has(notes, "csaw mcp sync codex --from team --apply") {
+		t.Errorf("with Codex in use the notes should say how the servers reach it: %v", notes)
+	}
+
+	claude, err := ToolsByName([]string{"claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, notes = placed(ExpandToolTargets(entries, claude))
+	if has(paths, "mcp/codex.toml") || has(notes, "mcp sync") {
+		t.Errorf("without Codex the file is neither mounted nor mentioned: %v %v", paths, notes)
+	}
+	if paths, _ = placed(ExpandToolTargets(entries, nil)); has(paths, "mcp/codex.toml") {
+		t.Errorf("with no tools the file is still not one to mount: %v", paths)
+	}
+
+	// An earlier lock that lists the file is reproduced as written.
+	paths, notes = placed(ExpandToolTargetsWith(entries, codex, ProjectionOptions{KeepCodexServerList: true}))
+	if !has(paths, "mcp/codex.toml") || has(notes, "mcp sync") {
+		t.Errorf("kept for an earlier lock, the file is mounted and not called unmounted: %v %v", paths, notes)
+	}
+
+	if KindOfProjectPath(".codex/config.toml") != KindMCP {
+		t.Errorf("what csaw merges into .codex/config.toml is MCP, got %q", KindOfProjectPath(".codex/config.toml"))
+	}
+}

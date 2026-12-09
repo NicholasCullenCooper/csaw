@@ -58,8 +58,13 @@ Supported targets:
 Examples:
   csaw mcp sync codex --from team                     # dry-run: show what would change
   csaw mcp sync codex --from team --apply             # write the merge
-  csaw mcp sync codex --remove                        # roll back (refuses if user edited inside the section)
-  csaw mcp sync codex --remove --force                # roll back, ignoring drift detection
+  csaw mcp sync codex --remove                        # take the section out again
+  csaw mcp sync codex --remove --force                # take it out even though it was edited by hand
+
+The section carries a checksum of what csaw wrote. When someone has edited
+inside it, --apply and --remove leave the file as it is and say so, since
+either would lose the edit; --force goes ahead. Servers of your own belong
+outside the section, where csaw never writes.
 
 Source fragments live at <source>/mcp/<fragment-name>. For codex, the
 fragment is mcp/codex.toml — a TOML file containing one or more
@@ -104,6 +109,9 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 				}
 				return runRemove(cmd, target, projectRoot, stateDir, force)
 			}
+			if force && !apply {
+				return fmt.Errorf("--force goes with --apply or --remove: it replaces or removes a section that was edited by hand")
+			}
 
 			// --apply or dry-run path: needs source.
 			if fromSource == "" {
@@ -116,7 +124,12 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 			}
 			source, err := manager.Get(fromSource)
 			if err != nil {
-				return fmt.Errorf("source %q not configured: %w", fromSource, err)
+				return err
+			}
+			// The servers are read from csaw's checkout of the source. One
+			// that is a clone of another repository is not that source.
+			if err := refuseForeignCheckouts(manager, []string{fromSource}); err != nil {
+				return err
 			}
 			fragPath := filepath.Join(source.CheckoutPath(paths), "mcp", target.FragmentName)
 			// What the fragment says is merged into the project, so it
@@ -146,6 +159,7 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 				return nil
 			}
 
+			plan.Force = force
 			res, err := mcpmerge.Apply(plan, stateDir)
 			if err != nil {
 				return err
@@ -157,24 +171,17 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 	cmd.Flags().StringVar(&fromSource, "from", "", "csaw source to read the MCP fragment from")
 	cmd.Flags().BoolVar(&apply, "apply", false, "actually write the merge (default is dry-run)")
 	cmd.Flags().BoolVar(&remove, "remove", false, "remove csaw-managed section from target file")
-	cmd.Flags().BoolVar(&force, "force", false, "with --remove: override drift detection if user has edited the managed section")
+	cmd.Flags().BoolVar(&force, "force", false, "with --apply or --remove: replace or remove csaw's section even though it was edited by hand")
 	return cmd
 }
 
 func runRemove(cmd *cobra.Command, target mcpmerge.MergeTarget, projectRoot, stateDir string, force bool) error {
-	res, err := mcpmerge.Remove(target, projectRoot, stateDir)
+	res, err := mcpmerge.RemoveWithOptions(target, projectRoot, stateDir, mcpmerge.RemoveOptions{Force: force})
 	if err != nil {
-		if !force {
-			return err
-		}
-		// Force path: re-read, strip section regardless of drift. Implemented
-		// here rather than in mcpmerge to keep the safe API safe.
-		// (Drift override is rare; if it becomes common, promote to package.)
-		fmt.Fprintf(cmd.ErrOrStderr(), "  %s --force: ignoring drift detection\n", output.Faint("⚠"))
-		// We can't easily force from here without re-implementing — for the
-		// MVP, document that --force isn't wired yet and surface the original
-		// error so the user understands the state. Recovery is a manual edit.
-		return fmt.Errorf("%w\n(--force not yet wired in MVP; inspect the section manually and remove it by hand if needed)", err)
+		return err
+	}
+	if res.Edited {
+		output.Warnf("the section had been edited by hand; --force removed it as it was")
 	}
 	output.Successf("removed csaw-managed section from %s (%d → %d bytes)", trimProjectPath(res.TargetPath, projectRoot), res.BytesBefore, res.BytesAfter)
 	for _, name := range res.Removed {
@@ -194,6 +201,9 @@ func renderPlan(cmd *cobra.Command, plan mcpmerge.Plan, willApply bool) {
 		extra := ""
 		if plan.HasManagedSection {
 			extra = " (has existing csaw-managed section — will replace)"
+		}
+		if plan.SectionEdited {
+			extra = " (has a csaw-managed section that was edited by hand since csaw wrote it — --apply replaces it only with --force)"
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "  target exists%s\n", extra)
 	}

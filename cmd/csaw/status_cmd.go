@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/inspect"
+	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
@@ -101,6 +102,14 @@ whether any mounted file needs a look.
 			}
 			if line := lockStatusLine(report); line != "" {
 				label("lock:", line)
+			}
+			// Not mounted files, so no count above includes them.
+			for _, merged := range mcpmerge.FindMerged(report.ProjectRoot) {
+				line := fmt.Sprintf("%s, merged into %s", merged.Summary(), merged.Target.ProjectPath)
+				if merged.Section.Edited {
+					line += output.Warn(" · edited by hand")
+				}
+				label(merged.Target.Name+" mcp:", line+output.Faint(fmt.Sprintf(" (csaw mcp sync %s)", merged.Target.Name)))
 			}
 			if line := driftStatusLine(report); line != "" {
 				label("drift:", output.Warn(line))
