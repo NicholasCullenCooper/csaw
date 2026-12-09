@@ -58,10 +58,14 @@ func newPullCommand() *cobra.Command {
 				hasErrors = true
 				var dirtyErr *sources.DirtySourceError
 				var divErr *sources.DivergedSourceError
+				var unreadable sources.UnreadableSource
 				if errors.As(r.Err, &dirtyErr) {
 					output.Warnf("%s has uncommitted changes (use --stash)", r.Source)
 				} else if errors.As(r.Err, &divErr) {
 					sayDiverged(cmd, divErr)
+				} else if errors.As(r.Err, &unreadable) {
+					// It names its source itself.
+					output.Errorf("%v", r.Err)
 				} else {
 					output.Errorf("%s: %v", r.Source, r.Err)
 				}

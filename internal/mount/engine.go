@@ -72,6 +72,17 @@ type Result struct {
 	// Notes say what an update that made hooks again from their source
 	// left out, and why.
 	Notes []string
+	// NotBridged lists the generated files this run did not write because
+	// the file each one loads was left as it is.
+	NotBridged []Unbridged
+}
+
+// Unbridged is a generated file csaw did not write, the file it would have
+// loaded, and the source both come from.
+type Unbridged struct {
+	RelativePath string
+	Loads        string
+	SourceName   string
 }
 
 // recordChanges reports whether placing next where prior is recorded puts
@@ -304,6 +315,11 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 		return result, err
 	}
 
+	// A bridge is decided after the file it loads, whatever order the
+	// entries came in. left holds the paths this run left as they were.
+	entries = bridgesLast(entries)
+	left := map[string]bool{}
+
 	// Every file that goes where nothing is now is recorded in one write.
 	// A path that holds something is recorded in the loop, once it has
 	// been cleared: recording it sooner would call the project's own file
@@ -343,6 +359,16 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
 		if err != nil {
 			return result, err
+		}
+		if loads := entry.Loads(); loads != "" && left[loads] {
+			// The file this one loads was left as it is, so the bridge
+			// would load that file and be recorded as its source's
+			// instructions. One an earlier mount wrote is not taken out
+			// here: it goes through the loop like any file in place.
+			if prior, recorded := mountedEntryAt(currentState, entry.RelativePath); !recorded || prior.Pending {
+				result.NotBridged = append(result.NotBridged, Unbridged{RelativePath: entry.RelativePath, Loads: loads, SourceName: entry.SourceName})
+				continue
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return result, err
@@ -485,6 +511,7 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				if action == ConflictSkip {
 					result.Skipped++
 					result.SkippedPaths = append(result.SkippedPaths, entry.RelativePath)
+					left[entry.RelativePath] = true
 					continue
 				}
 
@@ -587,6 +614,21 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 	}
 
 	return result, nil
+}
+
+// bridgesLast returns the entries with every generated bridge after the
+// rest, each group in the order it came.
+func bridgesLast(entries []SourceEntry) []SourceEntry {
+	ordered := make([]SourceEntry, 0, len(entries))
+	var bridges []SourceEntry
+	for _, entry := range entries {
+		if entry.Loads() != "" {
+			bridges = append(bridges, entry)
+			continue
+		}
+		ordered = append(ordered, entry)
+	}
+	return append(ordered, bridges...)
 }
 
 // hooksRecord returns the mount-state record for a merge entry. changed

@@ -1160,3 +1160,69 @@ func TestRepairHooksTouchesOnlyTheHooksFilesNamed(t *testing.T) {
 		t.Fatalf("Repair() = %#v, err %v", everything, err)
 	}
 }
+
+// The bridge only loads AGENTS.md. With the project's own AGENTS.md left in
+// place it loaded that file, and the mount state and the lock called it the
+// source's instructions.
+func TestApplyLeavesOutTheBridgeWhenTheFileItLoadsIsSkipped(t *testing.T) {
+	project, paths, bridge := generatedBridgeFixture(t)
+	own := filepath.Join(project, "AGENTS.md")
+	if err := os.WriteFile(own, []byte("# the project's own\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	canonical := SourceEntry{
+		SourceName:    "team",
+		RelativePath:  "AGENTS.md",
+		QualifiedPath: "team/AGENTS.md",
+		FullPath:      bridge.FullPath,
+		SourceRel:     "AGENTS.md",
+	}
+	// The bridge is given first: the order the entries come in must not
+	// decide this.
+	entries := []SourceEntry{bridge, canonical}
+
+	result, err := Apply(project, paths, entries, staticResolver{action: ConflictSkip})
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(project, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("CLAUDE.md was written, and all it loads is the project's own AGENTS.md (Lstat error = %v)", err)
+	}
+	if len(result.NotBridged) != 1 || result.NotBridged[0].RelativePath != "CLAUDE.md" || result.NotBridged[0].Loads != "AGENTS.md" || result.NotBridged[0].SourceName != "team" {
+		t.Fatalf("NotBridged = %#v, want CLAUDE.md, which loads AGENTS.md, from team", result.NotBridged)
+	}
+	if result.Linked != 0 || result.Skipped != 1 {
+		t.Fatalf("result = %#v, want nothing written and one path skipped", result)
+	}
+	state, err := workspace.ReadMountState(project)
+	if err != nil {
+		t.Fatalf("ReadMountState() error = %v", err)
+	}
+	if len(state.Entries) != 0 {
+		t.Fatalf("mount state records %#v, and nothing was mounted", state.Entries)
+	}
+	if content, _ := os.ReadFile(own); string(content) != "# the project's own\n" {
+		t.Fatalf("the project's AGENTS.md was changed: %q", content)
+	}
+
+	// Mounted over the project's file, the bridge goes in with it.
+	result, err = Apply(project, paths, entries, staticResolver{action: ConflictOverwrite})
+	if err != nil {
+		t.Fatalf("Apply() over the project's file: error = %v", err)
+	}
+	if content, _ := os.ReadFile(filepath.Join(project, "CLAUDE.md")); string(content) != bridge.Content {
+		t.Fatalf("CLAUDE.md = %q, want the bridge once AGENTS.md is the source's", content)
+	}
+	if len(result.NotBridged) != 0 {
+		t.Fatalf("NotBridged = %#v, want none", result.NotBridged)
+	}
+
+	// Skipping from here on leaves both: csaw wrote them, nothing is in the way.
+	result, err = Apply(project, paths, entries, staticResolver{action: ConflictSkip})
+	if err != nil {
+		t.Fatalf("Apply() again: error = %v", err)
+	}
+	if result.AlreadyLinked != 2 || len(result.NotBridged) != 0 {
+		t.Fatalf("result = %#v, want both files found in place", result)
+	}
+}

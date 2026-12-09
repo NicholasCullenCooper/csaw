@@ -245,14 +245,25 @@ Examples:
 				if source.Priority != 0 {
 					meta += fmt.Sprintf(", priority %d", source.Priority)
 				}
+				// A source with nothing here to read is marked: listed
+				// like the rest, it looked ready to mount from.
+				unreadable, isUnreadable := manager.WhyUnreadable(source)
+				mark := ""
+				if isUnreadable {
+					mark = "  " + output.SymbolErr + " " + output.Warn(unreadable.Short)
+				}
 				fmt.Fprintf(
 					cmd.OutOrStdout(),
-					"  %s %s %s %s\n",
+					"  %s %s %s %s%s\n",
 					output.Accent(source.Name),
 					output.Faint("("+meta+")"),
 					output.Faint("→"),
 					source.CheckoutPath(manager.Paths),
+					mark,
 				)
+				if isUnreadable {
+					fmt.Fprintf(cmd.OutOrStdout(), "      %s\n", output.Faint(unreadable.Fix))
+				}
 			}
 
 			return nil

@@ -66,7 +66,7 @@ func TestReportJSONFieldNames(t *testing.T) {
 		CsawHome:    "/home/.csaw",
 		Tools:       []string{"claude"},
 		Profiles:    []string{"team/backend"},
-		Sources:     []SourceReport{{Name: "team", Kind: "remote", URL: "u", Registered: true, Mounted: 1, Pin: "v1", Commit: "c2", MountedCommit: "c1", Uncommitted: 2}},
+		Sources:     []SourceReport{{Name: "team", Kind: "remote", URL: "u", Registered: true, Mounted: 1, Pin: "v1", Commit: "c2", MountedCommit: "c1", Uncommitted: 2, Unreadable: "why"}},
 		Files:       []FileReport{{Path: "AGENTS.md", Source: "team", Kind: "instructions", Needs: FileBehind, Detail: "stale"}},
 		Summary:     Counts{Mounted: 1, Behind: 1, Stashed: 3},
 		Lock:        LockReport{Path: ".csaw/lock.yml", Present: true, Committed: true, State: LockDiffers, Differences: []string{"d"}},
@@ -81,9 +81,9 @@ func TestReportJSONFieldNames(t *testing.T) {
 	}
 
 	assertKeys(t, "report", decoded, "project_root", "csaw_home", "tools", "profiles", "sources", "files", "summary", "lock")
-	assertKeys(t, "source", decoded["sources"].([]any)[0].(map[string]any), "name", "kind", "url", "registered", "mounted", "pin", "commit", "mounted_commit", "uncommitted")
+	assertKeys(t, "source", decoded["sources"].([]any)[0].(map[string]any), "name", "kind", "url", "registered", "mounted", "pin", "commit", "mounted_commit", "uncommitted", "unreadable")
 	assertKeys(t, "file", decoded["files"].([]any)[0].(map[string]any), "path", "source", "kind", "needs", "detail")
-	assertKeys(t, "summary", decoded["summary"].(map[string]any), "mounted", "ok", "behind", "edited", "repairable", "broken", "stashed")
+	assertKeys(t, "summary", decoded["summary"].(map[string]any), "mounted", "ok", "behind", "edited", "repairable", "broken", "stashed", "kept_edits")
 	assertKeys(t, "lock", decoded["lock"].(map[string]any), "path", "present", "committed", "state", "differences")
 }
 

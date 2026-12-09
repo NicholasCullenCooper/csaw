@@ -42,6 +42,7 @@ func newUnmountCommand() *cobra.Command {
 				output.Infof("no mounted files matched the requested selection")
 				reportNotRestored(projectRoot, result)
 				reportUnrecordedStash(projectRoot)
+				reportKeptEdits(projectRoot, result)
 				syncLockAfterUnmount(projectRoot, false)
 				if len(args) == 0 {
 					reportMergedMCP(projectRoot)
@@ -55,6 +56,7 @@ func newUnmountCommand() *cobra.Command {
 			}
 			reportNotRestored(projectRoot, result)
 			reportUnrecordedStash(projectRoot)
+			reportKeptEdits(projectRoot, result)
 			syncLockAfterUnmount(projectRoot, true)
 			if len(args) == 0 {
 				reportMergedMCP(projectRoot)

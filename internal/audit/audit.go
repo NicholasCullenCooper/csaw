@@ -1426,9 +1426,31 @@ func asMounted(status drift.Status) bool {
 	return status.Healthy || status.SourceOnly()
 }
 
+// withoutLoneBridges drops every generated bridge whose source does not
+// have its AGENTS.md mounted as csaw mounted it. A bridge holds nothing of
+// its source: it loads the AGENTS.md beside it. With the project's own file
+// there, or the source's edited, it is not that source's instructions, and
+// it is no reason to call the source or the kind active.
+func withoutLoneBridges(statuses []drift.Status) []drift.Status {
+	loaded := make(map[string]bool)
+	for _, status := range statuses {
+		if status.RelativePath == mount.BridgedFile && !status.Generated && asMounted(status) {
+			loaded[status.SourceName] = true
+		}
+	}
+	kept := make([]drift.Status, 0, len(statuses))
+	for _, status := range statuses {
+		if status.Generated && !status.Merge && !loaded[status.SourceName] {
+			continue
+		}
+		kept = append(kept, status)
+	}
+	return kept
+}
+
 func healthySources(statuses []drift.Status) map[string]bool {
 	sources := make(map[string]bool)
-	for _, status := range statuses {
+	for _, status := range withoutLoneBridges(statuses) {
 		if asMounted(status) && status.SourceName != "" {
 			sources[status.SourceName] = true
 		}
@@ -1448,7 +1470,7 @@ func allSources(statuses []drift.Status) map[string]bool {
 
 func healthyKinds(statuses []drift.Status) map[mount.Kind]bool {
 	kinds := make(map[mount.Kind]bool)
-	for _, status := range statuses {
+	for _, status := range withoutLoneBridges(statuses) {
 		if asMounted(status) {
 			kinds[mount.KindOfProjectPath(status.RelativePath)] = true
 		}

@@ -486,6 +486,11 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	}
 
 	if source.Kind == KindLocal {
+		// There is nothing to fetch for a folder of the user's own. One
+		// that is gone was not pulled, and saying it was hid that.
+		if unreadable, is := m.WhyUnreadable(source); is {
+			return unreadable
+		}
 		return nil
 	}
 
@@ -582,6 +587,67 @@ func parseCount(s string) int {
 type PullResult struct {
 	Source string
 	Err    error
+}
+
+// UnreadableSource is a registered source with nothing on this machine for
+// csaw to read: a local folder that is gone, or a remote that was never
+// cloned. As an error it says which source, why, and what puts it right.
+type UnreadableSource struct {
+	Source Source
+	// Short is the reason in a few words, for a list.
+	Short string
+	// Why is the reason as a clause, and Fix what to do about it.
+	Why string
+	Fix string
+}
+
+func (u UnreadableSource) Error() string {
+	return fmt.Sprintf("source %s cannot be read: %s. %s", u.Source.Name, u.Why, u.Fix)
+}
+
+// WhyUnreadable reports whether csaw has nothing to read for a source on
+// this machine, and why. It asks what ExistingCatalog asks: whether the
+// folder the source is read from is there.
+func (m Manager) WhyUnreadable(source Source) (UnreadableSource, bool) {
+	root := source.CheckoutPath(m.Paths)
+	info, err := os.Stat(root)
+	if err == nil && info.IsDir() {
+		return UnreadableSource{}, false
+	}
+	if source.Kind != KindLocal {
+		return UnreadableSource{
+			Source: source,
+			Short:  "not cloned",
+			Why:    "it is not cloned on this machine",
+			Fix:    fmt.Sprintf("csaw pull %s clones it; csaw source remove %s drops the source", source.Name, source.Name),
+		}, true
+	}
+	unreadable := UnreadableSource{
+		Source: source,
+		Short:  "folder not there",
+		Why:    fmt.Sprintf("its folder %s is not there", root),
+		Fix:    fmt.Sprintf("Put the folder back, or drop the source with csaw source remove %s", source.Name),
+	}
+	if err == nil {
+		unreadable.Short, unreadable.Why = "not a folder", fmt.Sprintf("%s is not a folder", root)
+	}
+	return unreadable, true
+}
+
+// UnreadableSources lists the registered sources csaw has nothing to read
+// for, in the order they are registered.
+func (m Manager) UnreadableSources() ([]UnreadableSource, error) {
+	cfg, err := m.Load()
+	if err != nil {
+		return nil, err
+	}
+	var unreadable []UnreadableSource
+	for _, source := range cfg.Sources {
+		if found, is := m.WhyUnreadable(source); is {
+			unreadable = append(unreadable, found)
+		}
+	}
+	return unreadable, nil
 }
 
 func (m Manager) PullAll(ctx context.Context, stash bool) ([]PullResult, error) {

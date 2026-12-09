@@ -380,3 +380,67 @@ func TestPushSendsCommitsAlreadyMadeWithoutANewCommit(t *testing.T) {
 		t.Fatalf("git ran %q, want %q: the commits are made already", got, want)
 	}
 }
+
+// A registered source whose folder is not on this machine was listed, and
+// pulled, as any other. Pull of a local folder that was gone returned no
+// error, so csaw pull said it had pulled it.
+func TestASourceWithNothingToReadIsUnreadable(t *testing.T) {
+	root := t.TempDir()
+	paths := runtime.BuildPaths(filepath.Join(root, ".csaw"))
+	manager := Manager{Paths: paths, Git: &recordingGit{}}
+
+	folder := filepath.Join(root, "mine")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := Source{Name: "mine", Kind: KindLocal, Path: folder}
+	team := Source{Name: "team", Kind: KindRemote, URL: "git@example.com:org/repo.git"}
+	for _, source := range []Source{mine, team} {
+		if err := manager.Add(source); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, is := manager.WhyUnreadable(mine); is {
+		t.Fatal("a local folder that is there was called unreadable")
+	}
+	if err := manager.Pull(context.Background(), "mine", false); err != nil {
+		t.Fatalf("Pull() of a local folder that is there: error = %v", err)
+	}
+	found, err := manager.UnreadableSources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].Source.Name != "team" || found[0].Short != "not cloned" || !strings.Contains(found[0].Fix, "csaw pull team") {
+		t.Fatalf("UnreadableSources() = %+v, want the remote that was never cloned", found)
+	}
+
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	err = manager.Pull(context.Background(), "mine", false)
+	var unreadable UnreadableSource
+	if !errors.As(err, &unreadable) {
+		t.Fatalf("Pull() of a local folder that is gone: error = %v, want UnreadableSource", err)
+	}
+	want := "source mine cannot be read: its folder " + folder + " is not there. Put the folder back, or drop the source with csaw source remove mine"
+	if err.Error() != want {
+		t.Fatalf("error = %q\n want   %q", err, want)
+	}
+
+	// A file where the folder was is not a source either.
+	if err := os.WriteFile(folder, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, is := manager.WhyUnreadable(mine); !is || got.Short != "not a folder" {
+		t.Fatalf("WhyUnreadable() = %+v, %v, want not a folder", got, is)
+	}
+
+	// Cloned, the remote is readable.
+	if err := os.MkdirAll(team.CheckoutPath(paths), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, is := manager.WhyUnreadable(team); is {
+		t.Fatal("a remote with a checkout was called unreadable")
+	}
+}
