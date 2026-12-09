@@ -312,6 +312,24 @@ func recordedSourceRoots(manager sources.Manager) ([]string, error) {
 	return append(roots, filepath.Join(manager.Paths.State, "sync")), nil
 }
 
+// refuseForeignCheckouts stops a command that is about to read the named
+// sources and write a lock from them when csaw's checkout of one is a clone
+// of another repository than the source is registered as. The lock gives a
+// source's registered URL beside the commit its checkout is at, and with
+// such a checkout the two would describe different repositories.
+func refuseForeignCheckouts(manager sources.Manager, names []string) error {
+	for _, name := range names {
+		source, err := manager.Get(name)
+		if err != nil {
+			continue
+		}
+		if foreign := manager.ForeignCheckout(context.Background(), source); foreign != nil {
+			return foreign
+		}
+	}
+	return nil
+}
+
 // refuseForeignRecord is mount.CheckRecordedSource for one record, for a
 // command that reads the file the record names and has nothing else to ask
 // the sources for. A file that is not there is not read, and is left for
@@ -619,6 +637,20 @@ func collectEntries(manager sources.Manager, paths runtime.Paths, selection moun
 	catalog, err := manager.ExistingCatalog()
 	if err != nil {
 		return nil, err
+	}
+
+	// A mount is the start of a lock, and the lock gives each source's URL
+	// beside its commit. A checkout cloned from somewhere else (a URL
+	// changed by hand in the configuration, a folder left by another
+	// source of the name) would make that pair false.
+	if !asTheyStand {
+		names := make([]string, 0, len(catalog))
+		for _, entry := range catalog {
+			names = append(names, entry.Name)
+		}
+		if err := refuseForeignCheckouts(manager, names); err != nil {
+			return nil, err
+		}
 	}
 
 	// Resolve pinned sources to worktree paths

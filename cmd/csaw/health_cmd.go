@@ -160,6 +160,13 @@ func newUpdateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// An update copies from each source's checkout and then writes
+			// the lock from where the checkout stands.
+			if mounted, err := workspace.ReadMountState(projectRoot); err == nil {
+				if err := refuseForeignCheckouts(manager, mounted.UsedSources()); err != nil {
+					return err
+				}
+			}
 			// What the profiles have gained is asked before the update: it
 			// moves the record on to where the sources stand now, and the
 			// question is about the commit the mount came from.

@@ -2,8 +2,10 @@ package sources
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -101,5 +103,98 @@ func TestUnsharedWorkInACheckoutWithNoCommit(t *testing.T) {
 	found, err = manager.UnsharedWork(context.Background(), source)
 	if err != nil || found.Uncommitted != 1 {
 		t.Fatalf("UnsharedWork() = %+v, %v; want the one file not committed", found, err)
+	}
+}
+
+// A machine that reaches its repositories through a mirror has git rewrite
+// the URL (url.<base>.insteadOf). The checkout is still this source's: the
+// URL it was cloned with is the one compared.
+func TestForeignCheckoutGoesByTheURLTheCheckoutWasClonedWith(t *testing.T) {
+	manager, source, _ := remoteFixture(t)
+	ctx := context.Background()
+	checkout := source.CheckoutPath(manager.Paths)
+	if foreign := manager.ForeignCheckout(ctx, source); foreign != nil {
+		t.Fatalf("a fresh clone of the source's URL was called another repository's: %v", foreign)
+	}
+
+	realGit(t, checkout, "config", "url.https://mirror.example.com/.insteadOf", "file://")
+	if rewritten := realGit(t, checkout, "remote", "get-url", "origin"); !strings.HasPrefix(rewritten, "https://mirror.example.com/") {
+		t.Fatalf("the fixture should rewrite the URL, got %s", rewritten)
+	}
+	if foreign := manager.ForeignCheckout(ctx, source); foreign != nil {
+		t.Fatalf("a checkout reached through a mirror was called another repository's: %v", foreign)
+	}
+
+	// Registered under another URL, the same folder is another's.
+	moved := source
+	moved.URL = "https://git.example.com/org/elsewhere.git"
+	foreign := manager.ForeignCheckout(ctx, moved)
+	if foreign == nil {
+		t.Fatal("a checkout cloned from one repository was taken for a source registered as another")
+	}
+	if foreign.Holds.Any() || foreign.LookErr != nil {
+		t.Errorf("a fresh clone holds nothing of its own: %+v, %v", foreign.Holds, foreign.LookErr)
+	}
+	if !strings.Contains(foreign.Error(), "It holds nothing of its own") {
+		t.Errorf("message = %q", foreign.Error())
+	}
+}
+
+// A pull into a folder cloned from another repository replaces it when
+// everything in it is on its own remote, and leaves it when something is
+// not.
+func TestPullReplacesACheckoutOfAnotherRepositoryOnlyWhenItHoldsNothing(t *testing.T) {
+	manager, source, work := remoteFixture(t)
+	ctx := context.Background()
+	checkout := source.CheckoutPath(manager.Paths)
+
+	// A second repository, and the source registered as that one.
+	other := filepath.Join(filepath.Dir(work), "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realGit(t, other, "init", "-q")
+	realGit(t, other, "checkout", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(other, "AGENTS.md"), []byte("the other repository"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realGit(t, other, "add", "-A")
+	realGit(t, other, "commit", "-q", "-m", "seed")
+	bare := filepath.Join(filepath.Dir(work), "other.git")
+	realGit(t, filepath.Dir(work), "clone", "-q", "--bare", other, bare)
+	if err := manager.Remove(source.Name); err != nil {
+		t.Fatal(err)
+	}
+	moved := Source{Name: source.Name, Kind: KindRemote, URL: "file://" + filepath.ToSlash(bare)}
+	if err := manager.Add(moved); err != nil {
+		t.Fatal(err)
+	}
+
+	// Holding an edit, the folder stays and the pull says why.
+	if err := os.WriteFile(filepath.Join(checkout, "AGENTS.md"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := manager.Pull(ctx, source.Name, false)
+	var foreign *ForeignCheckoutError
+	if !errors.As(err, &foreign) {
+		t.Fatalf("Pull() error = %v, want a ForeignCheckoutError", err)
+	}
+	if foreign.Holds.Uncommitted != 1 {
+		t.Errorf("Holds = %+v, want one uncommitted file", foreign.Holds)
+	}
+	if content, _ := os.ReadFile(filepath.Join(checkout, "AGENTS.md")); string(content) != "edited" {
+		t.Errorf("the edit was lost: %q", content)
+	}
+
+	// With the edit gone there is nothing to lose, and the pull clones.
+	realGit(t, checkout, "checkout", "-q", "--", "AGENTS.md")
+	if err := manager.Pull(ctx, source.Name, false); err != nil {
+		t.Fatalf("Pull() error = %v", err)
+	}
+	if content, _ := os.ReadFile(filepath.Join(checkout, "AGENTS.md")); string(content) != "the other repository" {
+		t.Errorf("AGENTS.md = %q, want the registered repository's", content)
+	}
+	if foreign := manager.ForeignCheckout(ctx, moved); foreign != nil {
+		t.Errorf("after the pull the checkout is still another's: %v", foreign)
 	}
 }

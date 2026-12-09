@@ -210,6 +210,13 @@ func (r Resolver) rootFor(ctx context.Context, resolved *Resolved, source source
 		return checkout, nil
 	}
 
+	// The lock's URL was compared with the one the source is registered
+	// as. The checkout is what the files are read from, and it can be a
+	// clone of something else: a URL changed by hand, a folder left by
+	// another source of the name.
+	if foreign := r.Manager.ForeignCheckout(ctx, source); foreign != nil {
+		return "", foreign
+	}
 	if _, err := os.Stat(checkout); errors.Is(err, os.ErrNotExist) {
 		if err := r.Manager.Pull(ctx, source.Name, false); err != nil {
 			return "", fmt.Errorf("could not clone source %s: %w", source.Name, err)

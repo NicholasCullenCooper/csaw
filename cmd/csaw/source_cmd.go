@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +55,17 @@ func sayMountsNameTheOldCheckout(name string, oldCheckout string) {
 	output.Muted(fmt.Sprintf("a project with files mounted from %s still names the checkout this replaced: csaw use <profile> there mounts from the clone", name))
 }
 
+// leftoverCheckoutRefusal is what csaw source add says when the folder its
+// checkout would go in is a clone of another repository and is kept.
+func leftoverCheckoutRefusal(foreign *sources.ForeignCheckoutError) error {
+	held := fmt.Sprintf("it holds work that is nowhere else (%s, in %s)", foreign.Holds, strings.Join(foreign.Holds.Places, " and "))
+	if foreign.LookErr != nil {
+		held = fmt.Sprintf("whether it holds work that is nowhere else could not be told (%v)", foreign.LookErr)
+	}
+	return fmt.Errorf("there is already a folder at %s, where csaw keeps the checkout of a source named %s (csaw source remove leaves it there). It is a clone of %s, not of %s, and %s, so it is left as it is and source %q was not registered. Push or drop what it holds, delete the folder, and run this again. If the repository only moved, point the folder at it first: git -C %s remote set-url origin %s",
+		foreign.Path, foreign.Source, foreign.Origin, foreign.URL, held, foreign.Source, foreign.Path, foreign.URL)
+}
+
 func pinOrPins(count int) string {
 	if count == 1 {
 		return "pins"
@@ -96,6 +108,13 @@ Examples:
 			priority, _ := cmd.Flags().GetInt("priority")
 			source.Priority = priority
 
+			// A folder left by another source of this name, cloned from
+			// another repository and holding work, is found before the
+			// source is registered: registered, it would be mounted from.
+			if foreign := manager.ForeignCheckout(context.Background(), source); foreign != nil && (foreign.LookErr != nil || foreign.Holds.Any()) {
+				return leftoverCheckoutRefusal(foreign)
+			}
+
 			if err := manager.Add(source); err != nil {
 				return err
 			}
@@ -106,6 +125,16 @@ Examples:
 			if source.Kind == sources.KindRemote {
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s cloning...\n", output.Faint("→"))
 				if err := manager.Pull(context.Background(), source.Name, false); err != nil {
+					// A folder of another repository stands where the
+					// checkout would go. Left registered, the source
+					// would be mounted from that folder.
+					var foreign *sources.ForeignCheckoutError
+					if errors.As(err, &foreign) {
+						if removeErr := manager.Remove(source.Name); removeErr == nil {
+							return fmt.Errorf("%w\nsource %q was not registered", err, source.Name)
+						}
+						return err
+					}
 					// The registration stays, so the fix is one command.
 					return fmt.Errorf("%w\nsource %q is registered but not cloned. Once git can reach it, csaw pull %s clones it; csaw source remove %s takes the registration back", err, source.Name, source.Name, source.Name)
 				}

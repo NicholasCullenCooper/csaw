@@ -420,6 +420,65 @@ func parseDirtyFiles(porcelain string) []DirtyFile {
 	return files
 }
 
+// ForeignCheckoutError is a folder where csaw keeps a remote source's
+// checkout that is a clone of some other repository.
+type ForeignCheckoutError struct {
+	Source string
+	Path   string
+	Origin string // where the folder was cloned from
+	URL    string // what the source is registered as
+	// Holds is the work in the folder that exists nowhere else, and
+	// LookErr is set when that could not be told.
+	Holds   Unshared
+	LookErr error
+}
+
+func (e *ForeignCheckoutError) Error() string {
+	base := fmt.Sprintf("csaw's checkout of %s, at %s, is a clone of %s, and the source is registered as %s. Nothing is mounted from it or pulled into it: the lock would name one repository beside a commit of the other", e.Source, e.Path, e.Origin, e.URL)
+	moved := fmt.Sprintf("If the repository moved, point the checkout at it: git -C %s remote set-url origin %s", e.Path, e.URL)
+	switch {
+	case e.LookErr != nil:
+		return fmt.Sprintf("%s. Whether it holds work that is nowhere else could not be told (%v), so it is left as it is. %s. Otherwise move the folder away and run csaw pull %s", base, e.LookErr, moved, e.Source)
+	case e.Holds.Any():
+		return fmt.Sprintf("%s. It holds work that is nowhere else (%s, in %s), so it is left as it is. %s. Otherwise push or drop that work, delete the folder, and run csaw pull %s", base, e.Holds, strings.Join(e.Holds.Places, " and "), moved, e.Source)
+	default:
+		return fmt.Sprintf("%s. It holds nothing of its own: csaw pull %s puts a clone of %s in its place. %s", base, e.Source, e.URL, moved)
+	}
+}
+
+// ForeignCheckout reports whether the folder csaw keeps a remote source's
+// checkout in is a repository cloned from somewhere other than the
+// source's URL, and what it holds. It returns nil when the folder is not
+// there, is this source's checkout, or cannot be told to be another's.
+//
+// The URL read is the one stored in the checkout when it was cloned, not
+// git remote get-url, which applies url.<base>.insteadOf: a machine that
+// reaches every repository through a mirror would otherwise have every
+// checkout look foreign.
+func (m Manager) ForeignCheckout(ctx context.Context, source Source) *ForeignCheckoutError {
+	if source.Kind != KindRemote || source.URL == "" {
+		return nil
+	}
+	checkout := source.CheckoutPath(m.Paths)
+	if _, err := os.Stat(filepath.Join(checkout, ".git")); err != nil {
+		return nil
+	}
+	origin, err := m.Git.Run(ctx, checkout, "config", "--get", "remote.origin.url")
+	origin = strings.TrimSpace(origin)
+	if err != nil || origin == "" || NormalizeRepoURL(origin) == "" || NormalizeRepoURL(source.URL) == "" || SameRepo(origin, source.URL) {
+		return nil
+	}
+	holds, lookErr := m.UnsharedWork(ctx, source)
+	return &ForeignCheckoutError{
+		Source:  source.Name,
+		Path:    checkout,
+		Origin:  ShareableURL(origin),
+		URL:     ShareableURL(source.URL),
+		Holds:   holds,
+		LookErr: lookErr,
+	}
+}
+
 func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	source, err := m.Get(name)
 	if err != nil {
@@ -431,6 +490,20 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	}
 
 	checkout := source.CheckoutPath(m.Paths)
+	// The folder may be what another source of this name left behind:
+	// csaw source remove keeps the checkout. Taken for this source's, it
+	// would be pulled from that repository and mounted from, and the lock
+	// would name this source's URL beside the other repository's commit.
+	if foreign := m.ForeignCheckout(ctx, source); foreign != nil {
+		if foreign.LookErr != nil || foreign.Holds.Any() {
+			return foreign
+		}
+		// Everything in it is on its own remote, so nothing is lost by
+		// putting a clone of the right repository in its place.
+		if err := os.RemoveAll(checkout); err != nil {
+			return fmt.Errorf("%w; and the folder could not be removed: %v", foreign, err)
+		}
+	}
 	if _, err := os.Stat(checkout); errors.Is(err, os.ErrNotExist) {
 		if _, err := m.Git.Run(ctx, m.Paths.Sources, git.CloneArgs(source.URL, checkout)...); err != nil {
 			return explainSignIn(err, source.URL)
