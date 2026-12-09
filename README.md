@@ -117,9 +117,10 @@ require_lock: true          # a committed lock that the mount matches
 ```bash
 csaw audit                  # on a workstation: is what's mounted healthy, locked, and allowed?
 csaw audit --lock --strict  # in CI: is the committed lock allowed? needs no sources and no network
+csaw audit --lock --strict --policy <file>   # in CI: against a policy the pull request can't edit
 ```
 
-`csaw sync` refuses a lock the project's own policy forbids, so a pull request can't quietly point the team at another repository. Audit is a check, not a sandbox: it tells you what context is in place, and it can't stop an agent from reading a file. See [Audit a project](docs/guide.md#audit-a-project) and [What csaw protects](docs/guide.md#what-csaw-protects).
+`csaw sync` refuses a lock the project's own policy forbids, so a pull request can't quietly point the team at another repository. A pull request can change the policy as well as the lock, so put the policy file under review, and have CI pass `--policy` the base branch's copy or one your organization keeps. Audit is a check, not a sandbox: it tells you what context is in place, and it can't stop an agent from reading a file. See [Audit a project](docs/guide.md#audit-a-project) and [What csaw protects](docs/guide.md#what-csaw-protects).
 
 ## How it works
 
