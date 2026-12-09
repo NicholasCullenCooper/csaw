@@ -17,13 +17,28 @@ type PromoteResult struct {
 	PromotedTo  string
 	BytesCopied int64
 	Replaced    bool // destination already existed and was overwritten
+	// Accepted lists the content findings on the file that were waived
+	// with AcceptFindings.
+	Accepted []string
+}
+
+// PromoteOptions are the two things a promotion refuses unless told
+// otherwise. They are separate: replacing a file that is already there
+// says nothing about having read what the checks flagged.
+type PromoteOptions struct {
+	// Overwrite replaces a file already at the destination.
+	Overwrite bool
+	// AcceptFindings promotes a file the last sync flagged, or a file of
+	// a vendor the configured scanner failed.
+	AcceptFindings bool
 }
 
 // Promote copies a vendored file from <registryRoot>/vendor/<vendor>/<vendorPath>
 // to <registryRoot>/<promotedTo>, records the lineage in the lockfile, and
 // returns a Result for caller display.
 //
-// Refuses to overwrite an existing file at promotedTo unless force is true.
+// Refuses to overwrite an existing file at promotedTo unless force is true;
+// force does not waive content findings (see PromoteWithOptions).
 // Refuses if the vendor path doesn't exist in vendor/<vendor>/.
 // Refuses if the vendor isn't tracked in the lockfile (must `csaw vendor sync`
 // before promoting — guarantees we have a SHA to anchor lineage to).
@@ -33,6 +48,11 @@ type PromoteResult struct {
 // the promoted copy lives in the regular kind dirs (skills/, agents/, etc.)
 // and projects normally.
 func Promote(registryRoot, vendor, vendorPath, promotedTo string, force bool) (PromoteResult, error) {
+	return PromoteWithOptions(registryRoot, vendor, vendorPath, promotedTo, PromoteOptions{Overwrite: force})
+}
+
+// PromoteWithOptions is Promote with each refusal waived on its own.
+func PromoteWithOptions(registryRoot, vendor, vendorPath, promotedTo string, options PromoteOptions) (PromoteResult, error) {
 	res := PromoteResult{Vendor: vendor, VendorPath: vendorPath, PromotedTo: promotedTo}
 
 	if vendor == "" || vendorPath == "" || promotedTo == "" {
@@ -97,26 +117,30 @@ func Promote(registryRoot, vendor, vendorPath, promotedTo string, force bool) (P
 		return res, fmt.Errorf("vendor file vendor/%s/%s is not tracked in the lockfile — re-sync the vendor", vendor, vendorPath)
 	}
 
-	// Refuse flagged content without --force: the checks exist so that a
-	// reviewer looks before a file becomes active context.
-	if !force {
-		var flagged []string
-		for _, finding := range state.Findings {
-			if finding.Path == vendorPath {
-				flagged = append(flagged, finding.Check+": "+finding.Detail)
-			}
+	// Refuse flagged content unless the findings are accepted by name:
+	// the checks exist so that a reviewer looks before a file becomes
+	// active context. --force, which replaces a file already promoted,
+	// does not accept them: the second promotion of a file, after
+	// upstream changed it, is where a new finding matters most.
+	var flagged []string
+	for _, finding := range state.Findings {
+		if finding.Path == vendorPath {
+			flagged = append(flagged, finding.Check+": "+finding.Detail)
 		}
-		if len(flagged) > 0 {
-			return res, fmt.Errorf("vendor/%s/%s has content findings from the last sync; review them (csaw vendor audit) and re-run with --force to promote anyway:\n  - %s", vendor, vendorPath, strings.Join(flagged, "\n  - "))
+	}
+	if strings.HasPrefix(state.ScannerStatus, "failed") {
+		flagged = append(flagged, fmt.Sprintf("scanner: %s on the last sync (log: %s)", state.ScannerStatus, state.ScannerLog))
+	}
+	if len(flagged) > 0 {
+		if !options.AcceptFindings {
+			return res, fmt.Errorf("vendor/%s/%s has content findings from the last sync; review them (csaw vendor audit) and re-run with --accept-findings to promote anyway:\n  - %s", vendor, vendorPath, strings.Join(flagged, "\n  - "))
 		}
-		if strings.HasPrefix(state.ScannerStatus, "failed") {
-			return res, fmt.Errorf("vendor %q %s the configured scanner on the last sync (log: %s); re-run with --force to promote anyway", vendor, state.ScannerStatus, state.ScannerLog)
-		}
+		res.Accepted = flagged
 	}
 
 	// Refuse to overwrite without --force.
 	if _, err := os.Stat(dstAbs); err == nil {
-		if !force {
+		if !options.Overwrite {
 			return res, fmt.Errorf("destination %s already exists; re-run with --force to overwrite", cleanPromoted)
 		}
 		res.Replaced = true

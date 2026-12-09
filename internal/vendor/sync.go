@@ -18,6 +18,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/scan"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
@@ -32,6 +33,9 @@ type SyncResult struct {
 	Name        string
 	URL         string
 	RefResolved string
+	// Previous is the commit the lockfile held for this vendor before
+	// the sync, empty on a first sync.
+	Previous    string
 	FilesAdded  int
 	FilesUpdate int
 	FilesGone   int  // present in last lockfile, no longer in upstream
@@ -94,6 +98,20 @@ func SyncWithOptions(ctx context.Context, g git.Git, decl Declaration, registryR
 		if len(drifted) > 0 {
 			return res, fmt.Errorf("vendor %q has local edits in: %v — run `csaw vendor audit` to inspect, or re-run with --force to overwrite", decl.Name, drifted)
 		}
+		// A sync empties the folder before it copies. What the lockfile
+		// does not list was put there by someone: a file added beside
+		// the vendored ones, or, for a vendor never synced, a folder of
+		// that name the source already had.
+		strays, err := StrayFiles(registryRoot, decl.Name)
+		if err != nil {
+			return res, fmt.Errorf("preflight check of vendor/%s: %w", decl.Name, err)
+		}
+		if len(strays) > 0 {
+			return res, fmt.Errorf("vendor/%s holds %d file(s) csaw vendor sync did not put there (%s), and a sync empties that folder first. Move them out, or re-run with --force to delete them", decl.Name, len(strays), firstFew(strays, 4))
+		}
+	}
+	if lf, err := LoadLockfile(registryRoot); err == nil {
+		res.Previous = lf.Vendors[decl.Name].RefResolved
 	}
 
 	// 2. Ensure cache for this vendor URL exists.
@@ -102,26 +120,12 @@ func SyncWithOptions(ctx context.Context, g git.Git, decl Declaration, registryR
 		return res, err
 	}
 
-	// 3. Resolve the requested ref to a SHA.
-	ref := decl.Ref
-	if ref == "" {
-		// Use the cached repo's current default-branch HEAD.
-		head, err := g.Run(ctx, cachePath, "rev-parse", "HEAD")
-		if err != nil {
-			return res, fmt.Errorf("resolve default HEAD in cache: %w", err)
-		}
-		res.RefResolved = strings.TrimSpace(head)
-	} else {
-		// Try as branch/tag/commit. Fetch first so newly-pushed refs resolve.
-		if _, err := g.Run(ctx, cachePath, "fetch", "--", "origin", ref); err != nil {
-			// Non-fatal: ref might be a local SHA already in the cache.
-		}
-		resolved, err := g.Run(ctx, cachePath, "rev-parse", ref)
-		if err != nil {
-			return res, fmt.Errorf("resolve ref %q in %s: %w", ref, decl.URL, err)
-		}
-		res.RefResolved = strings.TrimSpace(resolved)
+	// 3. Resolve the requested ref to the commit upstream has for it now.
+	resolved, err := resolveUpstream(ctx, g, cachePath, decl)
+	if err != nil {
+		return res, err
 	}
+	res.RefResolved = resolved
 
 	// 4. Checkout the resolved SHA in the cache (detached HEAD is fine; the
 	// cache is a vendoring workspace, not a working tree the user touches).
@@ -187,6 +191,110 @@ func SyncWithOptions(ctx context.Context, g git.Git, decl Declaration, registryR
 	return res, nil
 }
 
+// resolveUpstream returns the commit the declaration's ref names upstream
+// now, in a cache that ensureCache has just cloned or fetched.
+//
+// The cache's own HEAD and branches stay where an earlier sync left them:
+// a fetch moves only refs/remotes/origin. Read from the cache's HEAD, a
+// vendor with no ref stayed at the commit of the first sync on a machine
+// for ever, and a branch other than the default one, which has no local
+// branch in the cache, did not resolve at all.
+func resolveUpstream(ctx context.Context, g git.Git, cachePath string, decl Declaration) (string, error) {
+	verify := func(rev string) string {
+		out, err := g.Run(ctx, cachePath, "rev-parse", "--verify", "--quiet", rev)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(out)
+	}
+	ref := decl.Ref
+	if ref == "" {
+		// The remote's default branch. origin/HEAD was set when the cache
+		// was cloned, and a fetch does not point it at another branch,
+		// so the remote is asked; when that fails, the branch on record
+		// has still moved with the fetch.
+		_, _ = g.Run(ctx, cachePath, "remote", "set-head", "origin", "--auto")
+		if sha := verify("refs/remotes/origin/HEAD"); sha != "" {
+			return sha, nil
+		}
+		head, err := g.Run(ctx, cachePath, "rev-parse", "HEAD")
+		if err != nil {
+			return "", fmt.Errorf("resolve default HEAD in cache: %w", err)
+		}
+		return strings.TrimSpace(head), nil
+	}
+
+	// A commit, or a ref the fetch of branches and tags does not bring,
+	// is asked for by name. Not fatal: most servers refuse a commit no
+	// ref points to, and it may be in the cache already.
+	_, fetchErr := g.Run(ctx, cachePath, "fetch", "--", "origin", ref)
+	if sha := verify("refs/remotes/origin/" + ref); sha != "" {
+		return sha, nil
+	}
+	if sha := verify("refs/tags/" + ref); sha != "" {
+		return sha, nil
+	}
+	if looksLikeCommit(ref) {
+		if sha := verify(ref + "^{commit}"); sha != "" {
+			return sha, nil
+		}
+	}
+	if fetchErr == nil {
+		if sha := verify("FETCH_HEAD"); sha != "" {
+			return sha, nil
+		}
+	}
+	return "", fmt.Errorf("vendor %q: %s has no branch, tag, or commit %q", decl.Name, sources.ShareableURL(decl.URL), ref)
+}
+
+// looksLikeCommit reports whether ref is written as a commit id, whole or
+// abbreviated.
+func looksLikeCommit(ref string) bool {
+	if len(ref) < 7 || len(ref) > 64 {
+		return false
+	}
+	for _, r := range ref {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return false
+		}
+	}
+	return true
+}
+
+// StrayFiles lists what is in vendor/<name>/ that the lockfile does not
+// record for the vendor: a file someone added there, or every file when
+// csaw never synced the vendor and a folder of that name was already in
+// the source. A sync and a removal both delete the folder.
+func StrayFiles(registryRoot string, name string) ([]string, error) {
+	lf, err := LoadLockfile(registryRoot)
+	if err != nil {
+		return nil, err
+	}
+	vendorDir, err := Dir(registryRoot, name)
+	if err != nil {
+		return nil, err
+	}
+	// A link or a file at vendor/<name> is replaced by a sync, and
+	// nothing is read through it.
+	if info, err := os.Lstat(vendorDir); err != nil || !info.IsDir() {
+		return nil, nil
+	}
+	return findExtraFiles(vendorDir, lf.Vendors[name].Files)
+}
+
+// LocalEdits lists the vendored files of name that differ from what the
+// last sync recorded, as csaw vendor audit reports them.
+func LocalEdits(registryRoot string, name string) ([]string, error) {
+	return detectVendorLocalDrift(name, registryRoot)
+}
+
+func firstFew(items []string, limit int) string {
+	if len(items) <= limit {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s, and %d more", strings.Join(items[:limit], ", "), len(items)-limit)
+}
+
 // detectVendorLocalDrift returns the list of vendor-paths whose current
 // on-disk SHA differs from the lockfile's recorded SHA. Returns empty if
 // no drift (including when the lockfile or vendor dir doesn't exist).
@@ -242,8 +350,10 @@ func ensureCache(ctx context.Context, g git.Git, url, cacheRoot string) (string,
 		return "", err
 	}
 
-	// Cache exists; fetch latest refs.
-	if _, err := g.Run(ctx, cachePath, "fetch", "--all", "--tags", "--prune"); err != nil {
+	// Cache exists; fetch latest refs. The cache is csaw's own mirror of
+	// upstream, so a tag upstream has moved is taken as it is now: without
+	// --force git refuses to move it, and every later fetch fails.
+	if _, err := g.Run(ctx, cachePath, "fetch", "--all", "--tags", "--prune", "--force"); err != nil {
 		return "", fmt.Errorf("fetch in cache %s: %w", cachePath, err)
 	}
 	return cachePath, nil

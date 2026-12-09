@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -129,6 +130,9 @@ func LoadDeclarations(registryRoot string) ([]Declaration, error) {
 		}
 		out = append(out, d)
 	}
+	// A map has no order, and the order here is the order vendors are
+	// synced and listed in.
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 

@@ -526,12 +526,14 @@ csaw mcp sync codex --remove               # remove that section
 
 ```bash
 csaw vendor add community gh:example/skills --include "skills/**"
-csaw vendor sync community      # fetch into vendor/community/, pinned and hashed
+csaw vendor sync community      # fetch into vendor/community/, with the commit and hashes recorded
 csaw vendor audit               # findings and drift
 csaw vendor promote community/skills/pdf/SKILL.md --into skills/pdf/SKILL.md
 ```
 
-Every sync checks the fetched files for things a reviewer should look at: invisible or right-to-left characters, `allowed-tools` grants and embedded hooks in skills, inline shell commands in markdown, executables outside `scripts/`, and binaries in skills. `promote` refuses a flagged file until you pass `--force`, and refuses a file that changed since the sync whatever you pass.
+Every sync checks the fetched files for things a reviewer should look at: invisible or right-to-left characters, `allowed-tools` grants and embedded hooks in skills, inline shell commands in markdown, executables outside `scripts/`, and binaries in skills. `promote` refuses a flagged file until you pass `--accept-findings`, and refuses a file that changed since the sync whatever you pass. `--force` is a different thing: it replaces a file already at the destination, and does not accept findings, so promoting a skill again after upstream changed it stops on anything the new version gained.
+
+To take upstream's changes, run `csaw vendor sync` again: it moves each vendor to what its ref names now (the default branch when you gave no `--ref`), says which commit it was at, and `csaw vendor audit` then lists the promoted files whose vendored copy changed. To hold a vendor still, give `--ref` a tag or a commit. `vendor/<name>/` is csaw's to empty and refill, so keep your own files out of it: `sync` and `remove` stop when they find an edit or a file they did not put there, and `--force` deletes them.
 
 The outside repo and the `vendors` block are both written by other people, so csaw checks them before acting. A vendor's name must be one plain folder name, and its URL and ref must be ones git reads as a repository and a ref, not as an option. A link in the outside repo is vendored as the file it points at when that file is in the same repo; one that leads anywhere else is left out, and `sync` says which. Before you sync a source someone else changed, read its `vendors` block as you would a dependency list: csaw clones whatever URL it names, a folder on your machine included. To add a real scanner, `csaw config set scanner "<command> {dir}"`; if it exits non-zero, `promote` refuses files from that vendor. `csaw vendor audit --no-network` skips the upstream check.
 

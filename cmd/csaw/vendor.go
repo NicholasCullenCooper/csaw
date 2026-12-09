@@ -70,6 +70,26 @@ func vendorRegistryRoot() (string, error) {
 	return wd, nil
 }
 
+// requireVendorSource refuses a folder that is plainly not a source: one
+// with no csaw.yml that is not registered as a source either. csaw vendor
+// acts on the folder it is run from, and run from a project it would write
+// a csaw.yml, a vendor/ folder, and a lockfile among the project's files.
+func requireVendorSource(root string) error {
+	if _, err := os.Lstat(filepath.Join(root, vendor.ManifestFileName)); err == nil {
+		return nil
+	}
+	if manager, err := newSourcesManager(); err == nil {
+		if cfg, err := manager.Load(); err == nil {
+			for _, source := range cfg.Sources {
+				if sameFolder(root, source.CheckoutPath(manager.Paths)) {
+					return nil
+				}
+			}
+		}
+	}
+	return fmt.Errorf("this folder is not a csaw source: it has no csaw.yml and is not registered as one. csaw vendor works on the source it is run from, so change to that source's folder first (csaw init <dir> makes a new one)")
+}
+
 func vendorCacheRoot(paths runtime.Paths) string {
 	return filepath.Join(paths.State, "vendor-cache")
 }
@@ -89,6 +109,9 @@ func newVendorAddCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			registryRoot, err := vendorRegistryRoot()
 			if err != nil {
+				return err
+			}
+			if err := requireVendorSource(registryRoot); err != nil {
 				return err
 			}
 			name, raw := args[0], args[1]
@@ -134,6 +157,9 @@ func newVendorListCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			registryRoot, err := vendorRegistryRoot()
 			if err != nil {
+				return err
+			}
+			if err := requireVendorSource(registryRoot); err != nil {
 				return err
 			}
 			decls, err := vendor.LoadDeclarations(registryRoot)
@@ -196,6 +222,9 @@ func newVendorSyncCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := requireVendorSource(registryRoot); err != nil {
+				return err
+			}
 			paths, err := runtime.ResolvePaths()
 			if err != nil {
 				return err
@@ -234,18 +263,30 @@ func newVendorSyncCommand() *cobra.Command {
 			}
 
 			ctx := context.Background()
+			var failed []string
 			for _, d := range targets {
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s syncing %s...\n", output.Faint("→"), d.Name)
 				res, err := vendor.SyncWithOptions(ctx, git.ExecGit{}, d, registryRoot, cacheRoot, vendor.SyncOptions{Force: force, Scanner: scanner})
 				if err != nil {
-					return err
+					if len(targets) == 1 {
+						return err
+					}
+					// One vendor that cannot be synced does not hold up
+					// the others: each has its own folder and lock entry.
+					output.Errorf("%s: %v", d.Name, err)
+					failed = append(failed, d.Name)
+					continue
 				}
-				output.Successf("%s · %d file(s) @ %s", res.Name, res.FilesAdded, res.RefResolved[:min(12, len(res.RefResolved))])
+				moved := ""
+				if res.Previous != "" && res.Previous != res.RefResolved {
+					moved = fmt.Sprintf(" (was %s)", res.Previous[:min(12, len(res.Previous))])
+				}
+				output.Successf("%s · %d file(s) @ %s%s", res.Name, res.FilesAdded, res.RefResolved[:min(12, len(res.RefResolved))], moved)
 				if len(res.SkippedLinks) > 0 {
 					output.Warnf("%d link(s) in %s were not vendored because they lead out of its repository or to a folder: %s", len(res.SkippedLinks), res.Name, summarizePaths(res.SkippedLinks))
 				}
 				if len(res.Findings) > 0 {
-					output.Warnf("%d content finding(s) in %s; run csaw vendor audit to review (promote needs --force for flagged files)", len(res.Findings), res.Name)
+					output.Warnf("%d content finding(s) in %s; run csaw vendor audit to review (promote needs --accept-findings for a flagged file)", len(res.Findings), res.Name)
 				}
 				if res.ScannerStatus != "" {
 					if strings.HasPrefix(res.ScannerStatus, "failed") {
@@ -255,10 +296,13 @@ func newVendorSyncCommand() *cobra.Command {
 					}
 				}
 			}
+			if len(failed) > 0 {
+				return fmt.Errorf("%d of %d vendors were not synced: %s", len(failed), len(targets), strings.Join(failed, ", "))
+			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&force, "force", false, "overwrite vendor-local edits if present")
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite edits to vendored files, and delete files added beside them")
 	return cmd
 }
 
@@ -270,6 +314,9 @@ func newVendorAuditCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			registryRoot, err := vendorRegistryRoot()
 			if err != nil {
+				return err
+			}
+			if err := requireVendorSource(registryRoot); err != nil {
 				return err
 			}
 			paths, err := runtime.ResolvePaths()
@@ -352,8 +399,9 @@ func newVendorAuditCommand() *cobra.Command {
 
 func newVendorPromoteCommand() *cobra.Command {
 	var (
-		dest  string
-		force bool
+		dest           string
+		force          bool
+		acceptFindings bool
 	)
 	cmd := &cobra.Command{
 		Use:   "promote <vendor>/<vendor-path>",
@@ -375,6 +423,9 @@ Examples:
 			if err != nil {
 				return err
 			}
+			if err := requireVendorSource(registryRoot); err != nil {
+				return err
+			}
 			if dest == "" {
 				return fmt.Errorf("--into <dest-path> is required")
 			}
@@ -384,7 +435,7 @@ Examples:
 				return fmt.Errorf("argument must be of the form <vendor>/<vendor-path>")
 			}
 
-			res, err := vendor.Promote(registryRoot, vendorName, vendorPath, dest, force)
+			res, err := vendor.PromoteWithOptions(registryRoot, vendorName, vendorPath, dest, vendor.PromoteOptions{Overwrite: force, AcceptFindings: acceptFindings})
 			if err != nil {
 				return err
 			}
@@ -393,16 +444,21 @@ Examples:
 				verb = "promoted (overwrote existing)"
 			}
 			output.Successf("%s vendor/%s/%s → %s (%d bytes)", verb, res.Vendor, res.VendorPath, res.PromotedTo, res.BytesCopied)
+			if len(res.Accepted) > 0 {
+				output.Warnf("promoted with %d content finding(s) accepted: %s", len(res.Accepted), strings.Join(res.Accepted, "; "))
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&dest, "into", "", "destination path within the source (required)")
-	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file at the destination")
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file at the destination (does not accept content findings)")
+	cmd.Flags().BoolVar(&acceptFindings, "accept-findings", false, "promote a file the last sync flagged, once you have read what csaw vendor audit says about it")
 	return cmd
 }
 
 func newVendorRemoveCommand() *cobra.Command {
-	return &cobra.Command{
+	var force bool
+	cmd := &cobra.Command{
 		Use:   "remove <name>",
 		Short: "Remove a vendor from csaw.yml and delete its vendor/<name>/ directory",
 		Args:  cobra.ExactArgs(1),
@@ -411,7 +467,44 @@ func newVendorRemoveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := requireVendorSource(registryRoot); err != nil {
+				return err
+			}
 			name := args[0]
+
+			// The folder is deleted whole. What a sync did not put there,
+			// and an edit to what it did, exist nowhere else: sync stops
+			// for the same, and so does this. A name csaw will not make a
+			// folder of has no folder to look in, and its declaration
+			// still goes.
+			if !force {
+				if _, err := vendor.Dir(registryRoot, name); err == nil {
+					edited, err := vendor.LocalEdits(registryRoot, name)
+					if err != nil {
+						return err
+					}
+					kept := edited[:0:0]
+					for _, path := range edited {
+						if !strings.HasSuffix(path, " (missing)") {
+							kept = append(kept, path)
+						}
+					}
+					strays, err := vendor.StrayFiles(registryRoot, name)
+					if err != nil {
+						return err
+					}
+					if len(kept)+len(strays) > 0 {
+						var what []string
+						if len(kept) > 0 {
+							what = append(what, fmt.Sprintf("%d vendored file(s) edited since the last sync (%s)", len(kept), summarizePaths(kept)))
+						}
+						if len(strays) > 0 {
+							what = append(what, fmt.Sprintf("%d file(s) csaw vendor sync did not put there (%s)", len(strays), summarizePaths(strays)))
+						}
+						return fmt.Errorf("vendor/%s holds %s, and removing the vendor deletes that folder. Move out what you want to keep, or re-run with --force. Nothing was changed", name, strings.Join(what, " and "))
+					}
+				}
+			}
 
 			if err := vendor.RemoveDeclaration(registryRoot, name); err != nil {
 				return err
@@ -439,6 +532,8 @@ func newVendorRemoveCommand() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&force, "force", false, "delete the folder even when it holds edits or files csaw did not put there")
+	return cmd
 }
 
 func timeSince(t time.Time) string {
