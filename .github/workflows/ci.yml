@@ -34,8 +34,13 @@ jobs:
         shell: bash
         run: test -z "$(gofmt -l .)"
 
+      # go test stops a package after 10 minutes unless told otherwise.
+      # The end-to-end tests in cmd/csaw run git many times over, and on
+      # the Windows runner they take about that long, so the limit is set
+      # here: long enough for them, short enough that a test that hangs
+      # still ends the job.
       - name: Run tests
-        run: go test ./...
+        run: go test -timeout 20m ./...
 
       - name: Run vet
         run: go vet ./...
