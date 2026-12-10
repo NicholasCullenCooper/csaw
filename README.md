@@ -27,11 +27,11 @@ brew install --cask NicholasCullenCooper/tap/csaw     # macOS, Linux
 go install github.com/NicholasCullenCooper/csaw/cmd/csaw@latest
 ```
 
-These install the latest release, v0.10.0, which predates copy mode, the lockfile, `csaw sync`, and the audit policy described here. Until the next release, build from `main` to get them: `go install github.com/NicholasCullenCooper/csaw/cmd/csaw@main`.
+Upgrading from v0.10.0? A project it mounted keeps working. [Coming from v0.10.0](docs/guide.md#coming-from-v0100) says what is different: copies in place of links, a lockfile, and two tools, Claude Code and Codex.
 
 On Windows: `scoop bucket add csaw https://github.com/NicholasCullenCooper/scoop-bucket`, then `scoop install csaw`. If macOS reports that it cannot verify a Homebrew install, run `xattr -d com.apple.quarantine "$(which csaw)"`.
 
-From the next release on, every archive on the releases page comes with an SBOM and a signed record of the build that made it. `gh attestation verify <archive> --repo NicholasCullenCooper/csaw` checks one; [SECURITY.md](SECURITY.md#checking-a-download) says what that covers.
+From v0.11.0 on, every archive on the releases page comes with an SBOM and a signed record of the build that made it. `gh attestation verify <archive> --repo NicholasCullenCooper/csaw` checks one; [SECURITY.md](SECURITY.md#checking-a-download) says what that covers.
 
 ## Quickstart
 
