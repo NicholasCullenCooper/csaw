@@ -245,6 +245,40 @@ func TestE2EEveryReadingCommandPrintsOneReport(t *testing.T) {
 		report(env, "csaw profile show", "profile", "show", "team/backend")
 		report(env, "csaw hook status", "hook", "status")
 		report(env, "csaw version", "version")
+
+		// csaw report reads the project as the others do and changes
+		// nothing in it. What it reports is a page, written under csaw's
+		// home, so with --json it prints the result document that names
+		// the file, and that file is the one thing that may appear.
+		if !reads["csaw report"] {
+			t.Fatal("csaw report is not in the list of commands that read")
+		}
+		covered["csaw report"] = true
+		before := env.snapshot()
+		doc, err := env.jsonRun("report")
+		if err != nil {
+			t.Fatalf("csaw report --json: %v", err)
+		}
+		written, _ := at(doc, "result", "report").(string)
+		if at(doc, "ok") != true || at(doc, "command") != "csaw report" || written == "" {
+			t.Fatalf("csaw report --json = %v, want a result document that names the page", doc)
+		}
+		page, err := filepath.Rel(filepath.Dir(env.projectDir), written)
+		if err != nil || filepath.Dir(written) != filepath.Join(env.csawHome, "reports") {
+			t.Fatalf("csaw report wrote %s, want a file in the reports folder of csaw's home (%v)", written, err)
+		}
+		after := env.snapshot()
+		delete(after, filepath.ToSlash(page))
+		delete(after, filepath.ToSlash(filepath.Dir(page))+"/")
+		for path, was := range before {
+			if now, ok := after[path]; !ok || now != was {
+				t.Errorf("csaw report --json changed %s", path)
+			}
+			delete(after, path)
+		}
+		for path := range after {
+			t.Errorf("csaw report --json added %s", path)
+		}
 	})
 
 	t.Run("in a source that vendors another", func(t *testing.T) {

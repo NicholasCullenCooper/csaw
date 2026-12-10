@@ -339,8 +339,15 @@ var writes = map[string]bool{
 
 // reads names every command that only reports. With --json each prints a
 // report of its own.
+//
+// csaw report is the one that differs. It reads the project and changes
+// nothing in it, in a source, or in a tool's settings, so it is here and
+// takes no --dry-run. What it reports is a page, which it writes to a file
+// under csaw's home or where --out says; with --json it prints a result
+// document that names the file.
 var reads = map[string]bool{
 	"csaw status":       true,
+	"csaw report":       true,
 	"csaw check":        true,
 	"csaw inspect":      true,
 	"csaw diff":         true,

@@ -1,9 +1,12 @@
 package budget
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 func TestTokensRoundsUpForEachFile(t *testing.T) {
@@ -67,5 +70,65 @@ func TestOfSaysWhichFilesHaveNoSize(t *testing.T) {
 	}
 	if report.Files != 2 || report.Tokens != 2 {
 		t.Errorf("files %d tokens %d, want 2 files and 2 tokens", report.Files, report.Tokens)
+	}
+}
+
+func TestSized(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		entry lock.EntryLock
+		want  bool
+	}{
+		{"a size on record", lock.EntryLock{Bytes: 12, ContentSHA256: "abc"}, true},
+		{"an empty file", lock.EntryLock{ContentSHA256: emptySHA256}, true},
+		{"no size, some content", lock.EntryLock{ContentSHA256: "abc"}, false},
+		{"nothing on record", lock.EntryLock{}, false},
+	} {
+		if got := Sized(tc.entry); got != tc.want {
+			t.Errorf("Sized(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestWithSizesReadsASizeOnlyFromTheFileThatWasMounted(t *testing.T) {
+	projectRoot := t.TempDir()
+	write := func(rel string, content string) string {
+		t.Helper()
+		full := filepath.Join(projectRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return workspace.ContentSHA256([]byte(content))
+	}
+	same := write("AGENTS.md", "twelve bytes")
+	write(".claude/rules/go.md", "edited since it was mounted")
+	recorded := write("kept.md", "x")
+
+	file := lock.File{Entries: []lock.EntryLock{
+		{Path: "AGENTS.md", ContentSHA256: same},
+		{Path: ".claude/rules/go.md", ContentSHA256: workspace.ContentSHA256([]byte("as mounted"))},
+		{Path: "kept.md", ContentSHA256: recorded, Bytes: 999},
+		{Path: "gone.md", ContentSHA256: same},
+		{Path: "../outside.md", ContentSHA256: same},
+		{Path: "empty.md", ContentSHA256: emptySHA256},
+		{Path: "nohash.md"},
+	}}
+	got := WithSizes(projectRoot, file)
+	want := []int64{12, 0, 999, 0, 0, 0, 0}
+	for index, entry := range got.Entries {
+		if entry.Bytes != want[index] {
+			t.Errorf("%s: %d bytes, want %d", entry.Path, entry.Bytes, want[index])
+		}
+	}
+	// The lock it was given is left as it was.
+	if file.Entries[0].Bytes != 0 {
+		t.Error("WithSizes wrote into the lock it was given")
+	}
+	// And it is what OfMount counts.
+	if a, b := Of(got), OfMount(projectRoot, file); a.Tokens != b.Tokens || a.Unsized != b.Unsized || a.Files != b.Files {
+		t.Errorf("Of(WithSizes) = %+v, OfMount = %+v", a, b)
 	}
 }

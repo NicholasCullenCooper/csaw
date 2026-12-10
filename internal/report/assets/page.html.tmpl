@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="generator" content="csaw {{.Version}}">
+<title>{{.Project}} · csaw report</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-good" viewBox="0 0 16 16"><circle class="shape" cx="8" cy="8" r="8"/><path class="glyph" d="M4.4 8.3l2.4 2.4 4.8-5.2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle class="shape" cx="8" cy="8" r="8"/><path class="glyph" d="M8 11.8V4.6M5 7.4l3-3 3 3"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path class="shape" d="M8 .8a1.3 1.3 0 0 1 1.13.66l6.5 11.5A1.3 1.3 0 0 1 14.5 15h-13a1.3 1.3 0 0 1-1.13-2.04l6.5-11.5A1.3 1.3 0 0 1 8 .8z"/><path class="glyph" d="M8 5.6v3.9M8 12.1v.2"/></symbol>
+  <symbol id="i-bad" viewBox="0 0 16 16"><path class="shape" d="M5 0h6l5 5v6l-5 5H5l-5-5V5z"/><path class="glyph" d="M5.3 5.3l5.4 5.4M10.7 5.3l-5.4 5.4"/></symbol>
+  <symbol id="i-quiet" viewBox="0 0 16 16"><circle class="shape" cx="8" cy="8" r="8"/><path class="glyph" d="M4.6 8h6.8"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect class="line" x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path class="line" d="M10.5 3.2v-.2a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.2"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path class="line" d="M6 3.5L10.5 8 6 12.5"/></symbol>
+</svg>
+
+<a class="skip" href="#verdict">Skip to the report</a>
+
+<header class="top">
+  <div class="wrap top-row">
+    <div class="title">
+      <p class="eyebrow"><span class="mark">csaw</span> report</p>
+      <h1>{{.Project}}</h1>
+    </div>
+    <p class="stamp">Written {{.Generated}}<span class="sep"> · </span><br>by csaw {{.Version}}</p>
+  </div>
+</header>
+
+<nav class="sections" aria-label="Sections of this report">
+  <div class="wrap sections-row">
+    <a href="#verdict">Verdict</a>
+    <a href="#budget">Budget</a>
+    <a href="#flow">Where it comes from</a>
+    <a href="#findings">Findings{{if .Findings.Open}} <span class="badge tone-{{.Findings.Tone}}">{{len .Findings.Open}}</span>{{end}}</a>
+    <a href="#files">Files</a>
+    <a href="#available">Not mounted here</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<section id="verdict" class="card verdict tone-{{.Verdict.Tone}}" aria-labelledby="verdict-h">
+  <div class="verdict-main">
+    <svg class="icon big" aria-hidden="true"><use href="#i-{{.Verdict.Tone}}"/></svg>
+    <div class="verdict-text">
+      <h2 id="verdict-h">{{.Verdict.Headline}}</h2>
+      <p class="lede">{{.Verdict.Detail}}</p>
+      {{- if .Verdict.Attention}}
+      <ul class="attention">
+        {{- range .Verdict.Attention}}
+        <li>{{.}}</li>
+        {{- end}}
+      </ul>
+      {{- end}}
+      {{- if .Verdict.Differences}}
+      <ul class="differences">
+        {{- range .Verdict.Differences}}
+        <li><code>{{.}}</code></li>
+        {{- end}}
+        {{- if .Verdict.More}}
+        <li class="more">and {{.Verdict.More}} more: <code>csaw status --json</code> lists them all</li>
+        {{- end}}
+      </ul>
+      {{- end}}
+      {{- template "fixes" .Verdict.Fixes}}
+    </div>
+  </div>
+  {{- if .Verdict.Tiles}}
+  <ul class="tiles" aria-label="Mounted files by state">
+    {{- range .Verdict.Tiles}}
+    <li class="tile tone-{{.Tone}}">
+      {{- if .Link}}
+      <a class="tile-box" href="#files" data-state="{{.State}}">
+      {{- else}}
+      <span class="tile-box">
+      {{- end}}
+        <span class="tile-value">{{.Value}}</span>
+        <span class="tile-label"><svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg>{{.Label}}</span>
+        <span class="tile-note">{{.Note}}</span>
+      {{- if .Link}}
+      </a>
+      {{- else}}
+      </span>
+      {{- end}}
+    </li>
+    {{- end}}
+  </ul>
+  {{- end}}
+  <dl class="facts">
+    {{- range .Verdict.Facts}}
+    <div class="fact{{if .Mono}} wide{{end}}">
+      <dt>{{.Label}}</dt>
+      <dd>{{if .Mono}}<code class="wrapping">{{.Value}}</code>{{else}}{{.Value}}{{end}}
+        {{- if .Copy}} <button type="button" class="copy small" data-copy="{{.Copy}}" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button>{{end}}</dd>
+    </div>
+    {{- end}}
+  </dl>
+</section>
+
+<section id="budget" class="card" aria-labelledby="budget-h">
+  <header class="card-head">
+    <h2 id="budget-h">Context budget</h2>
+    <p class="sub">About how much the mount asks an agent to read{{if .Budget.FromLock}}, once the lock is mounted{{end}}.</p>
+  </header>
+  {{- if not .Budget.Present}}
+  <p class="empty">Nothing is mounted, so there is no context to count.</p>
+  {{- else if .Budget.Unknown}}
+  <p class="empty">The size of the {{.Budget.Unsized}} here is not recorded, so the budget is not known. The lock was written before csaw kept sizes.</p>
+  <div class="fixes"><div class="fix"><div class="cmd"><code>csaw update</code><button type="button" class="copy" data-copy="csaw update" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div><span class="does">records the size of each file in the lock</span></div></div>
+  {{- else}}
+  <div class="hero">
+    <p class="hero-figure"><span class="hero-unit">about</span> <span class="hero-number">{{.Budget.Tokens}}</span> <span class="hero-unit">tokens in {{.Budget.Files}}</span></p>
+    <ul class="hero-split">
+      <li><span class="key always-key" aria-hidden="true"></span><strong>{{.Budget.Always}}</strong> read at the start of every session: instructions and rules</li>
+      <li><span class="key later-key" aria-hidden="true"></span><strong>{{.Budget.Rest}}</strong> read when they are used: skills, agents and the rest</li>
+    </ul>
+  </div>
+  <svg class="bar" width="100%" height="58" role="img" aria-labelledby="bar-title">
+    <title id="bar-title">The context by kind of file. The table below gives the same numbers.</title>
+    {{- if .Budget.HasTrack}}
+    <rect class="track" x="0" y="10" width="100%" height="28" rx="4"/>
+    {{- end}}
+    {{- range .Budget.Segments}}
+    <rect class="seg {{.Class}}" x="{{.X}}" y="10" width="{{.W}}" height="28" rx="4"><title>{{.Title}}</title></rect>
+    {{- end}}
+    {{- range .Budget.Segments}}{{if .ShowShare}}
+    <text class="seg-label {{.Class}}" x="{{.LabelX}}" y="29" text-anchor="middle">{{.Share}}</text>
+    {{- end}}{{end}}
+    <rect class="always" x="0" y="44" width="{{.Budget.AlwaysW}}" height="4" rx="2"><title>Read at the start of every session: about {{.Budget.Always}} tokens</title></rect>
+    {{- with .Budget.TotalOver}}
+    <rect class="over" x="{{.X}}" y="2" width="{{.W}}" height="4" rx="2"><title>Over the limit on all mounted context</title></rect>
+    {{- end}}
+    {{- with .Budget.AlwaysOver}}
+    <rect class="over" x="{{.X}}" y="44" width="{{.W}}" height="4" rx="2"><title>Over the limit on what is read at the start of every session</title></rect>
+    {{- end}}
+    {{- if .Budget.TotalTick}}
+    <line class="tick-halo" x1="{{.Budget.TotalTick}}" x2="{{.Budget.TotalTick}}" y1="1" y2="41"/>
+    <line class="tick" x1="{{.Budget.TotalTick}}" x2="{{.Budget.TotalTick}}" y1="1" y2="41"><title>The limit on all mounted context</title></line>
+    {{- end}}
+    {{- if .Budget.AlwaysTick}}
+    <line class="tick-halo" x1="{{.Budget.AlwaysTick}}" x2="{{.Budget.AlwaysTick}}" y1="40" y2="55"/>
+    <line class="tick" x1="{{.Budget.AlwaysTick}}" x2="{{.Budget.AlwaysTick}}" y1="40" y2="55"><title>The limit on what is read at the start of every session</title></line>
+    {{- end}}
+  </svg>
+  <p class="bar-key" aria-hidden="true">
+    <span><span class="key always-key"></span>read at the start of every session</span>
+    {{- if or .Budget.TotalTick .Budget.AlwaysTick}}
+    <span><span class="key tick-key"></span>a policy's limit</span>
+    {{- end}}
+    {{- if .Budget.HasTrack}}
+    <span><span class="key track-key"></span>room left under the limit</span>
+    {{- end}}
+    {{- if or .Budget.TotalOver .Budget.AlwaysOver}}
+    <span><span class="key over-key"></span>over a limit</span>
+    {{- end}}
+  </p>
+  <div class="scroll">
+  <table class="kinds">
+    <caption class="vh">The context by kind of file</caption>
+    <thead><tr><th scope="col">Kind</th><th scope="col" class="num">Files</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Share</th></tr></thead>
+    <tbody>
+      {{- range .Budget.Rows}}
+      <tr>
+        <th scope="row"><span class="dot {{.Class}}" aria-hidden="true"></span>{{.Label}}{{if .Always}} <span class="tag">every session</span>{{end}}</th>
+        <td class="num">{{.Files}}</td>
+        <td class="num">{{.Tokens}}</td>
+        <td class="num">{{.Share}}</td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  </div>
+  {{- if .Budget.Limits}}
+  <ul class="limits">
+    {{- range .Budget.Limits}}
+    <li class="tone-{{.Tone}}"><svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg><span><strong>{{.Word}}.</strong> {{.Text}}</span></li>
+    {{- end}}
+  </ul>
+  {{- end}}
+  {{- if .Budget.NoLimit}}
+  <p class="note">{{.Budget.NoLimit}} <code>max_context_tokens</code> and <code>max_always_tokens</code> in <code>.csaw/policy.yml</code> set one.</p>
+  {{- end}}
+  {{- if .Budget.Unsized}}
+  <p class="note">{{.Budget.Unsized}} more with no recorded size are in none of these numbers. <code>csaw update</code> records the sizes.</p>
+  {{- end}}
+  <p class="note">The numbers are csaw's fixed estimate, a token for every four bytes ({{.Budget.Estimate}}): the same on every machine, and not what a model's own tokenizer would count. A file mounted for two tools is counted once.</p>
+  {{- end}}
+</section>
+
+<section id="flow" class="card" aria-labelledby="flow-h">
+  <header class="card-head">
+    <h2 id="flow-h">Where it comes from</h2>
+    <p class="sub">From each source, through the kinds of file, to the tools that read them.{{if .Flow.Present}} {{if .Flow.ByFiles}}No file's size is recorded, so a band is as thick as its number of files.{{else}}A band is as thick as its tokens.{{end}}{{end}}</p>
+  </header>
+  {{- if .Flow.Present}}
+  <div class="flow-box"><div class="flow-inner">
+  <div class="flow-heads" aria-hidden="true"><span>Sources</span><span>Kinds of file</span><span>Tools</span></div>
+  <svg class="flow" id="flow-drawing" width="100%" height="{{.Flow.Height}}" role="img" aria-labelledby="flow-title">
+    <title id="flow-title">Sources on the left, kinds of file in the middle, tools on the right. The table below lists each source.</title>
+    <svg class="bands" x="0" y="0" width="44%" height="{{.Flow.Height}}" viewBox="0 0 100 {{.Flow.Height}}" preserveAspectRatio="none">
+      {{- range .Flow.Left}}
+      <path class="band {{.Class}}" d="{{.D}}" data-from="{{.From}}" data-to="{{.To}}"><title>{{.Title}}</title></path>
+      {{- end}}
+    </svg>
+    <svg class="bands" x="44%" y="0" width="56%" height="{{.Flow.Height}}" viewBox="0 0 100 {{.Flow.Height}}" preserveAspectRatio="none">
+      {{- range .Flow.Right}}
+      <path class="band {{.Class}}" d="{{.D}}" data-from="{{.From}}" data-to="{{.To}}"><title>{{.Title}}</title></path>
+      {{- end}}
+    </svg>
+    {{- range .Flow.Sources}}
+    <g class="node" data-node="{{.Key}}" data-source="{{.Full}}">
+      <title>{{.Full}}: {{.Sub}}{{if .Commit}}, at commit {{.Commit}}{{end}}</title>
+      <rect x="0" y="{{.Y}}" width="8" height="{{.H}}" rx="2"/>
+      <text class="node-label" x="0" y="{{.LabelY}}">{{.Label}}</text>
+      <text class="node-sub" x="0" y="{{.SubY}}">{{if .Commit}}<tspan class="node-commit">{{.Commit}} · </tspan>{{end}}{{.Sub}}</text>
+    </g>
+    {{- end}}
+    {{- range .Flow.Kinds}}
+    <g class="node {{.Class}}" data-node="{{.Key}}" data-kind="{{.Filter}}">
+      <title>{{.Full}}: {{.Sub}}</title>
+      <rect x="44%" y="{{.Y}}" width="8" height="{{.H}}" rx="2"/>
+      <text class="node-label" x="44%" y="{{.LabelY}}">{{.Label}}</text>
+      <text class="node-sub" x="44%" y="{{.SubY}}">{{.Sub}}</text>
+    </g>
+    {{- end}}
+    {{- range .Flow.Tools}}
+    <g class="node" data-node="{{.Key}}">
+      <title>{{.Full}}: {{.Sub}}</title>
+      <rect x="100%" y="{{.Y}}" width="8" height="{{.H}}" rx="2" transform="translate(-8 0)"/>
+      <text class="node-label" x="100%" y="{{.LabelY}}" text-anchor="end">{{.Label}}</text>
+      <text class="node-sub" x="100%" y="{{.SubY}}" text-anchor="end">{{.Sub}}</text>
+    </g>
+    {{- end}}
+  </svg>
+  </div></div>
+  {{- else}}
+  <p class="empty">{{if .Files.Rows}}No file here has a source to draw.{{else}}Nothing is mounted, so there is nothing to draw.{{end}}</p>
+  {{- end}}
+  {{- if .Sources}}
+  <div class="scroll">
+  <table class="sources">
+    <caption class="vh">The sources on this machine and what is mounted from each</caption>
+    <thead><tr><th scope="col">Source</th><th scope="col">Fetched from</th><th scope="col">Ref</th><th scope="col">Commit mounted</th><th scope="col" class="num">Files</th><th scope="col" class="num">Tokens</th></tr></thead>
+    <tbody>
+      {{- range .Sources}}
+      <tr{{if not .Used}} class="unused"{{end}}>
+        <th scope="row">{{.Name}}{{range .Notes}}<span class="row-note">{{.}}</span>{{end}}{{if not .Used}}<span class="row-note">Nothing is mounted from it here.</span>{{end}}</th>
+        <td class="wrapping" data-label="Fetched from">{{.Where}}</td>
+        <td data-label="Ref">{{if .Ref}}<code>{{.Ref}}</code>{{else}}<span class="faint">default branch</span>{{end}}</td>
+        <td data-label="Commit mounted">{{if .Commit}}<code title="{{.Commit}}">{{.CommitShort}}</code>{{else}}<span class="faint">none on record</span>{{end}}</td>
+        <td class="num" data-label="Files">{{.Files}}</td>
+        <td class="num" data-label="Tokens">{{.Tokens}}</td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  </div>
+  {{- else}}
+  <p class="empty">No source is registered on this machine. <code>csaw init &lt;dir&gt;</code> creates one, and <code>csaw source add &lt;name&gt; &lt;url&gt;</code> registers one that exists.</p>
+  {{- end}}
+</section>
+
+<section id="findings" class="card" aria-labelledby="findings-h">
+  <header class="card-head">
+    <h2 id="findings-h">Findings</h2>
+    <p class="sub">What <code>csaw audit</code> says about the mount: <span class="summary tone-{{.Findings.Tone}}">{{.Findings.Summary}}</span>.</p>
+  </header>
+  {{- if .Findings.Open}}
+  <ul class="findings">
+    {{- range .Findings.Open}}
+    {{- template "finding" .}}
+    {{- end}}
+  </ul>
+  {{- else}}
+  <p class="empty good"><svg class="icon tone-good" aria-hidden="true"><use href="#i-good"/></svg>The audit found nothing wrong.</p>
+  {{- end}}
+  {{- if .Findings.Passed}}
+  <details class="passed">
+    <summary><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>{{.Findings.PassedLabel}}</summary>
+    <ul class="findings">
+      {{- range .Findings.Passed}}
+      {{- template "finding" .}}
+      {{- end}}
+    </ul>
+  </details>
+  {{- end}}
+</section>
+
+<section id="files" class="card" aria-labelledby="files-h">
+  <header class="card-head">
+    <h2 id="files-h">{{if .Files.FromLock}}Files in the lock{{else}}Mounted files{{end}}</h2>
+    <p class="sub">{{if .Files.FromLock}}What <code>csaw sync</code> would mount here. {{end}}{{if .Files.Rows}}Open a file for its hash, its path in the source, the commit and how it is mounted.{{else}}Every file csaw has mounted in this project.{{end}}</p>
+  </header>
+  {{- if .Files.Rows}}
+  <div class="controls" id="file-controls" hidden>
+    <label class="control search"><span class="control-label">Search</span><input type="search" id="file-search" placeholder="A path, source, kind or state" autocomplete="off" spellcheck="false"></label>
+    <label class="control"><span class="control-label">Kind</span><select id="file-kind"><option value="">All kinds</option>{{range .Files.Kinds}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label>
+    <label class="control"><span class="control-label">Source</span><select id="file-source"><option value="">All sources</option>{{range .Files.Sources}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
+    <label class="control"><span class="control-label">State</span><select id="file-state"><option value="">All states</option>{{range .Files.States}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label>
+    <button type="button" class="plain" id="file-reset" hidden>Clear</button>
+  </div>
+  <p class="count" id="file-count" data-all="{{.Files.Count}}" aria-live="polite">{{.Files.Count}}</p>
+  <div class="file-head">
+    <button type="button" class="sort" data-sort="path" disabled>File</button>
+    <button type="button" class="sort" data-sort="source" disabled>Source</button>
+    <button type="button" class="sort" data-sort="kind" disabled>Kind</button>
+    <button type="button" class="sort num" data-sort="tokens" disabled>Tokens</button>
+    <button type="button" class="sort" data-sort="state" disabled>State</button>
+  </div>
+  <ul class="files" id="file-list">
+    {{- range .Files.Rows}}
+    <li class="file" data-path="{{.Path}}" data-kind="{{.Kind}}" data-source="{{.Source}}" data-state="{{.State}}" data-tokens="{{.TokenCount}}" data-search="{{.Search}}">
+      <details>
+        <summary>
+          <span class="f-path"><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><code>{{.Path}}</code></span>
+          <span class="f-source"><span class="vh">from </span>{{.Source}}</span>
+          <span class="f-kind"><span class="dot {{.KindClass}}" aria-hidden="true"></span>{{.Kind}}</span>
+          <span class="f-tokens num">{{.Tokens}}<span class="unit"> tokens</span></span>
+          <span class="f-state tone-{{.Tone}}"><svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg>{{.StateLabel}}</span>
+        </summary>
+        <dl class="detail">
+          {{- if .Why}}
+          <div class="wide"><dt>What it needs</dt><dd>{{.Why}}</dd></div>
+          {{- end}}
+          <div class="wide"><dt>Content hash</dt><dd>{{if .Hash}}<code class="wrapping">{{.Hash}}</code> <button type="button" class="copy small" data-copy="{{.Hash}}" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button>{{else}}<span class="faint">none on record</span>{{end}}</dd></div>
+          <div><dt>Path in the source</dt><dd>{{if .SourcePath}}<code class="wrapping">{{.SourcePath}}</code>{{else}}<span class="faint">none: csaw wrote this file itself</span>{{end}}</dd></div>
+          <div><dt>Mounted as</dt><dd>{{if .Mode}}{{.Mode}}{{else}}<span class="faint">not on record</span>{{end}}</dd></div>
+          <div class="wide"><dt>Commit</dt><dd>{{if .Commit}}<code class="wrapping">{{.Commit}}</code>{{if .Ref}} <span class="faint">on</span> <code>{{.Ref}}</code>{{end}}{{else}}<span class="faint">none on record: the source is a plain folder</span>{{end}}</dd></div>
+          <div><dt>Read by</dt><dd>{{if .ReadBy}}{{.ReadBy}}{{else}}<span class="faint">no tool csaw mounts for</span>{{end}}</dd></div>
+          {{- if .Tracked}}
+          <div><dt>Git</dt><dd>tracks this path, so it shows as changed whenever it differs from the commit</dd></div>
+          {{- end}}
+        </dl>
+      </details>
+    </li>
+    {{- end}}
+  </ul>
+  <p class="empty" id="file-none" hidden>No file matches.</p>
+  {{- if .Files.Twice}}
+  <p class="note">A file mounted for two tools is listed once for each place it is mounted, and counted once in the budget.</p>
+  {{- end}}
+  {{- else}}
+  <p class="empty">Nothing is mounted in this project.</p>
+  {{- end}}
+</section>
+
+<section id="available" class="card" aria-labelledby="available-h">
+  <header class="card-head">
+    <h2 id="available-h">Not mounted here</h2>
+    <p class="sub">{{if not .Available.Sources}}What the sources on this machine hold that this project does not mount.{{else if .Available.Total}}{{.Available.Count}} in the sources on this machine that this project does not mount, as <code>csaw find</code> lists them.{{else}}What the sources on this machine hold that this project does not mount.{{end}}</p>
+  </header>
+  {{- if not .Available.Sources}}
+  <p class="empty">No source on this machine can be read, so there is nothing to list. <code>csaw source add &lt;name&gt; &lt;url&gt;</code> registers one.</p>
+  {{- else if not .Available.Total}}
+  <p class="empty">Everything the sources on this machine hold is mounted here.</p>
+  {{- else}}
+  {{- range .Available.Groups}}
+  <details class="group"{{if .Open}} open{{end}}>
+    <summary><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span class="dot {{.Class}}" aria-hidden="true"></span><span class="group-name">{{.Label}}</span><span class="group-count">{{.Count}}</span></summary>
+    <ul class="offers">
+      {{- range .Items}}
+      <li class="offer">
+        <p class="offer-head"><strong class="offer-name">{{.Name}}</strong><span class="offer-meta">from {{.Source}} · about {{.Tokens}} tokens{{if .Files}} · {{.Files}}{{end}}</span></p>
+        {{- if .Description}}
+        <p class="offer-text">{{.Description}}</p>
+        {{- end}}
+        {{- if .Command}}
+        <div class="cmd"><code>{{.Command}}</code><button type="button" class="copy" data-copy="{{.Command}}" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div>
+        {{- else}}
+        <p class="note">Its path, <code class="wrapping">{{.Pattern}}</code>, holds a character that is not safe to paste into a shell, so no command is given. <code>csaw mount paths</code> takes the path in quotes.</p>
+        {{- end}}
+      </li>
+      {{- end}}
+    </ul>
+  </details>
+  {{- end}}
+  <p class="note">Items under an <code>experimental</code> folder are left out, as <code>csaw find</code> leaves them out.</p>
+  {{- end}}
+</section>
+
+</main>
+
+<footer class="wrap foot">
+  <p>This page is one file and loads nothing: no script, style, font or image comes from anywhere else, and its Content-Security-Policy forbids it. It was written by <code>csaw report</code> from what <code>csaw status</code>, <code>csaw audit</code> and <code>csaw find</code> know, and it shows the project as it stood on {{.Generated}}.</p>
+  <p>What is inside it is for reading, not for programs: a script should read <code>csaw status --json</code> and <code>csaw audit --json</code>.</p>
+</footer>
+
+<script>{{.JS}}</script>
+</body>
+</html>
+{{- define "fixes"}}
+{{- if .}}
+<div class="fixes">
+  {{- range .}}
+  <div class="fix"><div class="cmd"><code>{{.Command}}</code><button type="button" class="copy" data-copy="{{.Command}}" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div><span class="does">{{.Does}}</span></div>
+  {{- end}}
+</div>
+{{- end}}
+{{- end}}
+{{- define "finding"}}
+<li class="finding tone-{{.Tone}}">
+  <svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg>
+  <div class="finding-body">
+    <p class="finding-head"><span class="severity">{{.Severity}}</span><code class="finding-id">{{.ID}}</code>{{if .Org}}<span class="tag">organization policy</span>{{end}}</p>
+    <p class="finding-message">{{.Message}}</p>
+    {{- if .Detail}}
+    <p class="finding-detail">{{.Detail}}</p>
+    {{- end}}
+    {{- if or .Path .Source .Kind}}
+    <p class="finding-where">{{if .Path}}<span><span class="faint">file</span> <code class="wrapping">{{.Path}}</code></span>{{end}}{{if .Source}}<span><span class="faint">source</span> {{.Source}}</span>{{end}}{{if .Kind}}<span><span class="faint">kind</span> {{.Kind}}</span>{{end}}</p>
+    {{- end}}
+    {{- template "fixes" .Fixes}}
+  </div>
+</li>
+{{- end}}

@@ -90,7 +90,7 @@ func Of(file lock.File) Report {
 		}
 		seen[key] = true
 
-		if entry.Bytes == 0 && entry.ContentSHA256 != emptySHA256 {
+		if !Sized(entry) {
 			report.Unsized++
 			continue
 		}
@@ -122,6 +122,14 @@ func Of(file lock.File) Report {
 // csaw kept sizes has none; where the project's file is still the one that
 // was mounted, its size is read from there.
 func OfMount(projectRoot string, file lock.File) Report {
+	return Of(WithSizes(projectRoot, file))
+}
+
+// WithSizes returns file with the size filled in for every entry that has
+// none and whose file in the project still holds the content the entry
+// records. It is what OfMount counts, for a command that shows the size of
+// each file beside the total.
+func WithSizes(projectRoot string, file lock.File) lock.File {
 	sized := file
 	sized.Entries = append([]lock.EntryLock(nil), file.Entries...)
 	for i, entry := range sized.Entries {
@@ -138,7 +146,14 @@ func OfMount(projectRoot string, file lock.File) Report {
 		}
 		sized.Entries[i].Bytes = int64(len(content))
 	}
-	return Of(sized)
+	return sized
+}
+
+// Sized reports whether an entry's size is known: it records one, or it is
+// an empty file. Of leaves an entry that is not out of every total and
+// counts it as unsized.
+func Sized(entry lock.EntryLock) bool {
+	return entry.Bytes != 0 || entry.ContentSHA256 == emptySHA256
 }
 
 // Describe says a budget in a line: "about 1,240 tokens in 9 files (310
