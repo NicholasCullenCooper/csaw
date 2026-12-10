@@ -77,8 +77,18 @@ func TestE2EHookInstallAddsOneHookAndRemoveTakesOutOnlyThat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hook install --dry-run: %v", err)
 	}
-	if at(doc, "result", "command") != "csaw hook session-start" || len(at(doc, "result", "plan").([]any)) != 2 {
+	planned, _ := at(doc, "result", "hooks").([]any)
+	if len(planned) != 2 || len(at(doc, "result", "plan").([]any)) != 2 {
 		t.Fatalf("hook install --dry-run = %v", doc)
+	}
+	// Each tool's hook says which tool runs it, and the dry run gives the
+	// hook itself, for a settings file somebody else manages.
+	for index, tool := range []string{"claude", "codex"} {
+		want := "csaw hook session-start --tool " + tool
+		handlers, _ := at(planned[index], "hook", "hooks", "SessionStart").([]any)
+		if at(planned[index], "command") != want || len(handlers) != 1 {
+			t.Fatalf("hook install --dry-run, for %s = %v", tool, planned[index])
+		}
 	}
 	if env.readOutside(filepath.Join(claude, "settings.json")) != before {
 		t.Fatal("a dry run changed the settings file")
@@ -91,14 +101,14 @@ func TestE2EHookInstallAddsOneHookAndRemoveTakesOutOnlyThat(t *testing.T) {
 	if !strings.Contains(out, "Claude Code: added") || !strings.Contains(out, "Codex: added") || !strings.Contains(out, "/hooks") {
 		t.Fatalf("hook install said:\n%s", out)
 	}
-	if got := sessionStartCommands(t, filepath.Join(claude, "settings.json")); len(got) != 2 || got[0] != "echo mine" || got[1] != "csaw hook session-start" {
+	if got := sessionStartCommands(t, filepath.Join(claude, "settings.json")); len(got) != 2 || got[0] != "echo mine" || got[1] != "csaw hook session-start --tool claude" {
 		t.Fatalf("Claude Code's SessionStart hooks = %v", got)
 	}
 	settings := readJSONFile(t, filepath.Join(claude, "settings.json"))
 	if at(settings, "model") != "opus" || len(at(settings, "hooks", "Stop").([]any)) != 1 {
 		t.Fatalf("the person's own settings did not come through: %v", settings)
 	}
-	if got := sessionStartCommands(t, filepath.Join(codex, "hooks.json")); len(got) != 1 || got[0] != "csaw hook session-start" {
+	if got := sessionStartCommands(t, filepath.Join(codex, "hooks.json")); len(got) != 1 || got[0] != "csaw hook session-start --tool codex" {
 		t.Fatalf("Codex's SessionStart hooks = %v", got)
 	}
 
@@ -115,7 +125,8 @@ func TestE2EHookInstallAddsOneHookAndRemoveTakesOutOnlyThat(t *testing.T) {
 		t.Fatalf("hook status: %v", err)
 	}
 	for _, hook := range at(status, "hooks").([]any) {
-		if at(hook, "installed") != true {
+		tool, _ := at(hook, "tool").(string)
+		if at(hook, "installed") != true || at(hook, "command") != "csaw hook session-start --tool "+tool {
 			t.Fatalf("hook status = %v", status)
 		}
 	}
@@ -316,5 +327,194 @@ func TestE2ESessionStartPrintsItsOneLineAndNothingBesides(t *testing.T) {
 	}
 	if got := env.readFile(".claude/rules/go.md"); got != "rule v2" {
 		t.Fatalf("the rule is %q", got)
+	}
+}
+
+// A tool may read a project's instructions and skills as a session starts,
+// before the hook has finished (Claude Code does). The session the hook
+// mounts files in then has only the hook's line, so the line says so: read
+// the instructions now, and a new session loads the rest.
+func TestE2ESessionStartTellsTheAgentWhatThisSessionMayHaveMissed(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	_, url, _ := env.teamProject()
+	env.teammate("teammate", authorProject)
+	env.run("source", "add", "team", url)
+
+	if _, err := env.runAllowError("hook", "session-start", "--tool", "cursor"); exitCode(err) != 2 {
+		t.Fatalf("session-start for a tool csaw has no hook for: exit %d (%v), want 2", exitCode(err), err)
+	}
+	if env.fileExists("AGENTS.md") {
+		t.Fatal("session-start for a tool csaw has no hook for mounted the project's context")
+	}
+	out := env.run("hook", "session-start", "--tool", "codex")
+	for _, want := range []string{"csaw: mounted this project's AI context", "may not have loaded them", "read AGENTS.md now", "a new session loads the rest"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("session-start does not say %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatalf("session-start said more than one line:\n%s", out)
+	}
+	// A session that starts in sync missed nothing, and is told nothing.
+	if out := env.run("hook", "session-start"); strings.TrimSpace(out) != "" {
+		t.Fatalf("a second session-start said:\n%s", out)
+	}
+}
+
+// The file the line names is one of two fixed names, and only when the
+// project has it mounted: nothing a lock says is put in front of the agent.
+func TestE2ESessionStartNamesNoFileWhereNoInstructionsAreMounted(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	env.seedProject()
+	_, url := env.remoteSource("rules", map[string]string{
+		"csaw.yml":    "only-rules:\n  include:\n    - rules/**\n",
+		"rules/go.md": "a rule",
+	})
+	env.run("source", "add", "rules", url)
+	env.run("use", "rules/only-rules", "--tools", "claude")
+	env.commitLock()
+	env.teammate("teammate", authorProject)
+	env.run("source", "add", "rules", url)
+
+	out := env.run("hook", "session-start")
+	if !strings.Contains(out, "may not have loaded them") || !strings.Contains(out, "a new session will") {
+		t.Fatalf("session-start said:\n%s", out)
+	}
+	if strings.Contains(out, "read ") || strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatalf("session-start names a file to read where no instructions are mounted:\n%s", out)
+	}
+}
+
+// claudeHookOutput reads what the hook printed for Claude Code: one line
+// of JSON in the form Claude Code takes from a SessionStart hook. It
+// returns the text Claude Code adds to the agent's context, and whether
+// the hook asked for the skills to be looked for again.
+func claudeHookOutput(t *testing.T, out string) (context string, reloadSkills bool) {
+	t.Helper()
+	line := strings.TrimSpace(out)
+	if line == "" || strings.Count(line, "\n") != 0 {
+		t.Fatalf("for Claude Code the hook prints one line of JSON, and printed:\n%s", out)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(line), &doc); err != nil {
+		t.Fatalf("for Claude Code the hook prints JSON: %v\n%s", err, out)
+	}
+	if at(doc, "hookSpecificOutput", "hookEventName") != "SessionStart" {
+		t.Fatalf("the hook's JSON does not name its event: %s", out)
+	}
+	context, _ = at(doc, "hookSpecificOutput", "additionalContext").(string)
+	reloadSkills, _ = at(doc, "hookSpecificOutput", "reloadSkills").(bool)
+	return context, reloadSkills
+}
+
+// Claude Code reads a project's instructions and looks for its skills as a
+// session starts, before the hook has finished. So for Claude Code the hook
+// gives what the session started without: the text of the instructions it
+// just wrote, and a request to look for skills again. Rules are loaded
+// once, so those it can only name.
+func TestE2ESessionStartGivesClaudeCodeWhatTheSessionStartedWithout(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	work, url, _ := env.teamProject()
+	env.teammate("teammate", authorProject)
+
+	// What the hook could not do is said in the same form.
+	context, reload := claudeHookOutput(t, env.run("hook", "session-start", "--tool", "claude"))
+	if !strings.Contains(context, "has not registered") || reload {
+		t.Fatalf("with an unregistered source the hook gave Claude Code (reload skills: %v):\n%s", reload, context)
+	}
+
+	env.run("source", "add", "team", url)
+	context, reload = claudeHookOutput(t, env.run("hook", "session-start", "--tool", "claude"))
+	for _, want := range []string{"csaw: mounted this project's AI context", "AGENTS.md", "team instructions", "1 rule file", "a new session"} {
+		if !strings.Contains(context, want) {
+			t.Fatalf("after mounting, the hook did not give Claude Code %q:\n%s", want, context)
+		}
+	}
+	if !reload {
+		t.Fatal("the hook mounted a skill and did not ask Claude Code to look for skills again")
+	}
+	// A session that starts in sync started with everything.
+	if out := env.run("hook", "session-start", "--tool", "claude"); strings.TrimSpace(out) != "" {
+		t.Fatalf("a second session-start said:\n%s", out)
+	}
+
+	// The lock moves on, twice: a rule, then a skill.
+	teammateProject := filepath.Join(filepath.Dir(authorProject), "teammate", "project")
+	moveLock := func(files map[string]string) {
+		t.Helper()
+		env.chdir(authorProject)
+		env.csawHome = filepath.Join(filepath.Dir(authorProject), ".csaw")
+		os.Setenv("CSAW_HOME", env.csawHome)
+		env.pushSource(work, files, "a newer file")
+		env.run("pull", "team")
+		env.run("update")
+		env.commitLock()
+		runGit(t, teammateProject, "pull", "-q")
+		env.csawHome = filepath.Join(filepath.Dir(authorProject), "teammate", ".csaw")
+		os.Setenv("CSAW_HOME", env.csawHome)
+		env.chdir(teammateProject)
+	}
+
+	// The session started with the instructions as they still are, so they
+	// are not given again. The rule it started with is the old one.
+	moveLock(map[string]string{"rules/go.md": "rule v2"})
+	context, _ = claudeHookOutput(t, env.run("hook", "session-start", "--tool", "claude"))
+	if !strings.Contains(context, "1 rule file") || strings.Contains(context, "team instructions") {
+		t.Fatalf("after a rule changed, the hook gave Claude Code:\n%s", context)
+	}
+
+	// Skills are looked for again, and there is nothing else to say.
+	moveLock(map[string]string{"skills/demo/SKILL.md": "---\nname: demo\ndescription: a newer demo skill\n---\n"})
+	context, reload = claudeHookOutput(t, env.run("hook", "session-start", "--tool", "claude"))
+	if !reload || !strings.Contains(context, "csaw: mounted") || strings.Contains(context, "rule file") || strings.Contains(context, "team instructions") || strings.Contains(context, "AGENTS.md") {
+		t.Fatalf("after a skill changed, the hook gave Claude Code (reload skills: %v):\n%s", reload, context)
+	}
+}
+
+// Claude Code takes a limited amount of text from a hook. Instructions
+// longer than that are not cut short: the agent is told to read the file.
+func TestE2ESessionStartHasClaudeCodeReadInstructionsTooLongToGive(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	env.seedProject()
+	long := "# Instructions\n\n" + strings.Repeat("Keep every function short and say what it is for.\n", 300) + "THE-LAST-LINE\n"
+	_, url := env.remoteSource("long", map[string]string{
+		"csaw.yml":  "all:\n  include:\n    - AGENTS.md\n",
+		"AGENTS.md": long,
+	})
+	env.run("source", "add", "long", url)
+	env.run("use", "long/all", "--tools", "claude")
+	env.commitLock()
+	env.teammate("teammate", authorProject)
+	env.run("source", "add", "long", url)
+
+	context, _ := claudeHookOutput(t, env.run("hook", "session-start", "--tool", "claude"))
+	if !strings.Contains(context, "read AGENTS.md now") || strings.Contains(context, "THE-LAST-LINE") || strings.Contains(context, "Keep every function short") {
+		t.Fatalf("with long instructions the hook gave Claude Code %d bytes:\n%.600s", len(context), context)
+	}
+}
+
+// A source may give Claude Code its own CLAUDE.md. Then that file is the
+// instructions, and its text is what the session started without.
+func TestE2ESessionStartGivesClaudeCodeItsOwnInstructionFile(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject := env.projectDir
+	env.seedProject()
+	_, url := env.remoteSource("own", map[string]string{
+		"csaw.yml":  "all:\n  include:\n    - CLAUDE.md\n",
+		"CLAUDE.md": "instructions written for Claude Code",
+	})
+	env.run("source", "add", "own", url)
+	env.run("use", "own/all", "--tools", "claude")
+	env.commitLock()
+	env.teammate("teammate", authorProject)
+	env.run("source", "add", "own", url)
+
+	context, _ := claudeHookOutput(t, env.run("hook", "session-start", "--tool", "claude"))
+	if !strings.Contains(context, "CLAUDE.md") || !strings.Contains(context, "instructions written for Claude Code") || strings.Contains(context, "AGENTS.md") {
+		t.Fatalf("the hook gave Claude Code:\n%s", context)
 	}
 }

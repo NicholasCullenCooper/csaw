@@ -225,9 +225,17 @@ csaw hook status
 csaw hook remove
 ```
 
-The hook goes in your settings, not in any project: `~/.claude/settings.json` and `~/.codex/hooks.json`. It runs `csaw hook session-start`, which is `csaw sync` with nobody there to answer. It mounts what the project's lock describes, from sources you have already registered. Where it can't, it leaves the project as it is and prints one line, which the tool puts in front of the agent: the lock names a source this machine has not registered, or a file of yours is in the way. Registering a source means trusting it, and that stays your decision, so run `csaw sync` yourself once in such a project. The hook never stops a session from starting, and in a project with no lock it does nothing and says nothing.
+The hook goes in your settings, not in any project: `~/.claude/settings.json` and `~/.codex/hooks.json`. It runs `csaw hook session-start --tool claude` (`--tool codex` in Codex's), which is `csaw sync` with nobody there to answer. It mounts what the project's lock describes, from sources you have already registered. Where it can't, it leaves the project as it is and prints one line, which the tool puts in front of the agent: the lock names a source this machine has not registered, or a file of yours is in the way. Registering a source means trusting it, and that stays your decision, so run `csaw sync` yourself once in such a project. The hook never stops a session from starting, and in a project with no lock it does nothing and says nothing.
 
-Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` once after installing. If a dotfile manager owns those settings files, `csaw hook install --dry-run` prints the hook for you to add to the managed copy.
+A session the hook mounts files in has already started. That is the first session after a clone, and after a pull that moves the lock; every other session starts in sync, and the hook says nothing. Claude Code reads a project's instructions and looks for its skills before the hook has finished, so for Claude Code the hook gives that session what it started without:
+
+- **The instructions.** The text of the instruction file it just wrote (`AGENTS.md`, or the project's own `CLAUDE.md`) goes into the agent's context with the hook's line. Claude Code keeps 10,000 characters of what a hook adds, so where line and text come to more than 9,000 bytes the text is left out and the agent is told to read the file.
+- **The skills.** The hook asks Claude Code to look for skills again, and the ones it just mounted are there for the first prompt.
+- **Not the rules.** Claude Code loads `.claude/rules` only as a session starts. Where the hook wrote rule files, it tells the agent to tell you that a new session will have them.
+
+This was tried on Claude Code 2.1.195, run with `-p`: a session started in a fresh clone had the instructions and the skill, and not the rule. For Codex the hook prints its line in plain words, which also tells the agent to read `AGENTS.md` now and that a new session loads the rest. What Codex does with a file written as a session starts has not been tried.
+
+Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` once after installing. If a dotfile manager owns those settings files, `csaw hook install --dry-run` prints each tool's hook for you to add to the managed copy. Keep the `--tool` it names: without it Claude Code gets the plain line, and the first session after a clone starts without the project's instructions and skills.
 
 ## Change a source and share it
 
@@ -763,7 +771,7 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Access is git's job.** Who can read a source is decided by the git host. csaw adds no authentication of its own.
 - **A machine's own configuration is its owner's.** The policy governs what a project accepts, not what else a person mounts in other projects.
 - **The context budget is an estimate.** A token for every four bytes is a yardstick that reads the same everywhere. Use it to compare mounts and to set a limit, not to predict what a model will count.
-- **A hook in your settings is yours to review.** `csaw hook install` adds one line to your own Claude Code and Codex settings, and Codex asks you to approve it before it runs. Read what it runs: `csaw hook session-start`.
+- **A hook in your settings is yours to review.** `csaw hook install` adds one line to your own Claude Code and Codex settings, and Codex asks you to approve it before it runs. Read what it runs: `csaw hook session-start --tool claude`, and `--tool codex` in Codex's. Where it has just written a project's instructions, it gives Claude Code's agent their text, and only when the file holds what the lock records, which is what a source you registered holds.
 
 ## Coming from v0.11.0
 
@@ -824,6 +832,8 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |
 | `csaw sync` says the lock uses a source not registered on this machine | Run the `csaw source add` line it prints, or `csaw sync --yes` |
 | A session starts with a line from csaw saying the context is not what the lock describes | The session-start hook could not sync by itself: the lock names a source this machine has not registered, or a file of yours is in the way. Run `csaw sync` in a terminal in that project; it asks what the hook would not decide |
+| The first session after a clone, or after a pull that moved the lock, does not follow a rule the project mounts | The session-start hook wrote the rule while that session was starting, and Claude Code loads `.claude/rules` only as a session starts. Start a new session |
+| That first session has neither the project's instructions nor its skills | In Claude Code, the hook in your settings does not say which tool runs it: change its command to `csaw hook session-start --tool claude`, which is what `csaw hook status` looks for and `csaw hook install` writes. In Codex, start a new session: what Codex does with files written as a session starts has not been tried |
 | `csaw hook install` says neither tool's folder is on this machine | It adds the hook only for a tool it finds. Name one: `csaw hook install --tool claude` |
 | Codex does not run the session-start hook | Codex runs a hook from your own settings only after you have reviewed it. Start Codex and run `/hooks` |
 | A command exits 3 in a script or an agent's shell | csaw stopped where it would have asked a person, and changed nothing. The message names the flag for each answer (`--yes`, `--force`, `--skip-conflicts`, or the profile to mount); with `--json` they are in `error.decision` |

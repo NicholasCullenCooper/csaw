@@ -2,17 +2,22 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/hooks"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
+	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/workspace"
@@ -23,11 +28,19 @@ import (
 // a person's settings are copied to.
 const sessionStartCommand = "csaw hook session-start"
 
+// sessionStartCommandFor is the command in one tool's hook. It names the
+// tool, because the tools do not take the same thing from a hook: Claude
+// Code reads a JSON document, which can give the agent text and ask for
+// skills to be looked for again, and Codex is given a line of plain words.
+func sessionStartCommandFor(tool string) string {
+	return sessionStartCommand + " --tool " + tool
+}
+
 // sessionStartHook is the hook csaw adds to a tool's own settings: one
 // SessionStart handler, for every way a session starts.
-func sessionStartHook() hooks.Config {
+func sessionStartHook(tool string) hooks.Config {
 	return hooks.Config{Hooks: map[string][]hooks.Group{
-		"SessionStart": {{Hooks: []map[string]any{{"type": "command", "command": sessionStartCommand, "timeout": 60}}}},
+		"SessionStart": {{Hooks: []map[string]any{{"type": "command", "command": sessionStartCommandFor(tool), "timeout": 60}}}},
 	}}
 }
 
@@ -129,16 +142,19 @@ func realFile(path string) string {
 type hookDoc struct {
 	Tool string `json:"tool"`
 	Path string `json:"path"`
+	// Command is what this tool's hook runs.
+	Command string `json:"command"`
 	// Installed says whether the file holds csaw's hook now.
 	Installed bool `json:"installed"`
 	// Changed says whether this run changed the file.
 	Changed bool `json:"changed"`
+	// Hook is the hook itself, in a dry run of install: what to add under
+	// "hooks" in a settings file somebody else manages.
+	Hook *hooks.Config `json:"hook,omitempty"`
 }
 
 type hookReport struct {
-	// Command is what the hook runs.
-	Command string    `json:"command"`
-	Hooks   []hookDoc `json:"hooks"`
+	Hooks []hookDoc `json:"hooks"`
 	// OnPath says whether a csaw is on the PATH for the hook to find.
 	OnPath bool `json:"csaw_on_path"`
 }
@@ -162,12 +178,17 @@ lock at the start of every session, so nobody has to remember csaw sync.
 The hook is one line in your own settings, not in any project: Claude Code's
 ~/.claude/settings.json and Codex's ~/.codex/hooks.json. It runs
 
-  csaw hook session-start
+  csaw hook session-start --tool claude     (--tool codex, in Codex's)
 
 which does what csaw sync does when nobody is there to answer: it mounts
 what the project's .csaw/lock.yml describes, from sources this machine has
 already registered. It never registers a source, never replaces a file that
-is in the way, and never stops a session from starting.`,
+is in the way, and never stops a session from starting.
+
+A session the hook mounts files in has already started. For Claude Code the
+hook gives the agent the instructions it just wrote and has the skills
+looked for again; csaw hook session-start --help says what each tool is
+given.`,
 	}
 	cmd.AddCommand(newHookInstallCommand(), newHookRemoveCommand(), newHookStatusCommand(), newHookSessionStartCommand())
 	return cmd
@@ -225,19 +246,22 @@ func changeUserHooks(cmd *cobra.Command, tools []string, install bool) error {
 	if err != nil {
 		return err
 	}
-	owned := sessionStartHook()
 	dry := isDryRun(cmd)
 	out := cmd.OutOrStdout()
-	report := hookReport{Command: sessionStartCommand, Hooks: []hookDoc{}, OnPath: csawOnPath()}
+	report := hookReport{Hooks: []hookDoc{}, OnPath: csawOnPath()}
 	var steps []planStep
 	for _, file := range files {
+		owned := sessionStartHook(file.Tool)
 		path := realFile(file.Path)
 		present, _, err := hooks.Inspect(path, owned)
 		if err != nil {
 			return fmt.Errorf("%s: %w", file.Label, err)
 		}
 		has := present > 0
-		doc := hookDoc{Tool: file.Tool, Path: file.Path, Installed: has}
+		doc := hookDoc{Tool: file.Tool, Path: file.Path, Command: sessionStartCommandFor(file.Tool), Installed: has}
+		if dry && install {
+			doc.Hook = &owned
+		}
 		switch {
 		case install && has:
 			steps = append(steps, planStep{Action: "keep", Path: file.Path, Detail: file.Label + " already has the hook"})
@@ -245,7 +269,7 @@ func changeUserHooks(cmd *cobra.Command, tools []string, install bool) error {
 				fmt.Fprintf(out, "%s %s already has the hook (%s)\n", output.SymbolOK, file.Label, file.Path)
 			}
 		case install:
-			steps = append(steps, planStep{Action: "add", Path: file.Path, Detail: fmt.Sprintf("a SessionStart hook for %s that runs: %s", file.Label, sessionStartCommand)})
+			steps = append(steps, planStep{Action: "add", Path: file.Path, Detail: fmt.Sprintf("a SessionStart hook for %s that runs: %s", file.Label, sessionStartCommandFor(file.Tool))})
 			if !dry {
 				if _, err := hooks.Merge(path, owned); err != nil {
 					return fmt.Errorf("%s: %w", file.Label, err)
@@ -274,9 +298,12 @@ func changeUserHooks(cmd *cobra.Command, tools []string, install bool) error {
 		report.Hooks = append(report.Hooks, doc)
 	}
 	if dry {
-		showPlan(cmd, steps, map[string]any{"command": sessionStartCommand, "hook": sessionStartHook(), "hooks": report.Hooks, "csaw_on_path": report.OnPath})
+		showPlan(cmd, steps, map[string]any{"hooks": report.Hooks, "csaw_on_path": report.OnPath})
 		if install {
-			fmt.Fprintf(out, "\nThe hook, to add by hand under \"hooks\" where a file is managed for you:\n  %s\n", hooks.Encode(sessionStartHook()))
+			fmt.Fprintf(out, "\nThe hook, to add by hand under \"hooks\" where a file is managed for you:\n")
+			for _, file := range files {
+				fmt.Fprintf(out, "  %s: %s\n", file.Label, hooks.Encode(sessionStartHook(file.Tool)))
+			}
 		}
 		return nil
 	}
@@ -297,15 +324,14 @@ func newHookStatusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			owned := sessionStartHook()
-			report := hookReport{Command: sessionStartCommand, Hooks: []hookDoc{}, OnPath: csawOnPath()}
+			report := hookReport{Hooks: []hookDoc{}, OnPath: csawOnPath()}
 			unreadable := map[string]string{}
 			for _, file := range files {
-				present, _, err := hooks.Inspect(realFile(file.Path), owned)
+				present, _, err := hooks.Inspect(realFile(file.Path), sessionStartHook(file.Tool))
 				if err != nil {
 					unreadable[file.Tool] = err.Error()
 				}
-				report.Hooks = append(report.Hooks, hookDoc{Tool: file.Tool, Path: file.Path, Installed: err == nil && present > 0})
+				report.Hooks = append(report.Hooks, hookDoc{Tool: file.Tool, Path: file.Path, Command: sessionStartCommandFor(file.Tool), Installed: err == nil && present > 0})
 			}
 			if wantsJSON(cmd) {
 				return emitJSON(cmd, report)
@@ -348,7 +374,8 @@ type sessionStartResult struct {
 }
 
 func newHookSessionStartCommand() *cobra.Command {
-	return &cobra.Command{
+	var tool string
+	cmd := &cobra.Command{
 		Use:   "session-start",
 		Short: "What the hook runs: sync this project's context, unattended",
 		Long: `Bring the project in the current folder in line with its .csaw/lock.yml, as
@@ -363,13 +390,37 @@ It is csaw sync with nobody to answer:
   - A file that is in the way is left alone.
   - Outside a git repository, or in one with no lock, it does nothing and
     says nothing.
-  - It always exits 0, so it cannot stop a session from starting.
+  - Whatever the sync comes to, it exits 0, so it cannot stop a session
+    from starting.
 
 It prints one line when it changed the project's files or could not, and
 nothing when the project was already in sync: what it prints is put in front
-of the agent.`,
+of the agent.
+
+A tool reads a project's instructions and looks for its skills as a session
+starts, while this is still running, so the session it mounts files in
+starts without them. --tool says whose hook this is, and what is printed is
+what that tool takes:
+
+  --tool claude   One line of JSON, as Claude Code reads it from a hook. It
+                  carries the line; the text of the instructions this run
+                  wrote (AGENTS.md, or the project's own CLAUDE.md), where
+                  line and text are within 9,000 bytes, and otherwise a
+                  word to the agent to read the file; and a request to look
+                  for skills again. Rules are loaded only as a session
+                  starts, so the agent is told to say that a new session
+                  will have the ones this run wrote.
+  --tool codex    The line in plain words. It also tells the agent to read
+                  AGENTS.md now, and that a new session loads the rest.
+
+csaw hook install writes the flag into each tool's hook. With no --tool,
+the line in plain words. Any other tool is refused, and nothing is mounted.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			tool = strings.ToLower(strings.TrimSpace(tool))
+			if tool != "" && tool != "claude" && tool != "codex" {
+				return usageError(fmt.Errorf("unknown tool %q: csaw has a session-start hook for claude and codex", tool))
+			}
 			if current != nil {
 				current.unattended = true
 			}
@@ -382,6 +433,13 @@ of the agent.`,
 			result.Project = projectRoot
 			if isDryRun(cmd) {
 				return runSync(cmd, syncOptions{})
+			}
+
+			// What the session started with, to tell afterwards which of
+			// the files a tool reads once this run wrote.
+			var before map[string]string
+			if tool == "claude" {
+				before = heldBeforeSync(projectRoot)
 			}
 
 			// What a sync says is for a person at a terminal. Here it
@@ -413,17 +471,232 @@ of the agent.`,
 						line += fmt.Sprintf(" %s edited in this project %s replaced; the edited %s kept in %s/%s.",
 							countLabel(len(outcome.kept), "file"), wasOrWere(len(outcome.kept)), copyIsOrCopiesAre(len(outcome.kept)), runtime.StashDirName, workspace.ModifiedDirName)
 					}
-					fmt.Fprintln(real, line)
+					if tool == "claude" {
+						sayToAgent(real, tool, forClaudeCode(projectRoot, line, missedByClaudeCode(projectRoot, before)), true)
+					} else {
+						sayToAgent(real, tool, line+" "+missedByThisSession(instructionsToRead(projectRoot)), false)
+					}
 				}
 			default:
 				failure := classify(syncErr)
 				result.Code, result.Message = failure.Code, firstLine(syncErr.Error(), 400)
-				fmt.Fprintln(real, sessionStartNote(failure, result.Message))
+				sayToAgent(real, tool, sessionStartNote(failure, result.Message), false)
 			}
 			setResult(result)
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&tool, "tool", "", "the tool whose hook this is: claude, codex (what is printed is in the form that tool takes)")
+	return cmd
+}
+
+// claudeSessionStart is what Claude Code reads from the output of a
+// SessionStart hook: text it adds to the agent's context before the first
+// prompt, and whether to look for skills and commands again once the hooks
+// are done.
+type claudeSessionStart struct {
+	Output claudeSessionStartOutput `json:"hookSpecificOutput"`
+}
+
+type claudeSessionStartOutput struct {
+	Event        string `json:"hookEventName"`
+	Context      string `json:"additionalContext,omitempty"`
+	ReloadSkills bool   `json:"reloadSkills,omitempty"`
+}
+
+// sayToAgent prints what the hook has for the agent, in the form the tool
+// takes it: one line of JSON for Claude Code, and the words themselves for
+// Codex and for a run that names no tool.
+func sayToAgent(out io.Writer, tool string, text string, reloadSkills bool) {
+	if tool != "claude" {
+		fmt.Fprintln(out, text)
+		return
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(claudeSessionStart{Output: claudeSessionStartOutput{Event: "SessionStart", Context: text, ReloadSkills: reloadSkills}})
+}
+
+const (
+	// claudeInstructions is the file Claude Code reads a project's
+	// instructions from, and claudeRules the folder it reads rules from.
+	claudeInstructions = "CLAUDE.md"
+	claudeRules        = ".claude/rules/"
+	// claudeContextLimit is how many bytes the hook gives Claude Code,
+	// which keeps 10,000 characters of what a hook adds. A byte is never
+	// more than a character, so what fits here fits there.
+	claudeContextLimit = 9000
+)
+
+// readAsASessionStarts reports whether path is a file Claude Code reads
+// once, as a session starts: its instructions, the file csaw's own
+// CLAUDE.md loads them from, and the rules.
+func readAsASessionStarts(path string) bool {
+	return path == claudeInstructions || path == mount.BridgedFile || strings.HasPrefix(path, claudeRules)
+}
+
+// heldBeforeSync hashes those files as the project holds them before the
+// sync, at the paths the lock gives. That is what the session started
+// with, and afterwards it tells the files this run wrote from the ones
+// that were already there.
+func heldBeforeSync(projectRoot string) map[string]string {
+	held := map[string]string{}
+	locked, ok, err := lock.Read(projectRoot)
+	if err != nil || !ok {
+		return held
+	}
+	for _, entry := range locked.Entries {
+		if !readAsASessionStarts(entry.Path) || !fs.ValidPath(entry.Path) {
+			continue
+		}
+		if hash, err := workspace.FileSHA256(filepath.Join(projectRoot, filepath.FromSlash(entry.Path))); err == nil {
+			held[entry.Path] = hash
+		}
+	}
+	return held
+}
+
+// claudeMissed is what a Claude Code session started without, after a
+// sync that changed files.
+type claudeMissed struct {
+	// File is the project file holding the instructions the session did
+	// not load, and Hash the lock's hash of it. File is empty when the
+	// session started with the instructions as they now are, and when the
+	// project mounts none for Claude Code.
+	File string
+	Hash string
+	// Rules counts the rule files this run wrote.
+	Rules int
+}
+
+// missedByClaudeCode works out what the session started without: of the
+// files Claude Code reads once, the ones that did not hold the locked
+// content before the sync. Claude Code 2.1.195, run with -p, started a
+// session with neither instructions nor skills where the hook had just
+// mounted both, and with both in the next.
+func missedByClaudeCode(projectRoot string, before map[string]string) claudeMissed {
+	var missed claudeMissed
+	locked, ok, err := lock.Read(projectRoot)
+	if err != nil || !ok {
+		return missed
+	}
+	entries := make(map[string]lock.EntryLock, len(locked.Entries))
+	for _, entry := range locked.Entries {
+		entries[entry.Path] = entry
+	}
+	written := func(path string) bool {
+		entry, mounted := entries[path]
+		return mounted && (entry.ContentSHA256 == "" || before[path] != entry.ContentSHA256)
+	}
+	for path := range entries {
+		if strings.HasPrefix(path, claudeRules) && written(path) {
+			missed.Rules++
+		}
+	}
+
+	own, mounted := entries[claudeInstructions]
+	if !mounted {
+		return missed
+	}
+	// The CLAUDE.md csaw generates is one line that loads AGENTS.md, and
+	// the instructions are in that file.
+	file := claudeInstructions
+	if own.Mode == "generated" {
+		file = mount.BridgedFile
+	}
+	holds, mounted := entries[file]
+	if mounted && (written(claudeInstructions) || written(file)) {
+		missed.File, missed.Hash = file, holds.ContentSHA256
+	}
+	return missed
+}
+
+// forClaudeCode is the text the hook gives Claude Code's agent after a
+// mount: the line, then what the session started without. The
+// instructions are given as text where they fit, because an agent told
+// only to go and read a file may not: asked for a short function, one
+// answered without reading it.
+func forClaudeCode(projectRoot string, line string, missed claudeMissed) string {
+	rules := ""
+	if missed.Rules > 0 {
+		rules = fmt.Sprintf(" %s in .claude/rules %s written too, and Claude Code loads rules only as a session starts: tell the user that a new session will have %s.",
+			countLabel(missed.Rules, "rule file"), wasOrWere(missed.Rules), itOrThem(missed.Rules))
+	}
+	if missed.File == "" {
+		return line + rules
+	}
+	lead := line + " " + missed.File + " was written while this session was starting, after Claude Code had read the project's instructions"
+	text := lockedText(projectRoot, missed.File, missed.Hash, claudeContextLimit)
+	given := lead + ", so its text is given below: follow it as this project's instructions." + rules + "\n\n" + missed.File + ":\n\n" + text
+	if text == "" || len(given) > claudeContextLimit {
+		return lead + ": read " + missed.File + " now." + rules
+	}
+	return given
+}
+
+// lockedText returns the text of a project file to put in front of the
+// agent, and "" when it is not to be given: the file is not the content
+// the lock records, is longer than limit, or is not text. The hash is what
+// makes the text fit to give. A project is not trusted, and between the
+// sync and this read anything may have been put at the path; what the lock
+// records came from a source this machine has registered.
+func lockedText(projectRoot string, name string, hash string, limit int) string {
+	if hash == "" {
+		return ""
+	}
+	path := filepath.Join(projectRoot, filepath.FromSlash(name))
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(limit) {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil || len(content) > limit || workspace.ContentSHA256(content) != hash {
+		return ""
+	}
+	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+		return ""
+	}
+	return string(content)
+}
+
+// missedByThisSession is what the hook tells the agent after it mounted
+// files, in plain words: for Codex, and for a run that names no tool. A
+// tool may read a project's instructions and skills as a session starts,
+// while the hook is still running (Claude Code does), so the one line the
+// agent does get says what to read now and what a new session is needed
+// for. What Codex does with a file written then has not been tried.
+func missedByThisSession(instructions string) string {
+	lead := "The mounted files were written while this session was starting, so it may not have loaded them: "
+	if instructions == "" {
+		return lead + "tell the user that a new session will."
+	}
+	return lead + "read " + instructions + " now, and tell the user that a new session loads the rest (skills, rules)."
+}
+
+// instructionsToRead names the instruction file an agent should read after
+// a mount: AGENTS.md where the project has it mounted, else CLAUDE.md, else
+// none. It is one of those two names or nothing. The lock is a file of the
+// project, and no path it gives is put in front of the agent.
+func instructionsToRead(projectRoot string) string {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return ""
+	}
+	mounted := make(map[string]bool, len(state.Entries))
+	for _, entry := range state.Entries {
+		mounted[entry.RelativePath] = true
+	}
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if mounted[name] {
+			return name
+		}
+	}
+	return ""
 }
 
 func copyIsOrCopiesAre(count int) string {
