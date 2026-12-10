@@ -339,6 +339,9 @@ type sessionStartResult struct {
 	Synced  bool `json:"synced"`
 	Changed bool `json:"changed"`
 	Files   int  `json:"files,omitempty"`
+	// KeptEdits are the copies of files edited in the project that this
+	// run set aside before it wrote the locked ones.
+	KeptEdits []string `json:"kept_edits,omitempty"`
 	// Code and Message say why not, when Synced is false.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -388,14 +391,29 @@ of the agent.`,
 			real := cmd.OutOrStdout()
 			var said bytes.Buffer
 			cmd.SetOut(&said)
+			// The warnings do not go through the command's output. With
+			// --json they are already going into the document.
+			quiet := !output.Capturing()
+			if quiet {
+				output.Capture(func(string, string) {})
+			}
 			syncErr := runSync(cmd, syncOptions{outcome: outcome})
+			if quiet {
+				output.Capture(nil)
+			}
 			cmd.SetOut(real)
 
 			switch {
 			case syncErr == nil:
 				result.Synced, result.Changed, result.Files = true, outcome.changed, outcome.files
+				result.KeptEdits = append(result.KeptEdits, outcome.kept...)
 				if outcome.changed {
-					fmt.Fprintf(real, "csaw: mounted this project's AI context from %s (%s).\n", lock.RelPath, countLabel(outcome.files, "file"))
+					line := fmt.Sprintf("csaw: mounted this project's AI context from %s (%s).", lock.RelPath, countLabel(outcome.files, "file"))
+					if len(outcome.kept) > 0 {
+						line += fmt.Sprintf(" %s edited in this project %s replaced; the edited %s kept in %s/%s.",
+							countLabel(len(outcome.kept), "file"), wasOrWere(len(outcome.kept)), copyIsOrCopiesAre(len(outcome.kept)), runtime.StashDirName, workspace.ModifiedDirName)
+					}
+					fmt.Fprintln(real, line)
 				}
 			default:
 				failure := classify(syncErr)
@@ -406,6 +424,13 @@ of the agent.`,
 			return nil
 		},
 	}
+}
+
+func copyIsOrCopiesAre(count int) string {
+	if count == 1 {
+		return "copy is"
+	}
+	return "copies are"
 }
 
 // hasContextToSync reports whether a session-start sync has anything to do

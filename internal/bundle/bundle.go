@@ -434,6 +434,9 @@ func (b *Bundle) Reproduces(roots []sources.CatalogSource) ([]verify.Problem, er
 	for _, placed := range mismatch.Elsewhere {
 		problems = append(problems, verify.Problem{Path: placed.Entry.Path, Source: placed.Entry.Source, Problem: verify.Changed, Detail: "this csaw mounts " + placed.Entry.Source + "/" + placed.Entry.SourcePath + " at " + strings.Join(placed.Now, ", ")})
 	}
+	for _, sized := range mismatch.Sizes {
+		problems = append(problems, verify.Problem{Path: sized.Entry.Path, Source: sized.Entry.Source, Problem: verify.Changed, Detail: fmt.Sprintf("the lock records %d bytes for it, and the file in the bundle is %d bytes", sized.Entry.Bytes, sized.Bytes)})
+	}
 	sort.SliceStable(problems, func(i, j int) bool { return problems[i].Path < problems[j].Path })
 	return problems, nil
 }

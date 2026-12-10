@@ -236,6 +236,9 @@ type runState struct {
 	documented bool
 	finished   bool
 	result     any
+	// keepResult is set by a command whose result says what it did
+	// before it failed, and so belongs in the document either way.
+	keepResult bool
 	messages   []message
 	pending    bytes.Buffer
 }
@@ -385,7 +388,9 @@ func (s *runState) finish(cmd *cobra.Command, err error) error {
 				// A dry run that ends in an error still says what it
 				// found: the plan is why it failed. So does a check
 				// that found something: what it found is the result.
-				if !s.dryRun && classify(err).Class != classFindings {
+				// And a command that did part of its work says which
+				// part, where it asked for that.
+				if !s.dryRun && !s.keepResult && classify(err).Class != classFindings {
 					doc.Result = nil
 				}
 				doc.Error = errorDocFor(err)
@@ -448,6 +453,16 @@ func emitRaw(cmd *cobra.Command, content []byte) error {
 func setResult(result any) {
 	if current != nil {
 		current.result = result
+	}
+}
+
+// keepResultOnFailure is for a command that can fail part-way with work
+// done: what it sets with setResult is printed whether it fails or not,
+// so a program that ran it can tell what moved. A command that changes
+// nothing before it fails does not call this, and prints no result then.
+func keepResultOnFailure() {
+	if current != nil {
+		current.keepResult = true
 	}
 }
 

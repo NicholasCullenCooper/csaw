@@ -6,6 +6,7 @@ package verify
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"sort"
 
@@ -134,7 +135,7 @@ func check(projectRoot string, entry lock.EntryLock, merged map[string]workspace
 		if workspace.ContentSHA256(content) != entry.ContentSHA256 {
 			return Changed, ""
 		}
-		return "", ""
+		return sizeIsTheContents(entry, content)
 
 	default:
 		// A copy, or a file csaw wrote itself: a plain file of the
@@ -152,6 +153,17 @@ func check(projectRoot string, entry lock.EntryLock, merged map[string]workspace
 		if workspace.ContentSHA256(content) != entry.ContentSHA256 {
 			return Changed, ""
 		}
-		return "", ""
+		return sizeIsTheContents(entry, content)
 	}
+}
+
+// sizeIsTheContents holds the size a lock records for a file to the file,
+// once the file is known to be the locked one. csaw writes the hash and
+// the size together, so a size that is not the content's was written by
+// something else, and a context limit is checked from that size.
+func sizeIsTheContents(entry lock.EntryLock, content []byte) (string, string) {
+	if entry.Bytes > 0 && entry.Bytes != int64(len(content)) {
+		return Changed, fmt.Sprintf("the lock records %d bytes for it, and it is %d bytes: the lock's sizes were changed after csaw wrote them (csaw update writes them again)", entry.Bytes, len(content))
+	}
+	return "", ""
 }

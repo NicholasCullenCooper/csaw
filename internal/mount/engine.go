@@ -1457,6 +1457,9 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool, all
 			// catches up.
 			entry.ContentSHA256 = status.ActualHash
 			entry.SourceSHA256 = status.ActualHash
+			if held, pathErr := workspace.ProjectPath(projectRoot, entry.RelativePath); pathErr == nil {
+				entry.ContentBytes = workspace.FileSize(held)
+			}
 			stateChanged = true
 			refreshed[entry.SourceName] = true
 			result.Linked++
@@ -1618,6 +1621,7 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool, all
 			}
 			entry.ContentSHA256 = hash
 			entry.SourceSHA256 = hash
+			entry.ContentBytes = workspace.FileSize(targetPath)
 			stateChanged = true
 		default:
 			if err := CheckSourceFile(entry.SourceName+"/"+entry.SourceRel, entry.SourcePath, entry.SourceRel); err != nil {

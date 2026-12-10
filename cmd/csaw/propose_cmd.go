@@ -191,7 +191,10 @@ repeat after a push that failed.`,
 				default:
 					pushed, err := manager.PushBranch(ctx, source, made.Branch)
 					if err != nil {
+						// The branch is made and is not pushed: the
+						// result says so beside the error.
 						proposals = append(proposals, doc)
+						keepResultOnFailure()
 						setResult(map[string]any{"proposals": proposals})
 						return err
 					}

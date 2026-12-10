@@ -173,3 +173,23 @@ func TestASourceWithNoSkillsPasses(t *testing.T) {
 		t.Fatalf("a source with no skills: %+v", report)
 	}
 }
+
+// A name that is not a line of text is said to be that, not printed.
+func TestANameThatIsNotTextIsSaidInWords(t *testing.T) {
+	root := t.TempDir()
+	writeSkill(t, root, "skills/deploy/SKILL.md", strings.Replace(goodSkill, "name: deploy", "name: [deploy, ship]", 1))
+	report, err := Source(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, finding := range report.Findings {
+		if strings.ContainsRune(finding.Message, 0) {
+			t.Errorf("%s prints a NUL: %q", finding.Rule, finding.Message)
+		}
+		found = found || finding.Rule == "skill.name.mismatch"
+	}
+	if !found {
+		t.Errorf("no skill.name.mismatch for a name that is a list: %+v", report.Findings)
+	}
+}

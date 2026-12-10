@@ -1496,3 +1496,42 @@ func TestE2EALockedSSHAddressSyncsThroughGitsOwnRewrite(t *testing.T) {
 		t.Fatal("something was mounted by a sync that failed")
 	}
 }
+
+// In a worktree with no lock of its own, a dry run of sync plans what the
+// sync does (mount what the main checkout has), and the sync says what it
+// mounted to a program that asked.
+func TestE2ESyncInAGitWorktreeSaysWhatItWouldDoAndWhatItDid(t *testing.T) {
+	env := newE2EEnv(t)
+	mainDir := env.projectDir
+	env.seedProject()
+	reg := env.createRegistry("reg", map[string]string{
+		"csaw.yml":    "default:\n  include:\n    - AGENTS.md\n    - rules/**\n",
+		"AGENTS.md":   "instructions",
+		"rules/go.md": "rule",
+	})
+	env.run("source", "add", "reg", reg)
+	env.run("use", "reg/default", "--tools", "claude")
+
+	linked := filepath.Join(filepath.Dir(mainDir), "linked")
+	runGit(t, mainDir, "worktree", "add", "-q", linked, "-b", "feature")
+	env.chdir(linked)
+
+	doc, err := env.jsonRun("sync", "--dry-run")
+	if err != nil || at(doc, "dry_run") != true {
+		t.Fatalf("sync --dry-run in a worktree: %v (%v)", doc, err)
+	}
+	if actions := planActions(doc); actions["AGENTS.md"] != "add" || actions[".claude/rules/go.md"] != "add" {
+		t.Fatalf("the plan = %v, want the main checkout's files added", actions)
+	}
+	if env.fileExists("AGENTS.md") || env.fileExists(".csaw/lock.yml") || env.fileExists(".csaw-stash") {
+		t.Fatal("a dry run wrote to the worktree")
+	}
+
+	doc, err = env.jsonRun("sync")
+	if err != nil {
+		t.Fatalf("sync in a worktree: %v", err)
+	}
+	if files := strs(at(doc, "result", "files")); !contains(files, "AGENTS.md") || !contains(files, ".claude/rules/go.md") {
+		t.Fatalf("result = %v, want the mounted files listed", at(doc, "result"))
+	}
+}

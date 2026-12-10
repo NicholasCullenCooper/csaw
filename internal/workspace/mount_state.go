@@ -39,8 +39,8 @@ type MountedStateEntry struct {
 	Content       string `json:"content,omitempty"`
 	ContentSHA256 string `json:"content_sha256,omitempty"`
 	// ContentBytes is the size of the bytes ContentSHA256 is the hash of,
-	// for an entry written as a copy. A record made before csaw kept
-	// sizes has none.
+	// for an entry written as a copy: whatever sets the one sets the
+	// other. A record made before csaw kept sizes has none.
 	ContentBytes int64 `json:"content_bytes,omitempty"`
 	// CreatedFile marks a merge target file that did not exist before csaw
 	// merged into it, so unmount can drop its git exclusion when it deletes

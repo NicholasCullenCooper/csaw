@@ -136,7 +136,9 @@ func newVendorAddCommand() *cobra.Command {
 				Name: name, URL: url, Ref: ref,
 				Include: include, Exclude: exclude,
 			}
-			described := map[string]any{"name": name, "url": url, "ref": ref}
+			// Printed as a URL is printed everywhere else: without what
+			// signs in to it.
+			described := map[string]any{"name": name, "url": sources.ShareableURL(url), "ref": ref}
 			if isDryRun(cmd) {
 				if err := decl.Validate(); err != nil {
 					return err
@@ -148,14 +150,14 @@ func newVendorAddCommand() *cobra.Command {
 						}
 					}
 				}
-				showPlan(cmd, []planStep{{Action: "declare", Path: "csaw.yml", Detail: "vendor " + name + " from " + url + "; nothing is fetched until csaw vendor sync " + name}}, described)
+				showPlan(cmd, []planStep{{Action: "declare", Path: "csaw.yml", Detail: "vendor " + name + " from " + sources.ShareableURL(url) + "; nothing is fetched until csaw vendor sync " + name}}, described)
 				return nil
 			}
 			if err := vendor.AddDeclaration(registryRoot, decl); err != nil {
 				return err
 			}
 			setResult(described)
-			output.Successf("declared vendor %q (%s)", name, url)
+			output.Successf("declared vendor %q (%s)", name, sources.ShareableURL(url))
 			fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", output.Faint("Next: csaw vendor sync "+name))
 			return nil
 		},
@@ -342,6 +344,7 @@ func newVendorSyncCommand() *cobra.Command {
 				return nil
 			}
 			synced := []string{}
+			keepResultOnFailure()
 			defer func() { setResult(map[string]any{"vendors": synced}) }()
 
 			scanner := ""

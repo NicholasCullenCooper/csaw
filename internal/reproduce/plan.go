@@ -25,6 +25,18 @@ type Mismatch struct {
 	// csaw places at another path: the lock was written by a csaw that
 	// lays files out differently, not from different files.
 	Elsewhere []Placed
+	// Sizes are locked paths whose content is the locked content and
+	// whose size the lock records as something else. csaw writes the two
+	// together, so a lock that has them apart was changed afterwards, and
+	// a context limit checked from it was checked from the wrong numbers.
+	Sizes []Sized
+}
+
+// Sized is a locked file whose recorded size is not its content's.
+type Sized struct {
+	Entry lock.EntryLock
+	// Bytes is the size of the content the lock's hash names.
+	Bytes int64
 }
 
 // Placed is a locked file this csaw puts somewhere other than where the
@@ -47,6 +59,9 @@ func (m *Mismatch) Error() string {
 	for _, placed := range m.Elsewhere {
 		entry := placed.Entry
 		lines = append(lines, fmt.Sprintf("%s: this csaw places %s from source %s at %s", entry.Path, orPath(entry), entry.Source, strings.Join(placed.Now, ", ")))
+	}
+	for _, sized := range m.Sizes {
+		lines = append(lines, fmt.Sprintf("%s: the lock records %d bytes for it, and the locked content is %d bytes", sized.Entry.Path, sized.Entry.Bytes, sized.Bytes))
 	}
 	return "the sources cannot reproduce the lock:\n  - " + strings.Join(lines, "\n  - ")
 }
@@ -262,9 +277,11 @@ func Plan(locked lock.File, roots []sources.CatalogSource, protected map[string]
 			}
 		case got.ContentSHA256 != want.ContentSHA256 || got.Mode != want.Mode:
 			mismatch.Changed = append(mismatch.Changed, want)
+		case want.Bytes > 0 && got.Bytes > 0 && want.Bytes != got.Bytes:
+			mismatch.Sizes = append(mismatch.Sizes, Sized{Entry: want, Bytes: got.Bytes})
 		}
 	}
-	if len(mismatch.Missing)+len(mismatch.Changed)+len(mismatch.Elsewhere) > 0 {
+	if len(mismatch.Missing)+len(mismatch.Changed)+len(mismatch.Elsewhere)+len(mismatch.Sizes) > 0 {
 		return nil, "", mismatch
 	}
 	return entries, mode, nil

@@ -176,6 +176,7 @@ func newUpdateCommand() *cobra.Command {
 			// Whatever way this run ends, --json says what the project
 			// holds after it.
 			var done mount.Result
+			keepResultOnFailure()
 			defer func() { setMountResult(projectRoot, done, done.KeptModified) }()
 
 			// An update that fails part-way has still refreshed files, and
@@ -365,7 +366,7 @@ func recordSizes(manager sources.Manager, projectRoot string) bool {
 		measured = true
 	}
 	built, err := buildLock(manager, manager.Paths, projectRoot, state)
-	if err != nil || !lock.Equivalent(before, built) || !lock.GainsSizes(before, built) {
+	if err != nil || !lock.Equivalent(before, built) || !(lock.GainsSizes(before, built) || lock.CorrectsSizes(before, built)) {
 		return false
 	}
 	if measured {

@@ -88,7 +88,7 @@ func List(roots []sources.CatalogSource) ([]Item, error) {
 				if rest == "SKILL.md" {
 					item.File = entry.FullPath
 					fields, body := readFrontmatter(entry.FullPath)
-					item.Description = fields["description"]
+					item.Description = Text(fields, "description")
 					item.body = body
 				}
 				continue
@@ -108,10 +108,10 @@ func List(roots []sources.CatalogSource) ([]Item, error) {
 			}
 			if strings.HasSuffix(rel, ".md") {
 				fields, body := readFrontmatter(entry.FullPath)
-				if fields["name"] != "" && kind == mount.KindAgent {
-					item.Name = fields["name"]
+				if name := Text(fields, "name"); name != "" && kind == mount.KindAgent {
+					item.Name = name
 				}
-				item.Description = fields["description"]
+				item.Description = Text(fields, "description")
 				if item.Description == "" {
 					item.Description = firstLine(body)
 				}
@@ -270,7 +270,22 @@ func readFrontmatter(full string) (map[string]string, string) {
 	return Frontmatter(content)
 }
 
+// NotText is what Frontmatter gives for a field that is there and is not
+// a line of text (a list, a table, a number). It tells such a field from
+// one that is missing, and is never shown: Text reads a field for showing.
+const NotText = "\x00"
+
+// Text is a frontmatter field as a line of text, and nothing for a field
+// that is missing or is not text.
+func Text(fields map[string]string, key string) string {
+	if value := fields[key]; value != NotText {
+		return value
+	}
+	return ""
+}
+
 // Frontmatter splits markdown into its frontmatter fields and its body.
+// A field that is not a line of text has the value NotText.
 func Frontmatter(content []byte) (map[string]string, string) {
 	fields := map[string]string{}
 	text := strings.TrimPrefix(string(bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n"))), "\xef\xbb\xbf")
@@ -300,7 +315,7 @@ func Frontmatter(content []byte) (map[string]string, string) {
 				fields[key] = ""
 			default:
 				// Present, and not a line of text: a list or a table.
-				fields[key] = "\x00"
+				fields[key] = NotText
 			}
 		}
 		return fields, body
@@ -321,8 +336,9 @@ func firstLine(body string) string {
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
 		if line != "" {
-			if len(line) > 160 {
-				line = line[:160]
+			// Cut between characters, not through one.
+			if runes := []rune(line); len(runes) > 160 {
+				line = string(runes[:160])
 			}
 			return line
 		}

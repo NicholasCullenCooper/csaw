@@ -416,6 +416,7 @@ func remapPinnedMountsToDefault(projectRoot string, paths runtime.Paths, source 
 					}
 					entry.ContentSHA256 = hash
 					entry.SourceSHA256 = hash
+					entry.ContentBytes = workspace.FileSize(targetPath)
 				}
 			} else if err != nil && !os.IsNotExist(err) {
 				return updated, movedHooks, err

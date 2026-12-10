@@ -221,16 +221,21 @@ func bundleFiles(locked lock.File, roots []sources.CatalogSource) ([]bundle.File
 	for _, root := range roots {
 		rootOf[root.Name] = root.Root
 	}
+	// A bundle is handed to other people, so it holds a source's own
+	// files and nothing a link in the source leads to outside it.
 	read := func(source string, rel string) (bundle.File, error) {
 		full := filepath.Join(rootOf[source], filepath.FromSlash(rel))
-		info, err := os.Stat(full)
+		if _, err := os.Lstat(full); err != nil {
+			return bundle.File{}, err
+		}
+		if err := mount.CheckSourceFile(source+"/"+rel, full, rel); err != nil {
+			return bundle.File{}, err
+		}
+		content, err := workspace.ReadFileInside(rootOf[source], full)
 		if err != nil {
 			return bundle.File{}, err
 		}
-		if !info.Mode().IsRegular() {
-			return bundle.File{}, fmt.Errorf("%s in source %s is not a file", rel, source)
-		}
-		content, err := os.ReadFile(full)
+		info, err := os.Stat(full)
 		if err != nil {
 			return bundle.File{}, err
 		}
@@ -255,8 +260,15 @@ func bundleFiles(locked lock.File, roots []sources.CatalogSource) ([]bundle.File
 		if have[root.Name+"/"+runtime.ProfilesFile] {
 			continue
 		}
-		if file, err := read(root.Name, runtime.ProfilesFile); err == nil {
+		file, err := read(root.Name, runtime.ProfilesFile)
+		switch {
+		case err == nil:
 			files = append(files, file)
+		case !errors.Is(err, os.ErrNotExist):
+			// A source need not have one. One that is there and cannot
+			// be taken is said: without it the bundle would not carry
+			// which paths the source protects.
+			return nil, err
 		}
 	}
 	return files, nil

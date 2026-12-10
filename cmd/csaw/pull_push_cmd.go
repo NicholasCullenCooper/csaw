@@ -54,6 +54,7 @@ func newPullCommand() *cobra.Command {
 				return nil
 			}
 			pulled, failed := []string{}, []string{}
+			keepResultOnFailure()
 			defer func() { setResult(map[string]any{"pulled": pulled, "failed": failed}) }()
 
 			if len(args) == 1 {

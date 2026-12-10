@@ -441,3 +441,71 @@ func TestE2EAQuestionNobodyCanAnswerComesBackAsItsAnswers(t *testing.T) {
 		}
 	})
 }
+
+// A command that did part of its work and then failed says which part: a
+// program that ran it has nothing else to tell what moved.
+func TestE2EAFailedRunStillSaysWhatItDid(t *testing.T) {
+	env := newE2EEnv(t)
+	env.teamProject()
+	work, url := env.remoteSource("other", map[string]string{"AGENTS.md": "other"})
+	env.run("source", "add", "other", url)
+	if err := os.RemoveAll(filepath.Join(filepath.Dir(work), "other.git")); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := env.jsonRun("pull")
+	if err == nil || at(doc, "ok") != false {
+		t.Fatalf("pull with a source that cannot be reached: %v (%v)", doc, err)
+	}
+	if pulled, failed := strs(at(doc, "result", "pulled")), strs(at(doc, "result", "failed")); !contains(pulled, "team") || !contains(failed, "other") {
+		t.Fatalf("result = %v, want team pulled and other failed", at(doc, "result"))
+	}
+
+	// A command that failed before it did anything has nothing to say.
+	doc, err = env.jsonRun("config", "set", "no-such-key", "x")
+	if err == nil || at(doc, "result") != nil {
+		t.Fatalf("a refused config set: %v (%v)", doc, err)
+	}
+}
+
+// The plan for a path that changes hands names the source that has it now
+// as the one it is taken from, not as the one it will come from.
+func TestE2EAPlanSaysWhichSourceAPathIsTakenFrom(t *testing.T) {
+	env := newE2EEnv(t)
+	twoSources(env)
+	env.run("use", "team/default", "--tools", "claude")
+	doc, err := env.jsonRun("use", "personal/default", "--tools", "claude", "--dry-run")
+	if err != nil {
+		t.Fatalf("dry run failed: %v", err)
+	}
+	steps, _ := at(doc, "result", "plan").([]any)
+	for _, step := range steps {
+		if at(step, "path") != "AGENTS.md" {
+			continue
+		}
+		if at(step, "source") != "personal" || at(step, "detail") != "in place of the one mounted from team" {
+			t.Fatalf("the step for AGENTS.md = %v", step)
+		}
+		return
+	}
+	t.Fatalf("no step for AGENTS.md in %v", steps)
+}
+
+func TestE2EVendorAddDoesNotEchoWhatSignsInToAURL(t *testing.T) {
+	env := newE2EEnv(t)
+	vendoringSource(env, map[string]string{"skills/pdf/SKILL.md": "version one"})
+	for _, flag := range []string{"--dry-run", ""} {
+		args := []string{"vendor", "add", "community", "https://a-token@example.com/org/skills"}
+		if flag != "" {
+			args = append(args, flag)
+		}
+		doc, err := env.jsonRun(args...)
+		if err != nil {
+			t.Fatalf("vendor add %s: %v", flag, err)
+		}
+		text, _ := json.Marshal(doc)
+		if strings.Contains(string(text), "a-token") || at(doc, "result", "url") != "https://example.com/org/skills" {
+			t.Fatalf("vendor add %s printed what signs in to the URL: %s", flag, text)
+		}
+	}
+}

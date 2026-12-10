@@ -91,7 +91,7 @@ Optional fields are omitted when empty.
 | `lock.loaded` | `ok` | With `--lock`: the lock was read. The message gives its file and source counts. |
 | `lock.digest.match` | `ok` | `--expect-digest` was given and the lock has that digest. |
 | `lock.digest.mismatch` | `error` | `--expect-digest` was given and the lock has another digest, or there is no lock. `detail` gives both values. |
-| `budget.within` | `ok` | The policy sets `max_context_tokens` and the context is within it. |
+| `budget.within` | `ok` | The policy sets `max_context_tokens` and the context is within it. With `--lock` the sizes are the ones the lock records, and nothing is read to check them; `csaw sync` and `csaw verify` hold them to the files, and stop at a lock that records another size for a file than its content has. |
 | `budget.exceeded` | `error` | The context is over `max_context_tokens`. `detail` gives the tokens by kind, largest first. |
 | `budget.always.within` | `ok` | The policy sets `max_always_tokens` and the instructions and rules are within it. |
 | `budget.always.exceeded` | `error` | The instructions and rules are over `max_always_tokens`. |

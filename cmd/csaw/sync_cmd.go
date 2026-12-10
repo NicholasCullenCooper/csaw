@@ -42,6 +42,15 @@ type syncOutcome struct {
 	// describes.
 	changed bool
 	files   int
+	// kept are the copies of files edited in the project that the sync
+	// set aside before it wrote the locked ones.
+	kept []string
+}
+
+func (o *syncOutcome) keep(paths []string) {
+	if o != nil {
+		o.kept = append(o.kept, paths...)
+	}
 }
 
 func (o *syncOutcome) set(changed bool, files int) {
@@ -128,7 +137,7 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 		return err
 	}
 	if !found {
-		if mainRoot, ok := workspace.MainWorktree(projectRoot); ok && wantDigest == "" && options.from == "" && !dry {
+		if mainRoot, ok := workspace.MainWorktree(projectRoot); ok && wantDigest == "" && options.from == "" {
 			return syncFromMainCheckout(cmd, manager, projectRoot, mainRoot, options)
 		}
 		if options.from != "" {
@@ -262,6 +271,7 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 	noteGitTrackedMounts(cmd, projectRoot, state)
 	setMountResult(projectRoot, result, kept)
 	options.outcome.set(true, len(state.Entries))
+	options.outcome.keep(kept)
 	return nil
 }
 
@@ -301,6 +311,13 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 		}
 	}
 
+	if isDryRun(cmd) {
+		// The same mount, planned: a dry run that said there is no lock
+		// here would be describing another command than the one it
+		// stands in for.
+		return showMountPlan(cmd, projectRoot, mount.EntriesFromMountedState(mainState), mountPlanOptions{replace: true, force: options.force}, false)
+	}
+
 	if err := mount.Settle(projectRoot); err != nil {
 		return err
 	}
@@ -308,7 +325,7 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	if err != nil {
 		return err
 	}
-	_, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, mount.ApplyOptions{
+	result, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, mount.ApplyOptions{
 		Mode:     modeOfState(mainState),
 		Tools:    mainState.Tools,
 		Profiles: mainState.Profiles,
@@ -329,7 +346,9 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	fmt.Fprintf(cmd.OutOrStdout(), "%s mounted the main checkout's context in this worktree: %d %s from %s\n",
 		output.SymbolOK, len(state.Entries), pluralize("file", len(state.Entries)), strings.Join(state.UsedSources(), ", "))
 	noteGitTrackedMounts(cmd, projectRoot, state)
+	setMountResult(projectRoot, result, kept)
 	options.outcome.set(true, len(state.Entries))
+	options.outcome.keep(kept)
 	return nil
 }
 
@@ -505,6 +524,9 @@ func explainMismatch(mismatch *reproduce.Mismatch, resolved *reproduce.Resolved,
 	}
 	if len(mismatch.Elsewhere) > 0 {
 		fmt.Fprintf(&b, "\nWhere the lock has a file at a path this csaw does not put it, the lock was written by another version of csaw (csaw version says which this is). Whoever keeps the lock should mount again with the newer one (%s) and commit the lock.", mountAgain(locked.Profiles))
+	}
+	if len(mismatch.Sizes) > 0 {
+		fmt.Fprintf(&b, "\nWhere the lock records a size its content does not have, the lock was changed after csaw wrote it, and a context limit checked from it was checked from the wrong sizes. Whoever keeps the lock should run csaw update where its context is mounted, which writes the sizes again, and commit the lock.")
 	}
 	b.WriteString("\nNothing was changed.")
 	return errors.New(b.String())

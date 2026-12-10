@@ -239,8 +239,9 @@ func Save(ctx context.Context, g git.Git, projectRoot string, file File) error {
 	}
 	// A lock written before csaw recorded sizes gains them the next time a
 	// mount is recorded, once: a budget cannot be checked against a lock
-	// that does not say how big anything is.
-	if readErr != nil || !found || !Equivalent(existing, file) || GainsSizes(existing, file) {
+	// that does not say how big anything is. One that records a wrong size
+	// is put right for the same reason.
+	if readErr != nil || !found || !Equivalent(existing, file) || GainsSizes(existing, file) || CorrectsSizes(existing, file) {
 		if err := Write(projectRoot, file); err != nil {
 			return err
 		}
@@ -330,6 +331,20 @@ func GainsSizes(existing File, file File) bool {
 	have := indexEntries(existing.Entries)
 	for _, entry := range file.Entries {
 		if before, ok := have[entry.Path]; ok && before.Bytes == 0 && entry.Bytes > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// CorrectsSizes reports whether file records, for an entry the lock on disk
+// has with the same content, another size than the one on disk. The size
+// csaw records is the size of the content, so the one on disk is wrong.
+func CorrectsSizes(existing File, file File) bool {
+	have := indexEntries(existing.Entries)
+	for _, entry := range file.Entries {
+		before, ok := have[entry.Path]
+		if ok && before.ContentSHA256 == entry.ContentSHA256 && before.Bytes > 0 && entry.Bytes > 0 && before.Bytes != entry.Bytes {
 			return true
 		}
 	}
@@ -590,6 +605,11 @@ func Diff(want File, have File) []string {
 			}
 			switch {
 			case w.ContentSHA256 == h.ContentSHA256:
+				// One hash is one content, so it has one size. A lock
+				// that records another was changed after it was written.
+				if w.Bytes > 0 && h.Bytes > 0 && w.Bytes != h.Bytes {
+					diffs = append(diffs, fmt.Sprintf("%s: %d bytes, locked %d bytes for the same content", path, h.Bytes, w.Bytes))
+				}
 			case h.ContentSHA256 == "":
 				diffs = append(diffs, fmt.Sprintf("%s: its source file is gone, locked %s", path, short(w.ContentSHA256)))
 			default:

@@ -258,7 +258,7 @@ func planMount(projectRoot string, entries []mount.SourceEntry, options mountPla
 		case prior.SourceName != entry.SourceName && !options.replace:
 			ask(entry, "it is mounted from "+prior.SourceName)
 		case prior.SourceName != entry.SourceName:
-			steps = append(steps, planStep{Action: "replace", Path: entry.RelativePath, Source: entry.SourceName, Detail: "now mounted from " + prior.SourceName})
+			steps = append(steps, planStep{Action: "replace", Path: entry.RelativePath, Source: entry.SourceName, Detail: "in place of the one mounted from " + prior.SourceName})
 		default:
 			steps = append(steps, planStep{Action: "update", Path: entry.RelativePath, Source: entry.SourceName, Detail: "a copy you edited is kept in " + runtime.StashDirName + "/" + workspace.ModifiedDirName})
 			if prior.IsCopy() {

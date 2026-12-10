@@ -172,12 +172,14 @@ func Source(root string) (Report, error) {
 			switch declared := fields["name"]; {
 			case declared == "":
 				add("skill.name.missing", where, "the frontmatter has no name; add name: %s", item.name)
+			case declared == catalog.NotText:
+				add("skill.name.mismatch", where, "the frontmatter's name is not a line of text (a list, or a table), and the folder is %s. Write name: %s", item.name, item.name)
 			case declared != item.name:
 				add("skill.name.mismatch", where, "the frontmatter says name: %s and the folder is %s. Claude Code goes by the folder and Codex by the name, so the skill has two names", declared, item.name)
 			}
 			description := fields["description"]
 			switch length := len([]rune(description)); {
-			case description == "" || description == "\x00":
+			case description == "" || description == catalog.NotText:
 				add("skill.description.missing", where, "the frontmatter has no description, so a tool cannot tell when to use the skill")
 			case length > MaxDescription:
 				add("skill.description.over_limit", where, "the description is %d characters; the limit is %d", length, MaxDescription)

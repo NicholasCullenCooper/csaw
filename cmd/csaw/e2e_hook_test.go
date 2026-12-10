@@ -273,3 +273,48 @@ func (e *e2eEnv) readOutside(path string) string {
 	}
 	return string(content)
 }
+
+// What the hook prints is put in front of the agent, so it prints its one
+// line and nothing else: not the warnings a sync gives a person.
+func TestE2ESessionStartPrintsItsOneLineAndNothingBesides(t *testing.T) {
+	env := newE2EEnv(t)
+	authorProject, authorHome := env.projectDir, env.csawHome
+	work, url, _ := env.teamProject()
+	env.teammate("teammate", authorProject)
+	teammateProject, teammateHome := env.projectDir, env.csawHome
+	env.run("source", "add", "team", url)
+	env.run("sync")
+	writeProjectFile(t, env, ".claude/rules/go.md", "an edit made in the project")
+
+	env.chdir(authorProject)
+	env.csawHome = authorHome
+	os.Setenv("CSAW_HOME", authorHome)
+	env.pushSource(work, map[string]string{"rules/go.md": "rule v2"}, "newer rule")
+	env.run("pull", "team")
+	env.run("update")
+	env.commitLock()
+	runGit(t, teammateProject, "pull", "-q")
+	env.chdir(teammateProject)
+	env.csawHome = teammateHome
+	os.Setenv("CSAW_HOME", teammateHome)
+
+	var out string
+	var err error
+	loose := printed(t, func() { out, err = env.runAllowError("hook", "session-start") })
+	if err != nil {
+		t.Fatalf("session-start failed: %v", err)
+	}
+	if strings.TrimSpace(loose) != "" {
+		t.Fatalf("session-start printed beside its one line:\n%s", loose)
+	}
+	if strings.TrimSpace(out) == "" || strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatalf("session-start said:\n%s", out)
+	}
+	// An edited copy the sync set aside is said in that line, with where.
+	if !strings.Contains(out, "mounted this project's AI context") || !strings.Contains(out, "1 file edited in this project was replaced") || !strings.Contains(out, ".csaw-stash/modified") {
+		t.Fatalf("session-start said:\n%s", out)
+	}
+	if got := env.readFile(".claude/rules/go.md"); got != "rule v2" {
+		t.Fatalf("the rule is %q", got)
+	}
+}

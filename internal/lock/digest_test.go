@@ -95,7 +95,8 @@ func TestCompareSaysWhatMovingBetweenTwoLocksChanges(t *testing.T) {
 	after := digestLock()
 	after.Tools = []string{"claude"}
 	after.Sources[0].RefResolved = "3333333333333333333333333333333333333333"
-	// The same repository over HTTPS is not another repository.
+	// The same repository over HTTPS is not another repository. It is
+	// still said, as that: the digest takes the URL as it is written.
 	after.Sources[1].URL = "https://example.com/org/base.git"
 	after.Sources = append(after.Sources, SourceLock{Name: "mine", Kind: "local"})
 	after.Entries[0].ContentSHA256, after.Entries[0].Bytes = "cc", 30
@@ -109,8 +110,16 @@ func TestCompareSaysWhatMovingBetweenTwoLocksChanges(t *testing.T) {
 	for _, change := range changes.Sources {
 		sourcesByName[change.Name] = change
 	}
-	if len(sourcesByName) != 2 {
-		t.Fatalf("sources changed: %+v, want team and mine", changes.Sources)
+	if len(sourcesByName) != 3 {
+		t.Fatalf("sources changed: %+v, want team, base and mine", changes.Sources)
+	}
+	if got := sourcesByName["base"]; got.Change != ChangeChanged || !got.SameRepository || got.URLBefore != "git@example.com:org/base.git" {
+		t.Errorf("base: %+v", got)
+	}
+	for _, line := range changes.Words() {
+		if strings.HasPrefix(line, "source base ") && strings.Contains(line, "another repository") {
+			t.Errorf("base is said to name another repository: %s", line)
+		}
 	}
 	if got := sourcesByName["team"]; got.Change != ChangeChanged || got.CommitBefore == got.Commit || got.URLBefore != "" {
 		t.Errorf("team: %+v", got)

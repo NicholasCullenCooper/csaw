@@ -31,8 +31,16 @@ type SourceChange struct {
 	// Change is added, removed or changed.
 	Change string `json:"change"`
 	URL    string `json:"url,omitempty"`
-	// URLBefore is set when the source now names another repository.
-	URLBefore string `json:"url_before,omitempty"`
+	// URLBefore is set when the lock's URL for the source changed.
+	// SameRepository says the two are one repository written two ways
+	// (its SSH and HTTPS forms): nothing else is mounted, and the lock's
+	// digest moves all the same.
+	URLBefore      string `json:"url_before,omitempty"`
+	SameRepository bool   `json:"same_repository,omitempty"`
+	// KindBefore and Kind are set when the source changed between a
+	// repository csaw fetches (remote) and a folder it reads (local).
+	KindBefore string `json:"kind_before,omitempty"`
+	Kind       string `json:"kind,omitempty"`
 	// RefBefore and Ref are the branch or tag the project follows, when it
 	// names one; CommitBefore and Commit are what it resolved to.
 	RefBefore    string `json:"ref_before,omitempty"`
@@ -49,6 +57,10 @@ type FileChange struct {
 	Source string `json:"source"`
 	// SourceBefore is set when the path is now filled from another source.
 	SourceBefore string `json:"source_before,omitempty"`
+	// SourcePathBefore and SourcePath are set when the path is now made
+	// from another file of its source.
+	SourcePathBefore string `json:"source_path_before,omitempty"`
+	SourcePath       string `json:"source_path,omitempty"`
 	// Bytes is the file's size after the change, and BytesBefore before
 	// it; zero where the lock does not record one.
 	Bytes       int64 `json:"bytes,omitempty"`
@@ -96,8 +108,15 @@ func Compare(before File, after File) Changes {
 		default:
 			change := SourceChange{Name: name, Change: ChangeChanged, URL: now.URL}
 			differs := false
-			if old.URL != now.URL && !(old.URL != "" && now.URL != "" && sources.SameRepo(old.URL, now.URL)) {
+			// Everything the digest covers shows here: csaw lock diff is
+			// where a digest that no longer matches sends its reader.
+			if old.URL != now.URL {
 				change.URLBefore = old.URL
+				change.SameRepository = old.URL != "" && now.URL != "" && sources.SameRepo(old.URL, now.URL)
+				differs = true
+			}
+			if old.Kind != now.Kind {
+				change.KindBefore, change.Kind = old.Kind, now.Kind
 				differs = true
 			}
 			if old.RefRequested != now.RefRequested {
@@ -124,10 +143,13 @@ func Compare(before File, after File) Changes {
 			changes.Files = append(changes.Files, FileChange{Path: path, Change: ChangeAdded, Source: now.Source, Bytes: now.Bytes})
 		case !isThere:
 			changes.Files = append(changes.Files, FileChange{Path: path, Change: ChangeRemoved, Source: old.Source, BytesBefore: old.Bytes})
-		case old.Source != now.Source || old.ContentSHA256 != now.ContentSHA256 || old.Mode != now.Mode:
+		case old.Source != now.Source || old.SourcePath != now.SourcePath || old.ContentSHA256 != now.ContentSHA256 || old.Mode != now.Mode:
 			change := FileChange{Path: path, Change: ChangeChanged, Source: now.Source, Bytes: now.Bytes, BytesBefore: old.Bytes}
 			if old.Source != now.Source {
 				change.SourceBefore = old.Source
+			}
+			if old.SourcePath != now.SourcePath {
+				change.SourcePathBefore, change.SourcePath = old.SourcePath, now.SourcePath
 			}
 			changes.Files = append(changes.Files, change)
 		}
@@ -151,14 +173,23 @@ func (c Changes) Words() []string {
 			lines = append(lines, "source "+source.Name+" is removed")
 		default:
 			var parts []string
-			if source.URLBefore != "" {
+			switch {
+			case source.SameRepository:
+				parts = append(parts, "has its URL written another way, "+source.URL+" (was "+source.URLBefore+"): the same repository")
+			case source.URLBefore != "":
 				parts = append(parts, "now names another repository, "+source.URL+" (was "+source.URLBefore+")")
+			}
+			if source.KindBefore != source.Kind {
+				parts = append(parts, "is now "+kindInWords(source.Kind)+" (was "+kindInWords(source.KindBefore)+")")
 			}
 			if source.RefBefore != source.Ref {
 				parts = append(parts, "follows "+orDefaultBranch(source.Ref)+" (was "+orDefaultBranch(source.RefBefore)+")")
 			}
 			if source.CommitBefore != source.Commit {
 				parts = append(parts, "moves from commit "+short(source.CommitBefore)+" to "+short(source.Commit))
+			}
+			if len(parts) == 0 {
+				parts = append(parts, "changes")
 			}
 			lines = append(lines, "source "+source.Name+" "+strings.Join(parts, ", and "))
 		}
@@ -171,8 +202,11 @@ func (c Changes) Words() []string {
 			lines = append(lines, file.Path+" is removed (it came from "+file.Source+")")
 		default:
 			line := file.Path + " changes"
-			if file.SourceBefore != "" {
+			switch {
+			case file.SourceBefore != "":
 				line += ": it now comes from " + file.Source + ", and came from " + file.SourceBefore
+			case file.SourcePathBefore != file.SourcePath:
+				line += ": it is now made from " + orNoFile(file.SourcePath) + " in " + file.Source + ", and was made from " + orNoFile(file.SourcePathBefore)
 			}
 			lines = append(lines, line+sized(file.Bytes, file.BytesBefore))
 		}
@@ -184,6 +218,28 @@ func (c Changes) Words() []string {
 		lines = append(lines, "tool "+tool+" is removed: its folders no longer get the files")
 	}
 	return lines
+}
+
+// orNoFile names a file of a source, or says the lock names none: a file
+// csaw writes itself has no path in a source.
+func orNoFile(sourcePath string) string {
+	if sourcePath == "" {
+		return "no file of its own"
+	}
+	return sourcePath
+}
+
+// kindInWords says a source's kind as the lock records it.
+func kindInWords(kind string) string {
+	switch kind {
+	case string(sources.KindRemote):
+		return "a repository csaw fetches (remote)"
+	case string(sources.KindLocal):
+		return "a folder csaw reads as it stands (local)"
+	case "":
+		return "of no recorded kind"
+	}
+	return "of kind " + kind
 }
 
 func at(ref string, commit string) string {
