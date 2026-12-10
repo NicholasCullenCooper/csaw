@@ -21,14 +21,14 @@ import (
 )
 
 func newPinCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "pin <source>@<ref>",
 		Short: "Pin a source to a branch or tag for this project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			parts := strings.SplitN(args[0], "@", 2)
 			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-				return fmt.Errorf("usage: csaw pin <source>@<ref>")
+				return usageError(fmt.Errorf("usage: csaw pin <source>@<ref>"))
 			}
 			sourceName, ref := parts[0], parts[1]
 
@@ -49,6 +49,17 @@ func newPinCommand() *cobra.Command {
 			projectRoot, err := runtime.FindRepoRoot(".")
 			if err != nil {
 				return err
+			}
+
+			if isDryRun(cmd) {
+				if err := refuseNewerLock(projectRoot); err != nil {
+					return err
+				}
+				showPlan(cmd, []planStep{
+					{Action: "fetch", Source: sourceName, Detail: "the ref " + ref + ", checked out beside the source's own checkout for this project only"},
+					{Action: "pin", Source: sourceName, Detail: "to " + ref + "; the next mount reads the source there"},
+				}, map[string]any{"source": sourceName, "ref": ref})
+				return nil
 			}
 
 			release, err := holdMounts(cmd, projectRoot)
@@ -74,6 +85,7 @@ func newPinCommand() *cobra.Command {
 			}
 
 			output.Successf("pinned %s to %s", sourceName, ref)
+			setResult(map[string]any{"source": sourceName, "ref": ref})
 			// A pin says where the next mount reads from. What is mounted
 			// already was taken from another checkout and stays as it
 			// is, which the reader would otherwise have to find out.
@@ -86,10 +98,12 @@ func newPinCommand() *cobra.Command {
 			return nil
 		},
 	}
+	addDryRunFlag(cmd)
+	return cmd
 }
 
 func newUnpinCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "unpin <source>",
 		Short: "Unpin a source, returning to the default branch",
 		Args:  cobra.ExactArgs(1),
@@ -111,6 +125,35 @@ func newUnpinCommand() *cobra.Command {
 				return err
 			}
 
+			if isDryRun(cmd) {
+				if err := refuseNewerLock(projectRoot); err != nil {
+					return err
+				}
+				pins, err := pinning.Read(projectRoot)
+				if err != nil {
+					return err
+				}
+				ref, pinned := pinning.Get(pins, sourceName)
+				if !pinned {
+					showPlan(cmd, nil, map[string]any{"source": sourceName, "pinned": false})
+					return nil
+				}
+				steps := []planStep{{Action: "unpin", Source: sourceName, Detail: "from " + ref + "; the next mount reads the source's own checkout"}}
+				if mounted, err := workspace.ReadMountState(projectRoot); err == nil {
+					moving := 0
+					for _, entry := range mounted.Entries {
+						if entry.SourceName == sourceName && runtime.PathStartsWith(entry.SourcePath, manager.WorktreePath(source, projectRoot)) {
+							moving++
+						}
+					}
+					if moving > 0 {
+						steps = append(steps, planStep{Action: "move", Source: sourceName, Detail: fmt.Sprintf("%d mounted %s to what the source's own checkout holds, and the lock with %s", moving, pluralize("file", moving), pronounFor(make([]string, moving)))})
+					}
+				}
+				showPlan(cmd, steps, map[string]any{"source": sourceName, "pinned": true, "ref": ref})
+				return nil
+			}
+
 			release, err := holdMounts(cmd, projectRoot)
 			if err != nil {
 				return err
@@ -127,6 +170,7 @@ func newUnpinCommand() *cobra.Command {
 
 			if _, ok := pinning.Get(state, sourceName); !ok {
 				output.Infof("%s is not pinned", sourceName)
+				setResult(map[string]any{"source": sourceName, "unpinned": false})
 				return nil
 			}
 
@@ -170,6 +214,7 @@ func newUnpinCommand() *cobra.Command {
 			}
 
 			output.Successf("unpinned %s", sourceName)
+			setResult(map[string]any{"source": sourceName, "unpinned": true, "moved": remapped})
 			if remapped > 0 {
 				output.Infof("updated %d mounted file(s) to the default checkout", remapped)
 			}
@@ -198,6 +243,8 @@ func newUnpinCommand() *cobra.Command {
 			return nil
 		},
 	}
+	addDryRunFlag(cmd)
+	return cmd
 }
 
 // mountedOutsidePin counts what is mounted here from a source and was not

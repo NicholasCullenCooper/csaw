@@ -78,7 +78,7 @@ func newInitCommand() *cobra.Command {
 agents, hooks, and MCP config you want your AI coding tools to read.
 
 csaw init makes the directory, writes a csaw.yml with a default profile, a
-.csawignore, a starter AGENTS.md and two starter skills, runs git init, and
+.csawignore, a starter AGENTS.md and three starter skills, runs git init, and
 commits what it wrote. It never overwrites a file that is already there, it
 commits no file but its own, and in a directory that is already a git
 repository it leaves committing to you.
@@ -111,15 +111,41 @@ Then register it and mount it in a project:
 			}
 
 			if adopt && preset != "" {
-				return fmt.Errorf("--adopt and --preset are mutually exclusive (adopt copies existing project files; preset writes curated starters)")
+				return usageError(fmt.Errorf("--adopt and --preset are mutually exclusive (adopt copies existing project files; preset writes curated starters)"))
 			}
 
 			dir := "."
 			if len(args) == 1 {
 				dir = args[0]
 			}
-			if err := refuseAsSourceFolder(dir, len(args) == 1); err != nil {
+			var err error
+			if err = refuseAsSourceFolder(dir, len(args) == 1); err != nil {
 				return err
+			}
+
+			if isDryRun(cmd) {
+				adoptFrom := ""
+				if adopt {
+					if adoptFrom, err = runtime.FindRepoRoot("."); err != nil {
+						return fmt.Errorf("--adopt requires being inside a git repository")
+					}
+				}
+				planned, err := registry.Plan(dir, name, preset, adoptFrom)
+				if err != nil {
+					return err
+				}
+				var steps []planStep
+				for _, path := range planned.Write {
+					steps = append(steps, planStep{Action: "write", Path: path, Detail: "a starter file"})
+				}
+				for _, path := range planned.Adopt {
+					steps = append(steps, planStep{Action: "adopt", Path: path, Detail: "a copy of this project's file"})
+				}
+				if planned.CreateRepo {
+					steps = append(steps, planStep{Action: "commit", Path: planned.Path, Detail: "git init, and one commit of what csaw wrote"})
+				}
+				showPlan(cmd, steps, map[string]any{"name": planned.Name, "path": planned.Path})
+				return nil
 			}
 
 			var initResult registry.InitResult
@@ -162,6 +188,13 @@ Then register it and mount it in a project:
 			}
 
 			output.Successf("created source %q at %s", initResult.Name, initResult.Path)
+			setResult(map[string]any{
+				"name":      initResult.Name,
+				"path":      initResult.Path,
+				"written":   append([]string{}, initResult.Written...),
+				"adopted":   append([]string{}, adoptedFiles...),
+				"committed": initResult.Committed,
+			})
 			switch {
 			case initResult.Committed:
 				output.Successf("committed the scaffold")
@@ -184,7 +217,7 @@ Then register it and mount it in a project:
 				for _, f := range adoptedFiles {
 					lines = append(lines, fmt.Sprintf(" %s %s", output.SymbolOK, f))
 				}
-				fmt.Println(tui.ResultPanel(
+				fmt.Fprintln(cmd.OutOrStdout(), tui.ResultPanel(
 					fmt.Sprintf("adopted %d %s", len(adoptedFiles), pluralize("file", len(adoptedFiles))),
 					lines,
 					nil,

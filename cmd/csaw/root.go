@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/NicholasCullenCooper/csaw/internal/git"
+	"github.com/NicholasCullenCooper/csaw/internal/lock"
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
 	"github.com/NicholasCullenCooper/csaw/internal/sources"
@@ -76,6 +77,8 @@ csaw unmount puts the project back exactly as it was.`,
 		newUnmountCommand(),
 		newPinCommand(),
 		newUnpinCommand(),
+		newBundleCommand(),
+		newHookCommand(),
 	)
 	add(groupVerify,
 		newStatusCommand(),
@@ -83,14 +86,20 @@ csaw unmount puts the project back exactly as it was.`,
 		newInspectCommand(),
 		newDiffCommand(),
 		newAuditCommand(),
+		newVerifyCommand(),
+		newLockCommand(),
+		newWhichCommand(),
 	)
 	add(groupSources,
 		newInitCommand(),
 		newSourceCommand(),
 		newProfileCommand(),
+		newFindCommand(),
+		newLintCommand(),
 		newPullCommand(),
 		newPushCommand(),
 		newForkCommand(),
+		newProposeCommand(),
 		newPromoteCommand(),
 		newVendorCommand(),
 		newExportCommand(),
@@ -105,6 +114,8 @@ csaw unmount puts the project back exactly as it was.`,
 	cmd.SetHelpCommandGroupID(groupOther)
 	cmd.SetCompletionCommandGroupID(groupOther)
 	sayUsage(cmd)
+	lock.ToolVersion = version
+	wireContract(cmd)
 
 	return cmd
 }
@@ -123,9 +134,9 @@ func sayUsage(cmd *cobra.Command) {
 	cmd.Args = func(c *cobra.Command, args []string) error {
 		err := check(c, args)
 		if err == nil || !(strings.HasPrefix(err.Error(), "accepts ") || strings.HasPrefix(err.Error(), "requires ")) {
-			return err
+			return usageError(err)
 		}
-		return fmt.Errorf("%s %w. Usage: %s (%s --help says more)", c.CommandPath(), err, c.UseLine(), c.CommandPath())
+		return usageError(fmt.Errorf("%s %w. Usage: %s (%s --help says more)", c.CommandPath(), err, c.UseLine(), c.CommandPath()))
 	}
 }
 
@@ -133,10 +144,29 @@ func newVersionCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the current version",
-		Run: func(cmd *cobra.Command, args []string) {
+		Long: `Print the version of this csaw.
+
+--json adds what a program needs to know before it relies on a csaw: the lock
+format it reads and writes, and the version of the --json contract.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if wantsJSON(cmd) {
+				return emitJSON(cmd, versionReport{Version: version, LockVersion: lock.Version, Contract: contractVersion})
+			}
 			fmt.Fprintln(cmd.OutOrStdout(), version)
+			return nil
 		},
 	}
+}
+
+// contractVersion counts the changes to the --json contract that a program
+// reading it has to know about. Adding a field does not change it.
+const contractVersion = 1
+
+type versionReport struct {
+	Version     string `json:"version"`
+	LockVersion int    `json:"lock_version"`
+	Contract    int    `json:"contract"`
 }
 
 func pluralize(word string, count int) string {
@@ -155,6 +185,10 @@ func toolDisplayName(key string) string {
 // nobody is typing into it), or when the CI environment variable says the
 // run is unattended.
 func isInteractive() bool {
+	// A run asked for JSON has a program on the other end, not a person.
+	if current != nil && (current.unattended || (current.json && !current.finished)) {
+		return false
+	}
 	if os.Getenv("CI") != "" {
 		return false
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,8 +25,6 @@ import (
 )
 
 func newCheckCommand() *cobra.Command {
-	var jsonOut bool
-
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "List mounted files that are missing, edited, or behind their source",
@@ -70,19 +69,19 @@ version is wanted, and a newer one is an update on offer.
 				return fmt.Errorf("csaw's checkout of %s is a clone of another repository, so what is mounted from it cannot be checked against its source", strings.Join(names, ", "))
 			}
 
-			if jsonOut {
+			if wantsJSON(cmd) {
 				content, err := report.JSON()
 				if err != nil {
 					return err
 				}
-				if _, err := cmd.OutOrStdout().Write(content); err != nil {
+				if err := emitRaw(cmd, content); err != nil {
 					return err
 				}
 				if attention > 0 {
-					return fmt.Errorf("%d mounted file(s) need attention", attention)
+					return findingsError("check.attention", fmt.Errorf("%d mounted file(s) need attention", attention))
 				}
 				if len(foreign) > 0 {
-					return foreignErr()
+					return findingsError("check.foreign_checkout", foreignErr())
 				}
 				return nil
 			}
@@ -119,10 +118,10 @@ version is wanted, and a newer one is an update on offer.
 				fmt.Fprintln(out)
 				output.Warnf("%d unhealthy, %d healthy", attention, report.Summary.Mounted-attention)
 				printDriftHints(cmd, report)
-				return fmt.Errorf("%d mounted file(s) need attention", attention)
+				return findingsError("check.attention", fmt.Errorf("%d mounted file(s) need attention", attention))
 			}
 			if len(foreign) > 0 {
-				return foreignErr()
+				return findingsError("check.foreign_checkout", foreignErr())
 			}
 
 			output.Successf("%d files healthy", report.Summary.Mounted)
@@ -144,18 +143,23 @@ version is wanted, and a newer one is an update on offer.
 		},
 	}
 
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "print every mounted file and what it needs as JSON")
 	return cmd
 }
 
 func newUpdateCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Refresh mounted files from their sources and move the lock forward",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectRoot, err := runtime.FindRepoRoot(".")
 			if err != nil {
 				return err
+			}
+			if isDryRun(cmd) {
+				if err := refuseNewerLock(projectRoot); err != nil {
+					return err
+				}
+				return showUpdatePlan(cmd, projectRoot)
 			}
 
 			release, err := holdMounts(cmd, projectRoot)
@@ -169,6 +173,10 @@ func newUpdateCommand() *cobra.Command {
 			if err := requirePins(projectRoot); err != nil {
 				return err
 			}
+			// Whatever way this run ends, --json says what the project
+			// holds after it.
+			var done mount.Result
+			defer func() { setMountResult(projectRoot, done, done.KeptModified) }()
 
 			// An update that fails part-way has still refreshed files, and
 			// the lock is brought up to date for those before the error
@@ -203,6 +211,7 @@ func newUpdateCommand() *cobra.Command {
 			}
 			codexHooksBefore := codexHooksNow(projectRoot)
 			result, statuses, err := mount.Repair(projectRoot, roots)
+			done = result
 			// Hooks taken out because their source no longer gives the
 			// tool any are a change to the mount as well.
 			changed := result.Linked + result.Removed
@@ -248,9 +257,12 @@ func newUpdateCommand() *cobra.Command {
 				return nil
 			}
 			if changed == 0 && unresolved == 0 {
-				if relockLinks(manager, projectRoot) {
+				switch {
+				case relockLinks(manager, projectRoot):
 					output.Successf("the linked files are what their sources hold now; moved %s to match", lock.RelPath)
-				} else {
+				case recordSizes(manager, projectRoot):
+					output.Successf("all mounted files are already up to date; wrote the size of each into %s, which did not have them", lock.RelPath)
+				default:
 					output.Infof("all mounted files are already up to date")
 				}
 				sayAdditions()
@@ -276,6 +288,42 @@ func newUpdateCommand() *cobra.Command {
 			return nil
 		},
 	}
+	addDryRunFlag(cmd)
+	return cmd
+}
+
+// showUpdatePlan ends the dry run of an update: which mounted files it
+// would take again from their source, and which it would leave.
+func showUpdatePlan(cmd *cobra.Command, projectRoot string) error {
+	paths, err := runtime.ResolvePaths()
+	if err != nil {
+		return err
+	}
+	manager, err := newSourcesManager()
+	if err != nil {
+		return err
+	}
+	report, err := inspect.BuildReport(context.Background(), projectRoot, paths, manager)
+	if err != nil {
+		return err
+	}
+	var steps []planStep
+	for _, file := range report.Files {
+		switch {
+		case file.Needs == inspect.FileBehind && file.Detail == drift.IssueMissingSource:
+			steps = append(steps, planStep{Action: "leave", Path: file.Path, Source: file.Source, Detail: "no longer in its source; " + mountAgain(report.Profiles) + " mounts without it"})
+		case file.Needs == inspect.FileBehind:
+			steps = append(steps, planStep{Action: "refresh", Path: file.Path, Source: file.Source, Detail: "the source has a newer version"})
+		case file.Needs == inspect.FileRepairable:
+			steps = append(steps, planStep{Action: "restore", Path: file.Path, Source: file.Source, Detail: file.Detail})
+		case file.Needs == inspect.FileEdited:
+			steps = append(steps, planStep{Action: "leave", Path: file.Path, Source: file.Source, Detail: "edited here; an update never writes over an edit"})
+		case file.Needs == inspect.FileBroken:
+			steps = append(steps, planStep{Action: "leave", Path: file.Path, Source: file.Source, Detail: file.Detail})
+		}
+	}
+	showPlan(cmd, steps, map[string]any{"mounted": report.Summary.Mounted})
+	return nil
 }
 
 // relockLinks brings the record and the lock up to a mount of links. A
@@ -284,6 +332,54 @@ func newUpdateCommand() *cobra.Command {
 // refreshed files left the lock at the content and the commit of the day
 // the links were made, while csaw status went on saying that csaw update
 // moves it. It reports whether the lock changed.
+// recordSizes gives a lock the sizes it lacks: one written by a csaw from
+// before sizes were kept, which describes this mount in everything else. A
+// limit on the context can only be checked against a lock that says how big
+// its files are. It reports whether the lock gained any, and changes
+// nothing in a lock that describes another mount.
+func recordSizes(manager sources.Manager, projectRoot string) bool {
+	before, had, err := lock.Read(projectRoot)
+	if err != nil || !had {
+		return false
+	}
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil || len(state.Entries) == 0 {
+		return false
+	}
+	// A record an earlier csaw made has no sizes either. The copy is
+	// still there to measure where it holds what was mounted.
+	measured := false
+	for index, entry := range state.Entries {
+		if entry.ContentBytes != 0 || entry.ContentSHA256 == "" || entry.Pending || entry.Generated || entry.IsMerge() || entry.Mode != string(mount.ModeCopy) {
+			continue
+		}
+		full, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			continue
+		}
+		content, err := runtime.ReadFileNoLink(full)
+		if err != nil || workspace.ContentSHA256(content) != entry.ContentSHA256 {
+			continue
+		}
+		state.Entries[index].ContentBytes = int64(len(content))
+		measured = true
+	}
+	built, err := buildLock(manager, manager.Paths, projectRoot, state)
+	if err != nil || !lock.Equivalent(before, built) || !lock.GainsSizes(before, built) {
+		return false
+	}
+	if measured {
+		if err := workspace.WriteMountState(projectRoot, state); err != nil {
+			return false
+		}
+	}
+	if err := lock.Save(context.Background(), manager.Git, projectRoot, built); err != nil {
+		output.Warnf("could not write %s: %v", lock.RelPath, err)
+		return false
+	}
+	return true
+}
+
 func relockLinks(manager sources.Manager, projectRoot string) bool {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
@@ -335,6 +431,21 @@ func nothingLeftMounted(manager sources.Manager, projectRoot string) {
 	}
 }
 
+// diffReport is csaw diff --json.
+type diffReport struct {
+	Path string `json:"path"`
+	// SourceFile is the file in the source's checkout the mounted one was
+	// compared with.
+	SourceFile string `json:"source_file,omitempty"`
+	// Generated is true for a file csaw writes itself, which has no source
+	// file to compare with.
+	Generated bool `json:"generated,omitempty"`
+	Differs   bool `json:"differs"`
+	// Diff is what git diff prints: - lines are the mounted file's, + lines
+	// the source's.
+	Diff string `json:"diff"`
+}
+
 func newDiffCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "diff <path>",
@@ -382,6 +493,9 @@ shows as the - lines.`,
 						// source file its record names, and a diff of the
 						// two read as if updating would replace it.
 						if entry.Generated {
+							if wantsJSON(cmd) {
+								return emitJSON(cmd, diffReport{Path: target, Generated: true})
+							}
 							output.Infof("%s is written by csaw, not copied from a file in the source, so there is nothing to compare it with. csaw check says whether it is still what csaw wrote", target)
 							return nil
 						}
@@ -395,6 +509,20 @@ shows as the - lines.`,
 				}
 			} else if !filepath.IsAbs(resolvedTarget) {
 				resolvedTarget = filepath.Join(filepath.Dir(target), resolvedTarget)
+			}
+
+			if wantsJSON(cmd) {
+				var text bytes.Buffer
+				diffCmd := exec.Command("git", "diff", "--no-index", "--no-color", "--", target, resolvedTarget)
+				diffCmd.Stdout = &text
+				diffCmd.Stderr = cmd.ErrOrStderr()
+				if err := diffCmd.Run(); err != nil {
+					var exitErr *exec.ExitError
+					if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+						return err
+					}
+				}
+				return emitJSON(cmd, diffReport{Path: target, SourceFile: resolvedTarget, Differs: text.Len() > 0, Diff: text.String()})
 			}
 
 			diffCmd := exec.Command("git", "diff", "--no-index", "--", target, resolvedTarget)

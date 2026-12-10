@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
 
@@ -65,6 +66,9 @@ type Result struct {
 	Omitted []string
 }
 
+// executableMatters is false where a file has no executable bit to compare.
+var executableMatters = goruntime.GOOS != "windows"
+
 var agentPluginName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
 // ValidateName checks a plugin name against the target format's rules.
@@ -91,26 +95,70 @@ func ValidateName(format Format, name string) error {
 // nothing when asking whether out is empty: a plugin may be kept in a
 // repository of its own.
 func Plugin(format Format, in Input, out string, force bool) (Result, error) {
-	if err := ValidateName(format, in.Name); err != nil {
+	return PluginWith(format, in, out, force, Options{})
+}
+
+// PluginWith is Plugin with options. The plugin is worked out in full
+// before out is touched, so an export that cannot be made leaves an
+// earlier one there as it was.
+func PluginWith(format Format, in Input, out string, force bool, options Options) (Result, error) {
+	built, err := Build(format, in, options)
+	if err != nil {
 		return Result{}, err
 	}
 	if err := prepareOut(out, force); err != nil {
 		return Result{}, err
 	}
-
-	var result Result
-	write := func(rel string, content []byte, perm os.FileMode) error {
-		full, err := workspace.OutputPath(out, rel)
+	result := Result{Omitted: built.Omitted}
+	for _, file := range built.Files {
+		full, err := workspace.OutputPath(out, file.Path)
 		if err != nil {
-			return err
+			return result, err
 		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
+			return result, err
 		}
-		if err := runtime.ReplaceFileAtomic(full, content, perm); err != nil {
-			return err
+		if err := runtime.ReplaceFileAtomic(full, file.Content, file.Perm); err != nil {
+			return result, err
 		}
-		result.Written = append(result.Written, rel)
+		result.Written = append(result.Written, file.Path)
+	}
+	return result, nil
+}
+
+// File is one file of a plugin: its path in the plugin's folder, what it
+// holds, and its permission bits.
+type File struct {
+	Path    string
+	Content []byte
+	Perm    os.FileMode
+}
+
+// Options change what a plugin carries.
+type Options struct {
+	// NoMCP leaves the source's MCP servers out of the plugin, for an
+	// organization that hands MCP servers out some other way and wants
+	// none arriving inside a plugin.
+	NoMCP bool
+}
+
+// Built is a plugin worked out and not written anywhere: the same input
+// always gives the same files, byte for byte, so a pipeline can compare
+// them with what is committed.
+type Built struct {
+	Files   []File
+	Omitted []string
+}
+
+// Build works out the files of a plugin without writing them.
+func Build(format Format, in Input, options Options) (Built, error) {
+	if err := ValidateName(format, in.Name); err != nil {
+		return Built{}, err
+	}
+
+	var result Built
+	write := func(rel string, content []byte, perm os.FileMode) error {
+		result.Files = append(result.Files, File{Path: rel, Content: content, Perm: perm})
 		return nil
 	}
 	copyFile := func(rel string, entry mount.SourceEntry) error {
@@ -119,17 +167,17 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		if err := mount.CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
 			return err
 		}
-		full, err := workspace.OutputPath(out, rel)
+		content, err := os.ReadFile(entry.FullPath)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		info, err := os.Stat(entry.FullPath)
+		if err != nil {
 			return err
 		}
-		if _, err := workspace.CopyFile(entry.FullPath, full); err != nil {
-			return err
-		}
-		result.Written = append(result.Written, rel)
+		// With the source file's executable bits, so a skill's script
+		// stays runnable.
+		result.Files = append(result.Files, File{Path: rel, Content: content, Perm: info.Mode().Perm() | 0o600})
 		return nil
 	}
 	omit := func(format string, args ...any) {
@@ -233,6 +281,10 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		}
 	}
 
+	if options.NoMCP && (mcpJSON != nil || mcpTOML != nil) {
+		omit("MCP servers left out, as --no-mcp asks: a plugin made this way starts none")
+		mcpJSON, mcpTOML = nil, nil
+	}
 	switch format {
 	case FormatClaudeCode:
 		if mcpJSON != nil {
@@ -302,8 +354,88 @@ func Plugin(format Format, in Input, out string, force bool) (Result, error) {
 		}
 		omit("%d %s omitted: %s", omittedKinds[kind], kind, reason)
 	}
-	sort.Strings(result.Written)
+	sort.Slice(result.Files, func(i, j int) bool { return result.Files[i].Path < result.Files[j].Path })
 	return result, nil
+}
+
+// Difference is how a folder differs from the plugin that would be written
+// there. Paths are relative to the folder.
+type Difference struct {
+	// Missing: the plugin has the file and the folder does not.
+	Missing []string
+	// Changed: both have it, and it is not the same file.
+	Changed []string
+	// Extra: the folder has it and the plugin does not; an export with
+	// --force would remove it.
+	Extra []string
+}
+
+// Any reports whether the folder differs at all.
+func (d Difference) Any() bool {
+	return len(d.Missing)+len(d.Changed)+len(d.Extra) > 0
+}
+
+// Compare says how the folder at out differs from files. A folder that is
+// not there differs by every file. A .git at the top of out is the
+// repository's and is not looked into.
+func Compare(files []File, out string) (Difference, error) {
+	var diff Difference
+	want := make(map[string]File, len(files))
+	for _, file := range files {
+		want[file.Path] = file
+	}
+	seen := map[string]bool{}
+	err := filepath.WalkDir(out, func(full string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && full == out {
+				return filepath.SkipAll
+			}
+			return err
+		}
+		rel, relErr := filepath.Rel(out, full)
+		if relErr != nil || rel == "." {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == ".git" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		file, wanted := want[rel]
+		if !wanted {
+			diff.Extra = append(diff.Extra, rel)
+			return nil
+		}
+		seen[rel] = true
+		// A link where a file belongs is not the file, whatever it
+		// points at.
+		have, readErr := runtime.ReadFileNoLink(full)
+		if readErr != nil || string(have) != string(file.Content) {
+			diff.Changed = append(diff.Changed, rel)
+			return nil
+		}
+		if info, statErr := entry.Info(); statErr == nil && executableMatters && (info.Mode().Perm()&0o100 != 0) != (file.Perm&0o100 != 0) {
+			diff.Changed = append(diff.Changed, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return Difference{}, err
+	}
+	for _, file := range files {
+		if !seen[file.Path] {
+			diff.Missing = append(diff.Missing, file.Path)
+		}
+	}
+	sort.Strings(diff.Missing)
+	sort.Strings(diff.Changed)
+	sort.Strings(diff.Extra)
+	return diff, nil
 }
 
 // MarketplaceEntry is one plugin listed by a Claude Code marketplace.
@@ -313,15 +445,39 @@ type MarketplaceEntry struct {
 	Description string
 }
 
+// MarketplaceFile is where a marketplace's list of plugins is kept, relative
+// to the marketplace's folder.
+const MarketplaceFile = ".claude-plugin/marketplace.json"
+
 // Marketplace writes .claude-plugin/marketplace.json at out for entries.
 // description says what the marketplace offers and may be empty.
 func Marketplace(name string, owner string, description string, entries []MarketplaceEntry, out string) error {
+	content, err := MarketplaceDoc(name, owner, description, entries)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	full, err := workspace.OutputPath(out, MarketplaceFile)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	return runtime.WriteFileAtomic(full, content, 0o644)
+}
+
+// MarketplaceDoc is the content of a marketplace's list of plugins, without
+// writing it.
+func MarketplaceDoc(name string, owner string, description string, entries []MarketplaceEntry) ([]byte, error) {
 	if name == "" || strings.ContainsAny(name, " \t\n") {
-		return fmt.Errorf("marketplace name %q must be non-empty and contain no spaces", name)
+		return nil, fmt.Errorf("marketplace name %q must be non-empty and contain no spaces", name)
 	}
 	for _, r := range name {
 		if r > 127 {
-			return fmt.Errorf("marketplace name %q must be ASCII", name)
+			return nil, fmt.Errorf("marketplace name %q must be ASCII", name)
 		}
 	}
 	if owner == "" {
@@ -330,7 +486,7 @@ func Marketplace(name string, owner string, description string, entries []Market
 	plugins := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		if strings.Contains(entry.Source, "..") {
-			return fmt.Errorf("marketplace source %q must not contain ..", entry.Source)
+			return nil, fmt.Errorf("marketplace source %q must not contain ..", entry.Source)
 		}
 		item := map[string]any{"name": entry.Name, "source": entry.Source}
 		if entry.Description != "" {
@@ -346,17 +502,7 @@ func Marketplace(name string, owner string, description string, entries []Market
 	if description != "" {
 		doc["metadata"] = map[string]any{"description": description}
 	}
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return err
-	}
-	full, err := workspace.OutputPath(out, ".claude-plugin/marketplace.json")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return err
-	}
-	return runtime.WriteFileAtomic(full, marshal(doc), 0o644)
+	return marshal(doc), nil
 }
 
 // PluginDir returns the folder a marketplace keeps one plugin in:
@@ -379,40 +525,54 @@ func PluginDir(marketplaceOut string, name string) (string, error) {
 }
 
 func prepareOut(out string, force bool) error {
+	holds, err := CheckOut(out, force)
+	if err != nil {
+		return err
+	}
+	if holds == nil {
+		return os.MkdirAll(out, 0o755)
+	}
+	for _, name := range holds {
+		if err := os.RemoveAll(filepath.Join(out, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckOut answers whether a plugin may be written at out, changing
+// nothing: the error Plugin would stop with, or what it would remove
+// first, by name. The list is nil when out does not exist yet.
+func CheckOut(out string, force bool) ([]string, error) {
 	entries, err := os.ReadDir(out)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return os.MkdirAll(out, 0o755)
+			return nil, nil
 		}
-		return err
+		return nil, err
 	}
 	// A plugin kept in a repository of its own has a .git beside it. That
 	// is the repository's, not the export's: it does not make the folder
 	// one with something in it, and it is never removed.
-	var holds []os.DirEntry
+	holds := []string{}
 	for _, entry := range entries {
 		if entry.Name() != ".git" {
-			holds = append(holds, entry)
+			holds = append(holds, entry.Name())
 		}
 	}
 	if len(holds) == 0 {
-		return nil
+		return holds, nil
 	}
 	if !force {
-		return fmt.Errorf("%s is not empty; pass --force to replace an earlier export there", out)
+		return nil, fmt.Errorf("%s is not empty; pass --force to replace an earlier export there", out)
 	}
 	// --force empties the folder, so the folder has to be what it is for:
 	// an earlier export. Pointed at anything else by mistake (--out . in a
 	// project, a home folder) it would delete all of it.
 	if !holdsAnExport(out) {
-		return fmt.Errorf("%s is not empty and is not a plugin csaw exported (it has no .claude-plugin/plugin.json and no plugin.json), so --force will not empty it. Name a new or empty folder, or the folder of an earlier export", out)
+		return nil, fmt.Errorf("%s is not empty and is not a plugin csaw exported (it has no .claude-plugin/plugin.json and no plugin.json), so --force will not empty it. Name a new or empty folder, or the folder of an earlier export", out)
 	}
-	for _, entry := range holds {
-		if err := os.RemoveAll(filepath.Join(out, entry.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
+	return holds, nil
 }
 
 // holdsAnExport reports whether dir has the manifest csaw export writes at

@@ -47,7 +47,7 @@ A file the target source already has is never written over.`,
 				into = cfg.DefaultForkTarget
 			}
 			if into == "" {
-				return fmt.Errorf("specify target with --into or set default_fork_target in config.yml")
+				return usageError(fmt.Errorf("specify target with --into or set default_fork_target in config.yml"))
 			}
 
 			catalog, err := manager.ExistingCatalog()
@@ -66,14 +66,27 @@ A file the target source already has is never written over.`,
 
 			var result fork.Result
 			what := ""
+			dry := isDryRun(cmd)
 			if entry, full, ok := mountedFileNamed(args[0]); ok {
-				result, what, err = forkMounted(entry, full, into, catalog, resolver.ProtectedPaths())
+				result, what, err = forkMounted(entry, full, into, catalog, resolver.ProtectedPaths(), dry)
+			} else if dry {
+				result, err = fork.Check(args[0], into, catalog, resolver.ProtectedPaths())
 			} else {
 				result, err = fork.Fork(args[0], into, catalog, resolver.ProtectedPaths())
 			}
 			if err != nil {
 				return err
 			}
+			described := map[string]any{"from": result.FromSource, "into": result.IntoSource, "path": result.RelativePath, "written": !result.Unchanged && !dry, "file": result.IntoPath}
+			if dry {
+				var steps []planStep
+				if !result.Unchanged {
+					steps = append(steps, planStep{Action: "copy", Path: result.RelativePath, Source: result.FromSource, Detail: "into " + result.IntoSource + what + ", at " + result.IntoPath})
+				}
+				showPlan(cmd, steps, described)
+				return nil
+			}
+			setResult(described)
 
 			if result.Unchanged {
 				output.Infof("%s already has %s, and it is the same file; nothing to do", result.IntoSource, result.RelativePath)
@@ -120,7 +133,7 @@ func mountedFileNamed(arg string) (workspace.MountedStateEntry, string, bool) {
 // as it stands in the project, edits included; a link shows the source's
 // file, which is forked as csaw fork <source>/<path> would. what says
 // which, for the line the command prints.
-func forkMounted(entry workspace.MountedStateEntry, full string, into string, catalog []sources.CatalogSource, protected map[string]bool) (fork.Result, string, error) {
+func forkMounted(entry workspace.MountedStateEntry, full string, into string, catalog []sources.CatalogSource, protected map[string]bool, checkOnly bool) (fork.Result, string, error) {
 	if entry.Generated || entry.IsMerge() || entry.SourceName == "" || entry.SourceRel == "" {
 		return fork.Result{}, "", fmt.Errorf("%s is not a copy of a source file (csaw writes it itself, from other files), so there is no file to fork. Fork the file it is made from: csaw fork <source>/<path>", entry.RelativePath)
 	}
@@ -136,12 +149,20 @@ func forkMounted(entry workspace.MountedStateEntry, full string, into string, ca
 		return fork.Result{}, "", fmt.Errorf("cannot fork %q: source %q marks this file as protected", qualified, entry.SourceName)
 	}
 	if entry.Mode != "copy" {
+		if checkOnly {
+			result, err := fork.Check(qualified, into, catalog, protected)
+			return result, "", err
+		}
 		result, err := fork.Fork(qualified, into, catalog, protected)
 		return result, "", err
 	}
 	content, err := runtime.ReadFileNoLink(full)
 	if err != nil {
 		return fork.Result{}, "", fmt.Errorf("cannot read the mounted copy to fork it: %w", err)
+	}
+	if checkOnly {
+		result, err := fork.CheckContent(qualified, into, catalog, protected, content)
+		return result, ", as it stands in " + entry.RelativePath, err
 	}
 	result, err := fork.ForkContent(qualified, into, catalog, protected, content)
 	return result, ", as it stands in " + entry.RelativePath, err
@@ -162,7 +183,7 @@ in the personal source.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			parts := strings.SplitN(args[0], "/", 2)
 			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-				return fmt.Errorf("usage: csaw promote <source/skills/experimental/name>")
+				return usageError(fmt.Errorf("usage: csaw promote <source/skills/experimental/name>"))
 			}
 			sourceName, relPath := parts[0], parts[1]
 
@@ -222,9 +243,15 @@ in the personal source.`,
 				return fmt.Errorf("source %s already has skills/%s, so skills/experimental/%s cannot be moved there. Give the experimental one another name, or replace the stable one yourself in %s", sourceName, skillName, skillName, root)
 			}
 
+			described := map[string]any{"source": sourceName, "skill": skillName, "from": "skills/experimental/" + skillName, "to": "skills/" + skillName}
+			if isDryRun(cmd) {
+				showPlan(cmd, []planStep{{Action: "move", Path: "skills/experimental/" + skillName, Source: sourceName, Detail: "to skills/" + skillName + ", in " + root}}, described)
+				return nil
+			}
 			if err := os.Rename(srcDir, dstDir); err != nil {
 				return err
 			}
+			setResult(described)
 
 			output.Successf("promoted %s from experimental to stable", skillName)
 			fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Push:", "csaw push "+sourceName+" -m \"promote "+skillName+"\""))

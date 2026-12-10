@@ -10,12 +10,16 @@ csaw treats all of the following as input it cannot trust:
 - **A source you registered.** Its `csaw.yml`, `.csawignore`, `vendor.lock.yaml`, hooks and MCP files, its file names, and any link committed in it.
 - **A repository you vendor.**
 - **A folder you export into or run `csaw init` in.**
+- **A bundle you were handed.** A file `csaw bundle` wrote, or one made to look like it: its manifest, its copy of a lock, its file names, and every file in it.
 
 Against those, csaw makes these promises. A way around any of them is a vulnerability, and we want to hear about it.
 
 - **Writes stay where you pointed csaw.** It writes, replaces, deletes, and restores files only inside the project, source, or output folder it is working in. It does not follow a link out of that folder. In a `.git` directory it writes two files of its own and nothing else: git's `info/exclude`, to hide what it mounts, and `info/csaw.lock` while a command runs. No mounted file, and no path named by a lock or a source, can land there.
 - **Files come from where they claim to.** csaw copies a file into a project, a source, or a plugin only from inside the source it belongs to. A link can't make csaw carry a file from elsewhere on your machine into something you commit or push.
 - **A lock is checked before it is obeyed.** `csaw sync` validates the lock before it fetches anything, clones a repository it hasn't seen only after you agree or pass `--yes`, checks every file against the hash in the lock, and refuses a lock the project's policy forbids.
+- **A bundle supplies files and decides nothing.** `csaw sync --from` mounts what the project's own lock describes. A bundle made for another lock is refused, every file in it is checked against the lock's hashes before the project is touched, and csaw takes only plain files at the paths it expects from the archive: no link, no device, no path that leaves its folder.
+- **Nothing is agreed to while you are away.** Where csaw would ask you something, a run with nobody to answer (a pipeline, an agent's shell, `--json`, the session-start hook) stops and changes nothing. It registers no source and moves no file of yours unless the flag for it is on the command line, and the session-start hook takes no such flag: it mounts only from sources you registered yourself.
+- **A project cannot loosen what is set above it.** An organization policy, on the machine or named by `CSAW_ORG_POLICY`, is checked as well as the project's own, and `--policy` does not replace it. A lock digest you kept elsewhere and pass as `--expect-digest` is one no file in the project can change.
 - **Audit reports what the policy rules out.** `csaw audit` and `csaw audit --lock` report every source, kind, and path that `.csaw/policy.yml` does not allow, and a lock that is missing, uncommitted, or out of step when the policy requires one.
 - **Credentials are not kept.** csaw has none of its own: your git signs in. It refuses a source or vendor URL that holds a password, refuses a lock that holds one, and writes a URL into a lock, and prints it, without its credentials.
 - **Your work is not lost.** csaw removes only what it placed, keeps a copy you edited, and restores what it displaced.
@@ -32,6 +36,8 @@ These are limits of the design, not vulnerabilities:
 - **What an agent does.** Audit is a check, not a sandbox. It can't stop an agent from reading a file, and it doesn't see context a tool loads from outside the project.
 - **Who can read a source.** That is decided by the git host. csaw adds no authentication of its own.
 - **`--yes`.** It trusts the URLs in the lock. In CI, pair it with a policy that sets `allowed_sources`.
+- **What you propose and what you bundle.** `csaw propose` pushes the edits you made to mounted files to a branch on their source's remote, and a bundle holds your sources' files as they are. Both go where you send them: look at `csaw propose --dry-run` first, and hand a bundle out as you would the sources.
+- **The hook in your own settings.** `csaw hook install` adds one line to your Claude Code and Codex settings that runs `csaw hook session-start`, the `csaw` found on your `PATH`, in whatever project a session starts in.
 - **Files that did not arrive through git.** A `.csaw-stash/` that git does not track is taken as this machine's own record of a mount: which files in the project csaw placed, and what to put back when they are unmounted. It cannot name a file elsewhere on your machine as a source: csaw copies, links, merges, or shows the file a record names only when it is a plain file inside a source registered on this machine. And csaw's own files in a project (the lock, the policy, the records in `.csaw-stash/`) are read only as plain files: a link in their place, which git can carry for the lock and the policy, is refused by name and not followed. Treat a project unpacked from an archive with the care you would give any archive.
 
 ## Checking a download

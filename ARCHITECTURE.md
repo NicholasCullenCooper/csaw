@@ -14,12 +14,18 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 | `internal/mount` | Source enumeration, selection, tool projection (`ToolSpec`, `PlanTargets`), priority and protection resolution, placing files, unmount, repair |
 | `internal/workspace` | Mount state (entries, tools, profiles, and the commit each source was mounted at), stash, `.git/info/exclude` including linked worktrees, file copy and hashing |
 | `internal/drift` | Classifying each mounted file (stale, edited, missing, ...) |
-| `internal/lock` | `.csaw/lock.yml`: build from mount state, read, write, compare |
+| `internal/lock` | `.csaw/lock.yml`: build from mount state, read, write, compare, the digest (`Digest`), and a change between two locks in words (`Compare`, `Words`) |
+| `internal/budget` | The context budget of a lock or a mount: a token for every four bytes, by kind |
+| `internal/verify` | Checking a project's files against a lock by hash, with no source |
+| `internal/bundle` | `csaw bundle`: writing, reading, and checking the one-file archive of a lock and its source files |
 | `internal/reproduce` | `csaw sync`: resolve a lock's sources to the locked commits, plan the mount, and verify it against the lock |
 | `internal/hooks` | Merging `hooks/hooks.json` into Claude Code and Codex hook files by owned matcher groups |
 | `internal/mcpmerge` | Marked-section merge of MCP servers into Codex's `config.toml` |
-| `internal/audit` | `.csaw/policy.yml` and audit findings, for the mounted context (`Run`) or for the lock alone (`RunLock`) |
+| `internal/audit` | `.csaw/policy.yml` and audit findings, for the mounted context (`Run`) or for the lock alone (`RunLock`); organization policies checked beside the project's (`layers.go`) |
 | `internal/skills` | Agent Skills name validation |
+| `internal/catalog` | What the sources offer, listed and searched from their checkouts (`csaw find`) |
+| `internal/lint` | Pass/fail rules for the skills of a source (`csaw lint`) |
+| `internal/propose` | Putting an edit on a new branch of a source, in a temporary worktree (`csaw propose`) |
 | `internal/vendor` | Vendoring external repos, lockfile, promote |
 | `internal/scan` | Content checks on vendored files; external scanner hook |
 | `internal/export` | Claude Code plugin and marketplace, Agent Plugins 1.0 export |
@@ -42,6 +48,10 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 6. **Record.** The command stores, in the mount state, the URL, ref, and commit of every source it mounted from, then writes `.csaw/lock.yml` from the mount state. Until the project commits the lock, it is hidden from git and a full unmount deletes it.
 
 `check`, `update`, `unmount`, `status`, and `audit` all start from the mount state and `drift.InspectMountState`.
+
+## What a program that runs csaw can rely on
+
+`cmd/csaw/contract.go` holds it. Every command runs through `begin` and `finish` (`wireContract`), which give it `--json`, one document on standard output, and an exit status by class of error: 1 failed, 2 usage, 3 needs a decision, 4 a check found something. A command is listed in `writes` or in `reads`, and a test holds every command to one of the two: one in `writes` gets `--dry-run` and must change nothing with it (`isDryRun`, `showPlan`), and one in `reads` prints its own report (`emitJSON`). An error gets its code from `coded`, `findingsError`, `needsDecision`, or `usageError`, or in `classify` from the typed errors of the packages below. Where a command would ask a person and `isInteractive` says nobody is there, it returns `needsDecision` with the flags that answer. The codes are listed in the reference and, like the lock format, only grow.
 
 ## How `csaw sync` works
 

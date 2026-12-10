@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/NicholasCullenCooper/csaw/internal/budget"
 	"github.com/NicholasCullenCooper/csaw/internal/inspect"
 	"github.com/NicholasCullenCooper/csaw/internal/mcpmerge"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
@@ -17,8 +18,6 @@ import (
 )
 
 func newStatusCommand() *cobra.Command {
-	var jsonOut bool
-
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show what is mounted, where it came from, and whether it matches the lock",
@@ -49,13 +48,12 @@ whether any mounted file needs a look.
 			if err != nil {
 				return err
 			}
-			if jsonOut {
+			if wantsJSON(cmd) {
 				content, err := report.JSON()
 				if err != nil {
 					return err
 				}
-				_, err = cmd.OutOrStdout().Write(content)
-				return err
+				return emitRaw(cmd, content)
 			}
 
 			// shown names a pinned source with its pin, as csaw pin takes it.
@@ -108,6 +106,12 @@ whether any mounted file needs a look.
 			}
 			if line := lockStatusLine(report); line != "" {
 				label("lock:", line)
+			}
+			if report.Lock.Digest != "" {
+				label("digest:", output.Faint(report.Lock.Digest))
+			}
+			if report.Budget != nil && report.Budget.Files+report.Budget.Unsized > 0 {
+				label("context:", budget.Describe(*report.Budget))
 			}
 			// Still in the project after unmount, so said with nothing
 			// mounted too.
@@ -180,9 +184,9 @@ whether any mounted file needs a look.
 			}
 
 			if len(dirty) > 0 {
-				fmt.Println()
-				output.Header("uncommitted edits in source checkouts")
-				fmt.Println()
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, output.Bold("uncommitted edits in source checkouts"))
+				fmt.Fprintln(out)
 				for _, d := range dirty {
 					fmt.Fprintf(cmd.OutOrStdout(), "  %s %s %s\n",
 						output.Faint("•"),
@@ -201,7 +205,7 @@ whether any mounted file needs a look.
 						fmt.Fprintf(cmd.OutOrStdout(), "      %s %s\n", output.Faint(f.Status), f.Path)
 					}
 				}
-				fmt.Println()
+				fmt.Fprintln(out)
 				fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine(
 					"Next:",
 					"csaw push <source> -m \"...\"  to share, or  csaw fork <path> --into personal  to keep private",
@@ -212,7 +216,6 @@ whether any mounted file needs a look.
 		},
 	}
 
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the status as JSON")
 	return cmd
 }
 

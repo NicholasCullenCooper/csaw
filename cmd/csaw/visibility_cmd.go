@@ -22,12 +22,17 @@ func newShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if isDryRun(cmd) {
+				showPlan(cmd, visibilityPlan(projectRoot, args, false), nil)
+				return nil
+			}
 
 			release, err := holdMounts(cmd, projectRoot)
 			if err != nil {
 				return err
 			}
 			defer release()
+			setResult(map[string]any{"paths": args})
 
 			for _, path := range args {
 				removed, err := workspace.RemoveExclusion(projectRoot, path)
@@ -67,12 +72,17 @@ func newHideCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if isDryRun(cmd) {
+				showPlan(cmd, visibilityPlan(projectRoot, args, true), nil)
+				return nil
+			}
 
 			release, err := holdMounts(cmd, projectRoot)
 			if err != nil {
 				return err
 			}
 			defer release()
+			setResult(map[string]any{"paths": args})
 
 			for _, path := range args {
 				if workspace.IsGitIgnored(projectRoot, path) {
@@ -112,6 +122,34 @@ func newHideCommand() *cobra.Command {
 
 // somethingAt reports whether the project has a file or folder at path, or
 // a mount that puts one there.
+// visibilityPlan says what csaw hide (or show) would do with each path,
+// from git's exclude file as it stands.
+func visibilityPlan(projectRoot string, paths []string, hide bool) []planStep {
+	excluded := map[string]bool{}
+	if lines, err := workspace.ReadExclude(projectRoot); err == nil {
+		for _, line := range lines {
+			excluded[strings.TrimPrefix(strings.TrimSpace(line), "/")] = true
+		}
+	}
+	steps := make([]planStep, 0, len(paths))
+	for _, path := range paths {
+		listed := excluded[strings.TrimPrefix(runtime.NormalizeRegistryPath(path), "/")]
+		switch {
+		case hide && len(workspace.GitTracked(projectRoot, []string{path})) > 0:
+			steps = append(steps, planStep{Action: "leave", Path: path, Detail: "git tracks it, and a tracked file cannot be hidden"})
+		case hide && listed:
+			steps = append(steps, planStep{Action: "leave", Path: path, Detail: "already in git's exclude file"})
+		case hide:
+			steps = append(steps, planStep{Action: "hide", Path: path, Detail: "add it to git's exclude file"})
+		case listed:
+			steps = append(steps, planStep{Action: "show", Path: path, Detail: "take it out of git's exclude file"})
+		default:
+			steps = append(steps, planStep{Action: "leave", Path: path, Detail: "not in git's exclude file"})
+		}
+	}
+	return steps
+}
+
 func somethingAt(projectRoot string, path string) bool {
 	full, err := workspace.ProjectPath(projectRoot, path)
 	if err != nil {

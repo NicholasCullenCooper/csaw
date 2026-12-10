@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,35 +78,24 @@ var starterAgents = `# Agent Instructions
 - Leave code cleaner than you found it
 `
 
-var starterSkillCodeReview = `---
-name: code-review
-description: Thorough, constructive code review
----
+// The starter skills are kept as files so they read as what they are, and
+// each passes csaw lint with --strict: a source made by csaw init starts
+// with skills written the way lint asks.
 
-When reviewing code:
+//go:embed starters/code-review.md
+var starterSkillCodeReview string
 
-1. **Correctness first** — Does it do what it claims? Are there edge cases?
-2. **Readability** — Can someone unfamiliar with the code understand it?
-3. **Simplicity** — Is there a simpler way to achieve the same result?
-4. **Tests** — Are the important paths tested? Are tests clear and maintainable?
-5. **Security** — Any injection risks, auth issues, or data exposure?
+//go:embed starters/commit-message.md
+var starterSkillCommitMsg string
 
-Be specific in feedback. Instead of "this is confusing", say what's confusing and suggest an alternative. Acknowledge good decisions, not just problems.
-`
+//go:embed starters/debug-strategy.md
+var starterSkillDebugStrategy string
 
-var starterSkillCommitMsg = `---
-name: commit-message
-description: Write clear, conventional commit messages
----
-
-When writing commit messages:
-
-- Use the imperative mood ("Add feature" not "Added feature")
-- Keep the subject line under 72 characters
-- Separate subject from body with a blank line
-- Use the body to explain what and why, not how
-- Reference issues and PRs where relevant
-`
+// starterSkillFindSkills is the skill that lets an agent look through the
+// sources for a skill the project has not mounted, read it, and use it.
+//
+//go:embed starters/find-skills.md
+var starterSkillFindSkills string
 
 // Init scaffolds a new csaw registry directory. If preset is empty, writes
 // the default (solo-style) starter set. If preset names a registered preset
@@ -257,7 +247,7 @@ func adoptStarterFiles() map[string]string {
 
 // defaultStarterFiles is the file set used when `csaw init` is run with no
 // `--preset` flag. Preserves the historical scaffold (csaw.yml, .csawignore,
-// AGENTS.md, code-review + commit-message skills).
+// AGENTS.md, code-review + commit-message skills) and adds find-skills.
 func defaultStarterFiles() map[string]string {
 	return map[string]string{
 		"csaw.yml":                       starterProfile,
@@ -265,6 +255,7 @@ func defaultStarterFiles() map[string]string {
 		"AGENTS.md":                      starterAgents,
 		"skills/code-review/SKILL.md":    starterSkillCodeReview,
 		"skills/commit-message/SKILL.md": starterSkillCommitMsg,
+		"skills/find-skills/SKILL.md":    starterSkillFindSkills,
 	}
 }
 
@@ -436,4 +427,69 @@ func generateAdoptProfile(files []string) string {
 	}
 
 	return b.String()
+}
+
+// Planned is what Init, or InitWithAdopt, would do in a directory.
+type Planned struct {
+	Name string
+	Path string
+	// Write lists the starter files that would be written: the ones the
+	// directory does not hold already.
+	Write []string
+	// Adopt lists the project's files that would be copied in, by their
+	// path in the source.
+	Adopt []string
+	// CreateRepo is true when the directory is not a git repository yet,
+	// so init would make it one and commit what it wrote.
+	CreateRepo bool
+}
+
+// Plan works out what Init would do without doing any of it. adoptFrom,
+// when set, is the project whose AI files InitWithAdopt would take.
+func Plan(dir string, name string, preset string, adoptFrom string) (Planned, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return Planned{}, err
+	}
+	if name == "" {
+		name = filepath.Base(absDir)
+	}
+	files := defaultStarterFiles()
+	if preset != "" {
+		p, ok := GetPreset(preset)
+		if !ok {
+			return Planned{}, fmt.Errorf("unknown preset %q (run `csaw init --list-presets` to see options)", preset)
+		}
+		files = p.Files
+	}
+	planned := Planned{Name: name, Path: absDir}
+	if adoptFrom != "" {
+		alreadyThere := 0
+		for _, file := range mount.ScanAdoptableFiles(adoptFrom) {
+			destPath := filepath.Join(absDir, filepath.FromSlash(file.RegistryPath))
+			if _, err := os.Lstat(destPath); err == nil {
+				alreadyThere++
+				continue
+			}
+			srcPath := filepath.Join(adoptFrom, filepath.FromSlash(file.ProjectPath))
+			if _, inside, err := workspace.RegularFileInside(adoptFrom, srcPath); err != nil || !inside {
+				continue
+			}
+			planned.Adopt = append(planned.Adopt, file.RegistryPath)
+		}
+		if len(planned.Adopt) > 0 || alreadyThere > 0 {
+			files = adoptStarterFiles()
+		}
+		sort.Strings(planned.Adopt)
+	}
+	for path := range files {
+		if _, err := os.Lstat(filepath.Join(absDir, filepath.FromSlash(path))); os.IsNotExist(err) {
+			planned.Write = append(planned.Write, path)
+		}
+	}
+	sort.Strings(planned.Write)
+	if _, err := os.Stat(filepath.Join(absDir, ".git")); os.IsNotExist(err) {
+		planned.CreateRepo = true
+	}
+	return planned, nil
 }

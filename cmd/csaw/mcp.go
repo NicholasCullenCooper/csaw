@@ -78,9 +78,13 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 			targetName := args[0]
 			target, ok := mcpmerge.GetTarget(targetName)
 			if !ok {
-				return fmt.Errorf("unknown target %q (supported: %s)",
-					targetName, strings.Join(mcpmerge.ListTargetNames(), ", "))
+				return usageError(fmt.Errorf("unknown target %q (supported: %s)",
+					targetName, strings.Join(mcpmerge.ListTargetNames(), ", ")))
 			}
+			// Without --apply this command has always only shown what it
+			// would do. --dry-run says the same in the words every other
+			// command uses, and holds for --remove too.
+			dry := isDryRun(cmd)
 
 			paths, err := runtime.ResolvePaths()
 			if err != nil {
@@ -93,7 +97,7 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 			// A mount merges into the same file, so a run that writes
 			// takes its turn with the commands that change mounts. A dry
 			// run only reads.
-			if apply || remove {
+			if (apply || remove) && !dry {
 				release, err := holdMounts(cmd, projectRoot)
 				if err != nil {
 					return err
@@ -105,17 +109,33 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 			// --remove path: no source required, no fragment read.
 			if remove {
 				if apply || fromSource != "" {
-					return fmt.Errorf("--remove is exclusive with --apply / --from")
+					return usageError(fmt.Errorf("--remove is exclusive with --apply / --from"))
 				}
+				if dry {
+					var steps []planStep
+					for _, merged := range mcpmerge.FindMerged(projectRoot) {
+						if merged.Target.Name != target.Name {
+							continue
+						}
+						step := planStep{Action: "remove", Path: filepath.ToSlash(target.ProjectPath), Detail: "the section csaw merged in: " + merged.Summary()}
+						if merged.Section.Edited && !force {
+							step = planStep{Action: "leave", Path: filepath.ToSlash(target.ProjectPath), Detail: "the section was edited by hand; --force removes it as it is"}
+						}
+						steps = append(steps, step)
+					}
+					showPlan(cmd, steps, map[string]any{"target": target.Name})
+					return nil
+				}
+				setResult(map[string]any{"target": target.Name, "removed": true})
 				return runRemove(cmd, target, projectRoot, stateDir, force)
 			}
 			if force && !apply {
-				return fmt.Errorf("--force goes with --apply or --remove: it replaces or removes a section that was edited by hand")
+				return usageError(fmt.Errorf("--force goes with --apply or --remove: it replaces or removes a section that was edited by hand"))
 			}
 
 			// --apply or dry-run path: needs source.
 			if fromSource == "" {
-				return fmt.Errorf("--from <source> is required (specify which csaw source to read mcp/%s from)", target.FragmentName)
+				return usageError(fmt.Errorf("--from <source> is required (specify which csaw source to read mcp/%s from)", target.FragmentName))
 			}
 
 			manager, err := newSourcesManager()
@@ -153,7 +173,27 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 				return err
 			}
 
+			if dry {
+				// The same plan, in the words and the shape every other
+				// dry run uses.
+				path := filepath.ToSlash(target.ProjectPath)
+				var steps []planStep
+				switch {
+				case plan.SectionEdited && !force:
+					steps = append(steps, planStep{Action: "leave", Path: path, Detail: "the section csaw merged in was edited by hand; --force replaces it"})
+				default:
+					for _, server := range plan.WillApply {
+						steps = append(steps, planStep{Action: "merge", Path: path, Source: fromSource, Detail: "MCP server " + server.Name})
+					}
+				}
+				for _, conflict := range plan.Conflicts {
+					steps = append(steps, planStep{Action: "leave", Path: path, Detail: "MCP server " + conflict.ServerName + ": " + conflict.Reason})
+				}
+				showPlan(cmd, steps, map[string]any{"target": target.Name, "from": fromSource, "path": path, "applied": false})
+				return nil
+			}
 			renderPlan(cmd, plan, apply)
+			setResult(map[string]any{"target": target.Name, "from": fromSource, "path": filepath.ToSlash(target.ProjectPath), "applied": apply})
 
 			if !apply {
 				return nil

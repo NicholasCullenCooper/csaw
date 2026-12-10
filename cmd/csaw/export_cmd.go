@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -48,6 +51,69 @@ type exportOptions struct {
 	author      string
 	owner       string
 	force       bool
+	noMCP       bool
+	check       bool
+}
+
+// exportDifference is how an output folder differs from the export that
+// would be written there, as --json gives it.
+type exportDifference struct {
+	Missing []string `json:"missing"`
+	Changed []string `json:"changed"`
+	Extra   []string `json:"extra"`
+}
+
+func (d *exportDifference) add(prefix string, diff export.Difference) {
+	for _, path := range diff.Missing {
+		d.Missing = append(d.Missing, prefix+path)
+	}
+	for _, path := range diff.Changed {
+		d.Changed = append(d.Changed, prefix+path)
+	}
+	for _, path := range diff.Extra {
+		d.Extra = append(d.Extra, prefix+path)
+	}
+}
+
+func (d exportDifference) any() bool {
+	return len(d.Missing)+len(d.Changed)+len(d.Extra) > 0
+}
+
+func (d exportDifference) steps() []planStep {
+	var steps []planStep
+	for _, path := range d.Missing {
+		steps = append(steps, planStep{Action: "add", Path: path})
+	}
+	for _, path := range d.Changed {
+		steps = append(steps, planStep{Action: "update", Path: path})
+	}
+	for _, path := range d.Extra {
+		steps = append(steps, planStep{Action: "remove", Path: path, Detail: "the export does not have it"})
+	}
+	return steps
+}
+
+// reportStale is the end of export --check: nothing to say when the folder
+// matches, and otherwise each difference and an error a pipeline fails on.
+func reportStale(cmd *cobra.Command, out string, diff exportDifference) error {
+	setResult(map[string]any{"out": out, "up_to_date": !diff.any(), "missing": diff.Missing, "changed": diff.Changed, "extra": diff.Extra})
+	if !diff.any() {
+		output.Successf("%s is what an export would write: nothing to do", out)
+		return nil
+	}
+	for _, path := range diff.Missing {
+		output.Warnf("%s is missing", path)
+	}
+	for _, path := range diff.Changed {
+		output.Warnf("%s is not what the source gives now", path)
+	}
+	for _, path := range diff.Extra {
+		output.Warnf("%s is not part of the export", path)
+	}
+	count := len(diff.Missing) + len(diff.Changed) + len(diff.Extra)
+	// The other flags (a name, a version, an owner) decide what is
+	// written too, so the advice is the command as it was typed.
+	return findingsError("export.stale", fmt.Errorf("%s is not what the source exports now (%d %s differ). Run the same command with --force in place of --check, and publish the result", out, count, pluralize("file", count)))
 }
 
 func newExportPluginCommand() *cobra.Command {
@@ -64,7 +130,7 @@ func newExportPluginCommand() *cobra.Command {
 				return err
 			}
 			if options.out == "" {
-				return fmt.Errorf("--out <dir> is required")
+				return usageError(fmt.Errorf("--out <dir> is required"))
 			}
 			ctx, err := newExportContext()
 			if err != nil {
@@ -75,10 +141,32 @@ func newExportPluginCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := export.Plugin(format, input, options.out, options.force)
+			buildOptions := export.Options{NoMCP: options.noMCP}
+			if options.check || isDryRun(cmd) {
+				built, err := export.Build(format, input, buildOptions)
+				if err != nil {
+					return err
+				}
+				found, err := export.Compare(built.Files, options.out)
+				if err != nil {
+					return err
+				}
+				diff := exportDifference{Missing: []string{}, Changed: []string{}, Extra: []string{}}
+				diff.add("", found)
+				if options.check {
+					return reportStale(cmd, options.out, diff)
+				}
+				if _, err := export.CheckOut(options.out, options.force); err != nil {
+					return err
+				}
+				showPlan(cmd, diff.steps(), map[string]any{"format": string(format), "name": input.Name, "out": options.out, "files": len(built.Files), "omitted": append([]string{}, built.Omitted...)})
+				return nil
+			}
+			result, err := export.PluginWith(format, input, options.out, options.force, buildOptions)
 			if err != nil {
 				return err
 			}
+			setResult(map[string]any{"format": string(format), "name": input.Name, "out": options.out, "written": append([]string{}, result.Written...), "omitted": append([]string{}, result.Omitted...)})
 			output.Successf("wrote %s plugin %q to %s (%d files)", format, input.Name, options.out, len(result.Written))
 			for _, note := range result.Omitted {
 				output.Warnf("%s", note)
@@ -94,6 +182,8 @@ func newExportPluginCommand() *cobra.Command {
 	cmd.Flags().StringVar(&options.description, "description", "", "plugin description (default: the profile description)")
 	cmd.Flags().StringVar(&options.author, "author", "", "who publishes the plugin, recorded in a Claude Code plugin.json")
 	cmd.Flags().BoolVar(&options.force, "force", false, "replace an earlier export in --out (a folder that is not one is left alone; a .git there is kept)")
+	cmd.Flags().BoolVar(&options.noMCP, "no-mcp", false, "leave the source's MCP servers out of the plugin")
+	cmd.Flags().BoolVar(&options.check, "check", false, "write nothing: exit 4 when --out is not what an export would write now (for a pipeline)")
 	return cmd
 }
 
@@ -107,13 +197,17 @@ func newExportMarketplaceCommand() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if options.out == "" {
-				return fmt.Errorf("--out <dir> is required")
+				return usageError(fmt.Errorf("--out <dir> is required"))
 			}
 			ctx, err := newExportContext()
 			if err != nil {
 				return err
 			}
 			sourceName := args[0]
+			buildOptions := export.Options{NoMCP: options.noMCP}
+			readOnly := options.check || isDryRun(cmd)
+			diff := exportDifference{Missing: []string{}, Changed: []string{}, Extra: []string{}}
+			plugins := []string{}
 			profileNames, err := ctx.profilesOf(sourceName)
 			if err != nil {
 				return err
@@ -132,11 +226,35 @@ func newExportMarketplaceCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				plugins = append(plugins, input.Name)
+				entries = append(entries, export.MarketplaceEntry{
+					Name:        input.Name,
+					Source:      "./plugins/" + input.Name,
+					Description: input.Description,
+				})
+				if readOnly {
+					built, err := export.Build(export.FormatClaudeCode, input, buildOptions)
+					if err != nil {
+						return fmt.Errorf("profile %s: %w", profileName, err)
+					}
+					dir := filepath.Join(options.out, "plugins", input.Name)
+					found, err := export.Compare(built.Files, dir)
+					if err != nil {
+						return fmt.Errorf("profile %s: %w", profileName, err)
+					}
+					diff.add("plugins/"+input.Name+"/", found)
+					if !options.check {
+						if _, err := export.CheckOut(dir, options.force); err != nil {
+							return fmt.Errorf("profile %s: %w", profileName, err)
+						}
+					}
+					continue
+				}
 				pluginDir, err := export.PluginDir(options.out, input.Name)
 				if err != nil {
 					return fmt.Errorf("profile %s: %w", profileName, err)
 				}
-				result, err := export.Plugin(export.FormatClaudeCode, input, pluginDir, options.force)
+				result, err := export.PluginWith(export.FormatClaudeCode, input, pluginDir, options.force, buildOptions)
 				if err != nil {
 					return fmt.Errorf("profile %s: %w", profileName, err)
 				}
@@ -144,15 +262,29 @@ func newExportMarketplaceCommand() *cobra.Command {
 				for _, note := range result.Omitted {
 					output.Warnf("%s: %s", input.Name, note)
 				}
-				entries = append(entries, export.MarketplaceEntry{
-					Name:        input.Name,
-					Source:      "./plugins/" + input.Name,
-					Description: input.Description,
-				})
+			}
+			if readOnly {
+				content, err := export.MarketplaceDoc(marketplaceName, options.owner, options.description, entries)
+				if err != nil {
+					return err
+				}
+				have, readErr := runtime.ReadFileNoLink(filepath.Join(options.out, filepath.FromSlash(export.MarketplaceFile)))
+				switch {
+				case errors.Is(readErr, os.ErrNotExist):
+					diff.Missing = append(diff.Missing, export.MarketplaceFile)
+				case readErr != nil || string(have) != string(content):
+					diff.Changed = append(diff.Changed, export.MarketplaceFile)
+				}
+				if options.check {
+					return reportStale(cmd, options.out, diff)
+				}
+				showPlan(cmd, diff.steps(), map[string]any{"name": marketplaceName, "out": options.out, "plugins": plugins})
+				return nil
 			}
 			if err := export.Marketplace(marketplaceName, options.owner, options.description, entries, options.out); err != nil {
 				return err
 			}
+			setResult(map[string]any{"name": marketplaceName, "out": options.out, "plugins": plugins})
 			output.Successf("wrote marketplace %q with %d plugin(s) to %s", marketplaceName, len(entries), options.out)
 			fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Register:", "claude plugin marketplace add "+options.out))
 			fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Install:", "claude plugin install "+entries[0].Name+"@"+marketplaceName))
@@ -165,6 +297,8 @@ func newExportMarketplaceCommand() *cobra.Command {
 	cmd.Flags().StringVar(&options.description, "description", "", "what the marketplace offers, recorded in marketplace.json")
 	cmd.Flags().StringVar(&options.version, "version", "", "version for every exported plugin (default: the source's checked-out commit)")
 	cmd.Flags().BoolVar(&options.force, "force", false, "replace existing plugin directories under --out")
+	cmd.Flags().BoolVar(&options.noMCP, "no-mcp", false, "leave the source's MCP servers out of every plugin")
+	cmd.Flags().BoolVar(&options.check, "check", false, "write nothing: exit 4 when --out is not what an export would write now (for a pipeline)")
 	return cmd
 }
 

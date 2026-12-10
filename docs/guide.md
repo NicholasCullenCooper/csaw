@@ -37,7 +37,7 @@ Task-by-task instructions. Start with the [README quickstart](../README.md#quick
 ## Create a source
 
 ```bash
-csaw init ~/ai-config                       # starter: AGENTS.md, two skills, a default profile
+csaw init ~/ai-config                       # starter: AGENTS.md, three skills, a default profile
 csaw init ~/team-config --preset team-go    # curated starter; list them with --list-presets
 cd ~/code/my-app && csaw init ~/ai-config --adopt   # import the AI files this project already has
 ```
@@ -215,7 +215,19 @@ csaw diff AGENTS.md  # how a mounted file differs from its source (- mounted, + 
 
 **With a committed lock, a newer version in the source is not a fault.** The lock says which version the project uses, so when the mount matches it, `csaw check` lists such files as `newer in source` and still exits zero, and `csaw audit` reports them inside `mount.healthy`. Taking the newer version is a decision someone makes with `csaw update`, and it shows up as a change to the lock. Without a committed lock nothing says which version is wanted, so `csaw check` reports `stale` and exits non-zero.
 
-`csaw status` gives the summary: sources, what is mounted and for which tools, how the mount relates to the lock, the commit the files came from next to where each source's checkout is now, and uncommitted edits in your source checkouts.
+`csaw status` gives the summary: sources, what is mounted and for which tools, how the mount relates to the lock, the commit the files came from next to where each source's checkout is now, and uncommitted edits in your source checkouts. Its `context` line says about how many tokens the mount asks an agent to read, and how many of those at the start of every session; see [Lockfile](#lockfile).
+
+**Sync when a session starts.** In a project with a committed lock, someone has to run `csaw sync` after each `git pull` that moves the lock. A hook in your own tool settings does it for you:
+
+```bash
+csaw hook install     # one SessionStart hook for Claude Code and one for Codex
+csaw hook status
+csaw hook remove
+```
+
+The hook goes in your settings, not in any project: `~/.claude/settings.json` and `~/.codex/hooks.json`. It runs `csaw hook session-start`, which is `csaw sync` with nobody there to answer. It mounts what the project's lock describes, from sources you have already registered. Where it can't, it leaves the project as it is and prints one line, which the tool puts in front of the agent: the lock names a source this machine has not registered, or a file of yours is in the way. Registering a source means trusting it, and that stays your decision, so run `csaw sync` yourself once in such a project. The hook never stops a session from starting, and in a project with no lock it does nothing and says nothing.
+
+Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` once after installing. If a dotfile manager owns those settings files, `csaw hook install --dry-run` prints the hook for you to add to the managed copy.
 
 ## Change a source and share it
 
@@ -239,6 +251,27 @@ csaw fork .claude/rules/go.md --into personal   # the copy mounted here, with yo
 
 Give `personal` a higher priority than `team` and your copy wins. `csaw fork` never writes over a file your source already has: when the two differ it stops and names the file to compare and remove. Protected files can't be forked, and neither can a file that is a link out of its source. Set a default with `csaw config set default_fork_target personal`.
 
+**Send an edit back from a project.** An agent following a skill sometimes finds the skill wrong and fixes its mounted copy, and so do you. That edit stays in the one project. `csaw propose` puts it where the source's owners can review it:
+
+```bash
+csaw check                                   # lists the edited copies
+csaw propose --dry-run                       # what would be sent, and where
+csaw propose                                 # every edited copy
+csaw propose .claude/skills/code-review -m "Say which tests to run"
+```
+
+For each source it makes one branch, at the commit your copies were mounted from, holding one commit: the edit and nothing else. It pushes that branch to the source's remote and prints its name; open a pull request for it where the source is hosted. csaw does not open one, because it makes no connection of its own. Your checkout of the source is not touched, and the project keeps its edited copy. Once the edit is merged, `csaw pull` and `csaw update` bring the project back in line with the source. Proposing the same edit again finds the same branch, so it is safe to repeat after a push that failed. `--no-push` makes the branch on this machine and sends nothing.
+
+**Hold a source's skills to rules.** `csaw lint` checks every skill in a source. An error is something a tool, or csaw at mount time, would refuse: a folder name that doesn't match the skill's `name`, no description, MCP server configuration inside a skill. A warning is something that makes a skill hard for an agent to follow: no numbered steps, no exact command, no way to check the result, nothing about what to do when a step fails, a body too long to be worth its context. Run it in the source's repository, and in its CI:
+
+```bash
+csaw lint            # the source in this folder; exits 4 on an error
+csaw lint --strict   # warnings fail too
+csaw lint --rules    # the rules
+```
+
+The rules are listed in the [reference](reference.md#lint-rules). MCP servers belong in the source's `mcp/` folder, where a policy can block them by kind and a reviewer can see them; a skill that carries its own is an error.
+
 ## Layer several sources
 
 ```bash
@@ -247,7 +280,7 @@ csaw source add team    gh:acme/ai-team    --priority 50
 csaw source add personal ~/ai-config       --priority 10
 ```
 
-When two sources provide the same file, the higher priority wins. Equal priorities are an error that names the file.
+When two sources provide the same file, the higher priority wins, and the mount says so: the path, the source whose file was mounted, and the sources whose file was left out. Equal priorities are an error that names the file. `csaw find` shows what every source offers before you mount anything.
 
 **Protected files** can't be overridden by any other source, whatever its priority. A source declares them in its `csaw.yml`:
 
@@ -300,6 +333,17 @@ csaw rewrites `.csaw/lock.yml` whenever it changes the mount, through `use`, `mo
 - every file csaw placed: its project path, the source file it came from, and its hash.
 
 It doesn't record where a source sits on your disk. A local source that is a git checkout with a remote is recorded by that remote's URL; a plain directory is recorded by name only.
+
+It also records which csaw wrote it and the size of each file. From the sizes csaw works out the **context budget**: about how many tokens the mount asks an agent to read, by one fixed rule, a token for every four bytes. That is not what a model's tokenizer would count. It is the same number on every machine and in every release, which is what lets a policy set a limit on it. `csaw status` shows it, with the part read at the start of every session (instructions and rules; skills and agents are read when they are used).
+
+Two commands read a lock and change nothing:
+
+```bash
+csaw lock diff origin/main   # what this branch's change to the lock does, in words
+csaw lock digest             # one value that stands for everything the lock mounts
+```
+
+`csaw lock diff` is for reviewing a change to the lock. Where `git diff` shows hashes, it names the sources that move and the commits they move between, the files that come, go, and change, and how much the context grows. The digest changes only when what is mounted changes, so it is the value to write down when a lock is approved; [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts) shows how a project is held to it.
 
 Until you commit it, the lock is private like the mounted files: git doesn't see it, and `csaw unmount` deletes it. It is still useful on your own: `csaw audit` compares the mount against it, and `csaw use <profile> --frozen` refuses to mount anything that differs from it and names each difference.
 
@@ -415,13 +459,79 @@ The lock records the address its author used. If that is an SSH address (`git@ex
 git config --global url.https://example.com/.insteadOf git@example.com:
 ```
 
-**Reading state from a script.** `csaw status --json` and `csaw check --json` print the same report: sources, the commit each mounted file came from, every file and what it needs, and how the mount relates to the lock. `csaw audit --json` prints findings with stable IDs. Field names are listed in the [reference](reference.md#status-and-check-json) and in [audit-json.md](reference/audit-json.md).
+**Is this the lock that was approved?** The lock and the policy are both files a pull request can change. A value kept where a pull request cannot write closes that. `csaw lock digest` prints one value for everything the lock mounts; keep it in a CI variable or an approval record, and hold the project to it:
 
-| Command | Exits non-zero when |
+```bash
+csaw lock digest                                                 # when the lock is approved
+csaw audit --lock --strict --expect-digest "$APPROVED_DIGEST"    # on every pull request
+csaw sync --yes --expect-digest "$APPROVED_DIGEST"               # mounts nothing when it differs
+```
+
+The digest changes only when what is mounted changes: a source, a commit, a file, a tool. `csaw lock diff origin/main` says in words what a pull request's change to the lock does, for whoever approves the new value.
+
+**Where the sources can't be reached.** A build with no network, a sandbox an agent runs in, or an image can still get the project's context. Pack it where `csaw sync` works, and carry the file:
+
+```bash
+csaw bundle -o context.csawbundle       # the lock, and every source file it needs
+csaw sync --from context.csawbundle     # on the other machine: nothing is registered or fetched
+csaw verify                             # every file is what the lock says
+```
+
+`csaw sync --from` mounts only what the project's own committed lock describes. The bundle has to be for that lock, and each file in it is checked against the lock before the project is touched, so a bundle can't bring in a file the lock doesn't name. The policy holds as for any sync. A bundle is your sources' files in one archive: hand it out as you would the sources.
+
+`csaw verify` needs neither the sources nor the bundle. It reads the lock and the project's files and checks every hash, so it is also the check for an image the context was copied into. `csaw verify --bundle <file>` checks a bundle by itself.
+
+**Reading state from a script.** Every command takes `--json`, and then prints exactly one JSON document and asks no question. `csaw status --json` and `csaw check --json` print the same report: sources, the commit each mounted file came from, every file and what it needs, how the mount relates to the lock, the lock's digest, and the context budget. `csaw audit --json` prints findings with stable IDs. A command that changes something prints a result document: `ok`, what it did, and on failure an `error` with a code that does not change between releases. Each of those commands also takes `--dry-run`, which changes nothing and lists what would be done. Field names, codes, and exit statuses are listed in the [reference](reference.md#scripts-and-agents) and in [audit-json.md](reference/audit-json.md).
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | csaw could not do it |
+| 2 | The command line is wrong |
+| 3 | csaw stopped where it would have asked a person, and changed nothing. The error names the flag for each answer |
+| 4 | A check ran and found something |
+
+| Command | Exits 4 when |
 |---|---|
 | `csaw check` | A file is edited, missing, or broken, or is behind its source with no committed lock that the mount matches |
-| `csaw sync` | The lock can't be reproduced exactly, or the policy forbids it |
 | `csaw audit` | Any finding is an error; with `--strict`, any warning too |
+| `csaw verify` | A file the lock lists is missing or changed, or the lock is not the one expected |
+| `csaw lint` | A skill breaks an error rule; with `--strict`, any rule |
+| `csaw export ... --check` | The published plugin is not what the source exports now |
+| `csaw sync` | The policy forbids the lock, or the lock is not the one expected. It exits 1 when the lock can't be reproduced, and 3 when it would have to ask before registering a source or moving a file |
+
+## Let an agent use csaw
+
+An agent can run csaw as you do. These are the things that make that safe to leave to it.
+
+**It can look before it acts.** `--dry-run` on any command that changes something lists the steps and changes nothing, and `--json` gives one document to read in place of text.
+
+```bash
+csaw use team/backend --dry-run --json
+```
+
+**It is never asked a question it can't answer.** Where csaw would ask you, a run with no terminal stops, having changed nothing, with exit status 3 and the question as data: what it is about, and the flag for each answer. So an agent's run does not register a source or move a file of yours out of the way unless the flag that says so is on its command line.
+
+**It can find a skill it doesn't have.** `csaw find` searches everything your sources offer, mounted or not, and fetches nothing:
+
+```bash
+csaw find deploy staging --kind skills
+csaw mount paths "team/skills/deploy/**" --keep    # the line find prints for a match
+```
+
+Each match also gives the path of the skill's file in csaw's checkout, so an agent can read and follow it at once, and mount it if it will be needed again. `csaw init` puts a `find-skills` skill in a new source that tells an agent to do exactly that when it has no skill for a task. To add it to a source you already have, copy `skills/find-skills/` from a fresh `csaw init`.
+
+**You can tell which version of a skill it used.** `csaw which` gives the source, the commit, and the content hash of any mounted file or skill, and reads nothing but csaw's own record:
+
+```bash
+csaw which code-review --json
+```
+
+Have whatever fires when a skill is used call it (a tool's own hook, your own wrapper) and record the answer, and every use carries the skill's version.
+
+**It can send a fix back.** When an agent corrects a mounted skill while using it, `csaw propose` puts that edit on a branch of the source for its owners to review; see [Change a source and share it](#change-a-source-and-share-it).
+
+**It keeps to the project's lock.** With `csaw hook install`, each session starts by syncing to the lock, from sources you have already registered and no others; see [Keep mounted files current](#keep-mounted-files-current).
 
 ## Git worktrees
 
@@ -468,6 +578,8 @@ required_kinds: [instructions]
 blocked_kinds: [mcp]
 blocked_paths: [".claude/agents/**"]
 require_lock: true
+max_context_tokens: 20000    # everything mounted, by csaw's estimate
+max_always_tokens: 4000      # instructions and rules, read at the start of every session
 ```
 
 | Key | Meaning |
@@ -478,6 +590,7 @@ require_lock: true
 | `required_kinds`, `blocked_kinds` | Kinds that must, or must not, be mounted: `instructions`, `rules`, `agents`, `skills`, `hooks`, `mcp`, `ignore`. |
 | `blocked_paths` | Project paths, directories, or globs that must not be mounted. Write them as mounted (`.claude/agents/**`), not as the source has them (`agents/**`); audit warns about one that only matches the second way. Paths are counted from the project root, so one with a leading slash, or one that leads out of the project, is refused: it could match nothing. |
 | `require_lock` | The project must have a lock that git tracks and that the mount matches. |
+| `max_context_tokens`, `max_always_tokens` | The most context the project may ask an agent to read: in all, and at the start of every session. csaw counts a token for every four bytes, the same on every machine; `csaw status` shows where a project stands. |
 
 Repositories are compared by host and path, so `git@example.com:acme/ai-context.git` and `https://example.com/acme/ai-context` are the same repository. A key csaw doesn't know is reported as a warning rather than ignored, so a misspelled rule can't pass silently.
 
@@ -485,7 +598,9 @@ Repositories are compared by host and path, so `git@example.com:acme/ai-context.
 
 **Two modes.** `csaw audit` checks the context mounted on this machine: that the files are healthy, that they match the lock, and that they obey the policy. Run it where the work happens, for example before starting on a client repository. `csaw audit --lock` checks the committed lock against the policy without looking at any mount; see [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts).
 
-Audit also reports skills that break the naming rules, and for a committed lock, anything that would stop a teammate from reproducing it. `csaw sync` runs the policy rules on the lock first and refuses to mount one the policy forbids. Finding IDs and the JSON format are listed in [audit-json.md](reference/audit-json.md).
+**A policy above the project's.** An organization can hold every project to one policy that no project can loosen. Put it at `/etc/csaw/policy.yml` on each machine, or name it in the `CSAW_ORG_POLICY` variable, as a pipeline does after checking out the repository that holds it. It is the same format, and it is checked as well as the project's own policy, never in its place: what either forbids is forbidden, and what either requires is required. `csaw audit`, `csaw audit --lock`, and `csaw sync` all hold to it, and `--policy` does not stand in for it.
+
+Audit also reports skills that break the naming rules, and for a committed lock, anything that would stop a teammate from reproducing it. `csaw sync` runs the policy rules on the lock first and refuses to mount one the policy forbids: a source, kind, or path it blocks, or a context over a limit. Finding IDs and the JSON format are listed in [audit-json.md](reference/audit-json.md).
 
 ## Hooks
 
@@ -569,7 +684,38 @@ Check the result with `claude plugin validate dist/team-marketplace`. Register t
 | `claude-code` | skills, agents, hooks, `.mcp.json` |
 | `agent-plugins` | skills, `mcp.json` (built from `mcp/codex.toml`, or else `mcp/claude-code.json`) |
 
-Rules and `AGENTS.md` aren't plugin components in either format; keep mounting them with csaw. Everything left out is listed when you export. Versions default to `0.0.0+<commit>` of the source; pass `--version` to set your own.
+Rules and `AGENTS.md` aren't plugin components in either format; keep mounting them with csaw. Everything left out is listed when you export. Versions default to `0.0.0+<commit>` of the source; pass `--version` to set your own. `--no-mcp` leaves the source's MCP servers out of the plugin, for an organization that hands servers out some other way.
+
+**Publish from a pipeline.** A marketplace built by hand falls behind its source. Build it in the source's own pipeline instead, so that what people install is always what was merged. An export of the same source at the same commit is the same bytes, so the pipeline can write over the last one and push only when something changed:
+
+```yaml
+# in the source's repository, on a push to its main branch, after installing csaw
+- uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+  with:
+    path: source
+- uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+  with:
+    repository: acme/ai-marketplace
+    path: marketplace
+    token: ${{ secrets.MARKETPLACE_TOKEN }}
+- run: csaw lint source --strict
+- run: csaw source add team "$GITHUB_WORKSPACE/source"
+- run: csaw export marketplace team --out marketplace --owner "Acme Platform" --force
+- run: |
+    cd marketplace
+    git add -A
+    git diff --cached --quiet && exit 0
+    git -c user.name="acme-ci" -c user.email="ci@example.com" commit -m "Publish $GITHUB_SHA"
+    git push
+```
+
+`--force` replaces the earlier export and keeps the `.git` in `--out`, so the marketplace can live in a repository of its own. Run `csaw lint --strict` on pull requests to the source as well, so a skill that breaks a rule never reaches the main branch.
+
+Where the published copy is committed some other way, `--check` tells a pipeline when it is behind. It writes nothing, names each file that is missing, changed, or extra, and exits 4:
+
+```bash
+csaw export marketplace team --out marketplace --owner "Acme Platform" --check
+```
 
 ## Symlink mode
 
@@ -599,6 +745,11 @@ Context files steer an agent that can read your code and run commands, so where 
 - **Writes into a source stay inside the source.** A source's `csaw.yml` and `vendor.lock.yaml` are files other people can push to. `csaw vendor`, `csaw fork`, `csaw promote`, and `csaw init` refuse a name or path that leaves the source, and don't write through a link committed there. `csaw export` holds the folder it writes into to the same rule.
 - **No file is copied through a link into something you share.** csaw rewrites some files in place: a source's `csaw.yml`, a tool's hooks file, Codex's `config.toml`. If one of those is a link to a file elsewhere, rewriting it would leave a real file holding that other file's content where the next commit or push picks it up. csaw reads a source's own configuration only when it is a file of that source, merges hooks and MCP servers only into a real file, and when it moves a link aside to mount over it, brings back the link, not a copy of what it pointed at.
 - **Asking before fetching.** `csaw sync` registers and clones a source it hasn't seen only after you agree, or when you pass `--yes`.
+- **Nothing is decided for you while you are away.** Where csaw would ask you something, a run with nobody there (an agent's shell, a pipeline, the session-start hook) stops and changes nothing, and says which flag gives each answer. The session-start hook takes no such flag: it mounts only from sources you registered yourself.
+- **A lock that was approved stays that lock.** `csaw lock digest` is one value for everything a lock mounts. Kept where a pull request can't write, and passed as `--expect-digest`, it stops `csaw sync` and fails `csaw audit` when the lock is any other.
+- **A policy the project can't loosen.** An organization policy, in a file on the machine or one the pipeline names, is checked beside the project's own. What either forbids is forbidden.
+- **A bundle is held to the lock.** `csaw sync --from` takes files from a bundle only for the project's own committed lock, checks each one against the lock's hashes before the project is touched, and reads the archive as it reads any file someone else wrote: plain files at expected paths, and nothing else.
+- **An edit goes back as a proposal.** `csaw propose` makes a branch and pushes it. It merges nothing, opens nothing, and does not touch the source's own checkout.
 - **Nothing leaves your machine through csaw.** It has no telemetry, no update check, and no account, and the binary contains no HTTP or TLS client. The only network traffic is the `git` it runs against the repositories you named. csaw itself runs `git` and, if you set one, your own scanner command; it never runs a hook, a script, or an MCP server from a source.
 - **No credentials kept.** csaw has none of its own and saves none. It refuses a source or vendor URL that holds a password, a lock that holds one is refused before anything is fetched, and a URL is written to a lock and printed without its credentials.
 - **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced. A file that was in the project before a mount is there after unmount, with the permissions it had, whether or not it held the same content as the source, and however many times the mount was replaced in between. This holds when a mount or unmount is cut short and run again. Nothing csaw keeps for you is overwritten by something it keeps later.
@@ -611,6 +762,17 @@ Context files steer an agent that can read your code and run commands, so where 
 - **`--yes` trusts the lock's URLs.** In CI, pair `csaw sync --yes` with a policy that sets `allowed_sources`, so a lock can only name repositories you chose.
 - **Access is git's job.** Who can read a source is decided by the git host. csaw adds no authentication of its own.
 - **A machine's own configuration is its owner's.** The policy governs what a project accepts, not what else a person mounts in other projects.
+- **The context budget is an estimate.** A token for every four bytes is a yardstick that reads the same everywhere. Use it to compare mounts and to set a limit, not to predict what a model will count.
+- **A hook in your settings is yours to review.** `csaw hook install` adds one line to your own Claude Code and Codex settings, and Codex asks you to approve it before it runs. Read what it runs: `csaw hook session-start`.
+
+## Coming from v0.11.0
+
+Projects, locks, and sources from v0.11.0 work as they are. What is different:
+
+- **Exit statuses.** `csaw check` and `csaw audit` exit 4 when they find something, where they exited 1. A script that tests for non-zero needs no change; one that tests for exactly 1 does. A mistake on the command line exits 2, and a stop where csaw would have asked exits 3. See [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts).
+- **The lock says more.** A lock written now records the csaw that wrote it and each file's size. A lock from v0.11.0 is read as before, and v0.11.0 reads a new one. csaw does not rewrite a lock just to add these; the sizes go in the next time `use`, `mount`, or `update` records the mount, and that changes no digest.
+- **A third starter skill.** `csaw init` writes `find-skills` beside `code-review` and `commit-message`.
+- **`--keep` keeps the tools.** `csaw mount paths <pattern> --keep` writes for the tools the mount already has, where it used to work them out again and could drop one.
 
 ## Coming from v0.10.0
 
@@ -661,6 +823,20 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | Rules or agents weren't mounted | No tool in use reads them; Codex has no folder for either. Add `claude` with `csaw config set tools claude,codex` |
 | `csaw check` keeps reporting an edited file | `csaw update` never overwrites edits; delete the copy and run `csaw update` |
 | `csaw sync` says the lock uses a source not registered on this machine | Run the `csaw source add` line it prints, or `csaw sync --yes` |
+| A session starts with a line from csaw saying the context is not what the lock describes | The session-start hook could not sync by itself: the lock names a source this machine has not registered, or a file of yours is in the way. Run `csaw sync` in a terminal in that project; it asks what the hook would not decide |
+| `csaw hook install` says neither tool's folder is on this machine | It adds the hook only for a tool it finds. Name one: `csaw hook install --tool claude` |
+| Codex does not run the session-start hook | Codex runs a hook from your own settings only after you have reviewed it. Start Codex and run `/hooks` |
+| A command exits 3 in a script or an agent's shell | csaw stopped where it would have asked a person, and changed nothing. The message names the flag for each answer (`--yes`, `--force`, `--skip-conflicts`, or the profile to mount); with `--json` they are in `error.decision` |
+| `csaw sync --expect-digest` or `csaw audit --expect-digest` says the lock is not the one expected | The lock changed since the digest was written down. `csaw lock diff <the approved revision>` says what the change does. If it is wanted, record the new `csaw lock digest` where the old one is kept |
+| `csaw sync --from` says the bundle was made for another lock | The bundle and the project's `.csaw/lock.yml` do not describe the same mount: the lock moved after the bundle was made, or the bundle is another project's. Run `csaw bundle` again where the sources can be reached, from a checkout that has this lock |
+| `csaw bundle` says a source is not registered here | `csaw bundle` reads the sources as `csaw sync` does. Run `csaw sync` on this machine first |
+| `csaw audit` reports `budget.exceeded` or `budget.always.exceeded` | The mount asks an agent to read more than the policy allows. `csaw status` shows the numbers and the finding's detail says which kinds they come from: mount a smaller profile, or move text out of instructions and rules, which are read every session, into skills, which are read when used |
+| `csaw audit --lock` reports `budget.unknown` | The lock was written by v0.11.0 or earlier and has no file sizes, so a limit can't be checked against it. Run `csaw update` where the lock's context is mounted and commit the lock; nothing else in it changes |
+| `csaw propose` says nothing was edited | No mounted copy differs from what was mounted; `csaw check` lists the ones that do. A link (symlink mode) is already the source's own file: `csaw push <source>` sends an edit to it |
+| `csaw propose` says the source is not registered on this machine | The files were mounted from a bundle, or the source was removed. `csaw source add <name> <url>`, then propose again |
+| `csaw propose` says a file was not mounted from the file the source's commit holds | The source, at the commit this mount recorded, holds something other than what was mounted, so csaw can't tell your edit from that difference. Move your edited copy aside, run `csaw update` to take the source's version, make the edit again on the fresh copy, and propose that |
+| `csaw find` shows nothing for a skill you know is there | It reads the sources as they are on this machine. `csaw pull` fetches the newest; add `--experimental` for a skill under an `experimental/` folder |
+| `csaw lint` reports `skill.mcp.inside` | A skill folder holds MCP server configuration. Move the servers to the source's `mcp/` folder, where a policy can block them and a reviewer sees them |
 | `csaw sync` says a source name is registered for a different repository | Two repositories share a name on your machine. `csaw source remove <name>` and sync again, or ask the lock's author which repository is meant |
 | `csaw sync` says the lock holds a value csaw will not act on, or `csaw audit` reports `lock.invalid` | The lock was edited by hand, or is not one csaw wrote. Restore it from git, or have its author run `csaw use <profile>` and commit the result. Treat an unexpected one as you would any suspicious change in review |
 | `csaw sync` says `this csaw places <file> from source <name> at <path>` | The lock was written by another version of csaw, which put that file somewhere else (builds before rules and agents kept their folders, for one). `csaw version` on both machines says which is newer; whoever keeps the lock mounts again with that one (`csaw use <profile>`) and commits the lock |

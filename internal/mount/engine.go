@@ -75,6 +75,64 @@ type Result struct {
 	// NotBridged lists the generated files this run did not write because
 	// the file each one loads was left as it is.
 	NotBridged []Unbridged
+	// Shadowed lists the paths that more than one source had a file for,
+	// with the source whose file was mounted and the ones it was mounted
+	// in place of.
+	Shadowed []Shadow
+}
+
+// Shadow is one path two or more sources hold a file for.
+type Shadow struct {
+	RelativePath string
+	// Winner is the source whose file is mounted at the path.
+	Winner string
+	// Losers are the sources whose file for the path was left out, sorted.
+	Losers []string
+	// Protected is true when the winner won because its source protects
+	// the path, and false when it won on priority.
+	Protected bool
+}
+
+// Resolve settles which source's file goes to each path, and says which
+// files that left out. It changes nothing; a mount does the same before it
+// writes.
+func Resolve(entries []SourceEntry) ([]SourceEntry, []Shadow, error) {
+	resolved, err := resolveConflictsByPriority(withoutNotesOnly(entries))
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved, shadowsIn(entries, resolved), nil
+}
+
+// shadowsIn lists the paths where resolved holds one source's file and
+// entries had another's as well.
+func shadowsIn(entries []SourceEntry, resolved []SourceEntry) []Shadow {
+	winners := make(map[string]SourceEntry, len(resolved))
+	for _, entry := range resolved {
+		winners[entry.RelativePath] = entry
+	}
+	losers := map[string]map[string]bool{}
+	for _, entry := range withoutNotesOnly(entries) {
+		winner, ok := winners[entry.RelativePath]
+		if !ok || winner.SourceName == entry.SourceName {
+			continue
+		}
+		if losers[entry.RelativePath] == nil {
+			losers[entry.RelativePath] = map[string]bool{}
+		}
+		losers[entry.RelativePath][entry.SourceName] = true
+	}
+	shadows := make([]Shadow, 0, len(losers))
+	for path, names := range losers {
+		shadows = append(shadows, Shadow{
+			RelativePath: path,
+			Winner:       winners[path].SourceName,
+			Losers:       sortedKeys(names),
+			Protected:    winners[path].Protected,
+		})
+	}
+	sort.Slice(shadows, func(i, j int) bool { return shadows[i].RelativePath < shadows[j].RelativePath })
+	return shadows
 }
 
 // Unbridged is a generated file csaw did not write, the file it would have
@@ -110,8 +168,7 @@ func Apply(projectRoot string, paths runtime.Paths, entries []SourceEntry, resol
 // stashing displaced originals, recording mount state, and hiding paths
 // from git.
 func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceEntry, resolver ConflictResolver, options ApplyOptions) (Result, error) {
-	var err error
-	entries, err = resolveConflictsByPriority(withoutNotesOnly(entries))
+	entries, shadowed, err := Resolve(entries)
 	if err != nil {
 		return Result{}, err
 	}
@@ -148,6 +205,7 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 	}
 
 	result, applyErr := placeEntries(projectRoot, entries, mode, resolver, &currentState)
+	result.Shadowed = shadowed
 
 	// Record what was placed even when a later entry failed: a file csaw
 	// wrote but did not record would be invisible to unmount and would
@@ -1934,6 +1992,9 @@ func toMountedStateEntry(entry SourceEntry, mode MountMode) (workspace.MountedSt
 		stateEntry.Mode = string(ModeCopy)
 		stateEntry.ContentSHA256 = hash
 		stateEntry.SourceSHA256 = hash
+		if info, err := os.Stat(entry.FullPath); err == nil {
+			stateEntry.ContentBytes = info.Size()
+		}
 		return stateEntry, nil
 	}
 	stateEntry.Mode = string(ModeSymlink)
@@ -1975,4 +2036,14 @@ func PlannedState(entries []SourceEntry, mode MountMode) (workspace.MountState, 
 		return state.Entries[i].RelativePath < state.Entries[j].RelativePath
 	})
 	return state, nil
+}
+
+// MountedMatching lists the mounted entries a selection covers, as an
+// unmount of that selection would take them. It changes nothing.
+func MountedMatching(projectRoot string, selection Selection) ([]workspace.MountedStateEntry, error) {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	return filterMountedStateEntries(state.Entries, selection)
 }

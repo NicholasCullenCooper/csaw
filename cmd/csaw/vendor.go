@@ -136,9 +136,25 @@ func newVendorAddCommand() *cobra.Command {
 				Name: name, URL: url, Ref: ref,
 				Include: include, Exclude: exclude,
 			}
+			described := map[string]any{"name": name, "url": url, "ref": ref}
+			if isDryRun(cmd) {
+				if err := decl.Validate(); err != nil {
+					return err
+				}
+				if existing, err := vendor.LoadDeclarations(registryRoot); err == nil {
+					for _, other := range existing {
+						if other.Name == name {
+							return fmt.Errorf("vendor %q is already declared in csaw.yml", name)
+						}
+					}
+				}
+				showPlan(cmd, []planStep{{Action: "declare", Path: "csaw.yml", Detail: "vendor " + name + " from " + url + "; nothing is fetched until csaw vendor sync " + name}}, described)
+				return nil
+			}
 			if err := vendor.AddDeclaration(registryRoot, decl); err != nil {
 				return err
 			}
+			setResult(described)
 			output.Successf("declared vendor %q (%s)", name, url)
 			fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", output.Faint("Next: csaw vendor sync "+name))
 			return nil
@@ -148,6 +164,46 @@ func newVendorAddCommand() *cobra.Command {
 	cmd.Flags().StringArrayVar(&include, "include", nil, "glob pattern to include (repeatable; default: all)")
 	cmd.Flags().StringArrayVar(&exclude, "exclude", nil, "glob pattern to exclude after include (repeatable)")
 	return cmd
+}
+
+// vendorDoc is one declared vendor, as --json describes it.
+type vendorDoc struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	Ref  string `json:"ref,omitempty"`
+	// Synced is false until csaw vendor sync has fetched the vendor.
+	Synced   bool   `json:"synced"`
+	Files    int    `json:"files"`
+	Commit   string `json:"commit,omitempty"`
+	SyncedAt string `json:"synced_at,omitempty"`
+	// Findings counts what the built-in content checks flagged on the
+	// last sync; Scanner is the configured scanner's verdict, if one ran.
+	Findings int    `json:"findings"`
+	Scanner  string `json:"scanner,omitempty"`
+}
+
+type vendorListReport struct {
+	Vendors []vendorDoc `json:"vendors"`
+}
+
+// vendorFinding is one line of csaw vendor audit --json. Which fields are
+// set depends on the list it is in.
+type vendorFinding struct {
+	Vendor     string `json:"vendor"`
+	Path       string `json:"path,omitempty"`
+	Check      string `json:"check,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	Ref        string `json:"ref,omitempty"`
+	Commit     string `json:"commit,omitempty"`
+	Upstream   string `json:"upstream,omitempty"`
+	PromotedTo string `json:"promoted_to,omitempty"`
+}
+
+type vendorAuditReport struct {
+	Content        []vendorFinding `json:"content"`
+	LocalDrift     []vendorFinding `json:"local_drift"`
+	UpstreamDrift  []vendorFinding `json:"upstream_drift"`
+	PromotionDrift []vendorFinding `json:"promotion_drift"`
 }
 
 func newVendorListCommand() *cobra.Command {
@@ -169,6 +225,23 @@ func newVendorListCommand() *cobra.Command {
 			lf, err := vendor.LoadLockfile(registryRoot)
 			if err != nil {
 				return err
+			}
+
+			if wantsJSON(cmd) {
+				report := vendorListReport{Vendors: []vendorDoc{}}
+				for _, d := range decls {
+					doc := vendorDoc{Name: d.Name, URL: sources.ShareableURL(d.URL), Ref: d.Ref}
+					if state, synced := lf.Vendors[d.Name]; synced {
+						doc.Synced = true
+						doc.Files = len(state.Files)
+						doc.Commit = state.RefResolved
+						doc.SyncedAt = state.SyncedAt.UTC().Format(time.RFC3339)
+						doc.Findings = len(state.Findings)
+						doc.Scanner = state.ScannerStatus
+					}
+					report.Vendors = append(report.Vendors, doc)
+				}
+				return emitJSON(cmd, report)
 			}
 
 			if len(decls) == 0 {
@@ -254,6 +327,22 @@ func newVendorSyncCommand() *cobra.Command {
 			} else {
 				targets = decls
 			}
+			if isDryRun(cmd) {
+				steps := make([]planStep, 0, len(targets))
+				names := make([]string, 0, len(targets))
+				for _, target := range targets {
+					ref := target.Ref
+					if ref == "" {
+						ref = "its default branch"
+					}
+					names = append(names, target.Name)
+					steps = append(steps, planStep{Action: "sync", Path: "vendor/" + target.Name, Detail: "to what " + ref + " names at " + sources.ShareableURL(target.URL) + " now; upstream is not asked until the real run"})
+				}
+				showPlan(cmd, steps, map[string]any{"vendors": names})
+				return nil
+			}
+			synced := []string{}
+			defer func() { setResult(map[string]any{"vendors": synced}) }()
 
 			scanner := ""
 			if manager, err := newSourcesManager(); err == nil {
@@ -281,6 +370,7 @@ func newVendorSyncCommand() *cobra.Command {
 				if res.Previous != "" && res.Previous != res.RefResolved {
 					moved = fmt.Sprintf(" (was %s)", res.Previous[:min(12, len(res.Previous))])
 				}
+				synced = append(synced, res.Name)
 				output.Successf("%s · %d file(s) @ %s%s", res.Name, res.FilesAdded, res.RefResolved[:min(12, len(res.RefResolved))], moved)
 				if len(res.SkippedLinks) > 0 {
 					output.Warnf("%d link(s) in %s were not vendored because they lead out of its repository or to a folder: %s", len(res.SkippedLinks), res.Name, summarizePaths(res.SkippedLinks))
@@ -332,6 +422,22 @@ func newVendorAuditCommand() *cobra.Command {
 			findings, err := vendor.Audit(context.Background(), g, registryRoot, cacheRoot)
 			if err != nil {
 				return err
+			}
+			if wantsJSON(cmd) {
+				report := vendorAuditReport{Content: []vendorFinding{}, LocalDrift: []vendorFinding{}, UpstreamDrift: []vendorFinding{}, PromotionDrift: []vendorFinding{}}
+				for _, f := range findings.Content {
+					report.Content = append(report.Content, vendorFinding{Vendor: f.Vendor, Path: f.Path, Check: f.Check, Detail: f.Detail})
+				}
+				for _, f := range findings.LocalDrift {
+					report.LocalDrift = append(report.LocalDrift, vendorFinding{Vendor: f.Vendor, Path: f.VendorPath, Detail: f.Reason})
+				}
+				for _, f := range findings.UpstreamDrift {
+					report.UpstreamDrift = append(report.UpstreamDrift, vendorFinding{Vendor: f.Vendor, Ref: f.RefRequested, Commit: f.LocalSHA, Upstream: f.UpstreamSHA})
+				}
+				for _, f := range findings.PromotionDrift {
+					report.PromotionDrift = append(report.PromotionDrift, vendorFinding{Vendor: f.Vendor, Path: f.VendorPath, PromotedTo: f.PromotedTo, Detail: f.Detail})
+				}
+				return emitJSON(cmd, report)
 			}
 
 			if !findings.HasAny() {
@@ -427,18 +533,32 @@ Examples:
 				return err
 			}
 			if dest == "" {
-				return fmt.Errorf("--into <dest-path> is required")
+				return usageError(fmt.Errorf("--into <dest-path> is required"))
 			}
 
 			vendorName, vendorPath, ok := strings.Cut(args[0], "/")
 			if !ok || vendorName == "" || vendorPath == "" {
-				return fmt.Errorf("argument must be of the form <vendor>/<vendor-path>")
+				return usageError(fmt.Errorf("argument must be of the form <vendor>/<vendor-path>"))
 			}
 
-			res, err := vendor.PromoteWithOptions(registryRoot, vendorName, vendorPath, dest, vendor.PromoteOptions{Overwrite: force, AcceptFindings: acceptFindings})
+			dry := isDryRun(cmd)
+			res, err := vendor.PromoteWithOptions(registryRoot, vendorName, vendorPath, dest, vendor.PromoteOptions{Overwrite: force, AcceptFindings: acceptFindings, CheckOnly: dry})
 			if err != nil {
 				return err
 			}
+			described := map[string]any{"vendor": res.Vendor, "vendor_path": res.VendorPath, "into": res.PromotedTo, "bytes": res.BytesCopied, "replaced": res.Replaced, "accepted_findings": append([]string{}, res.Accepted...)}
+			if dry {
+				action := "copy"
+				if res.Replaced {
+					action = "replace"
+				}
+				showPlan(cmd, []planStep{
+					{Action: action, Path: res.PromotedTo, Detail: fmt.Sprintf("from vendor/%s/%s (%d bytes)", res.Vendor, res.VendorPath, res.BytesCopied)},
+					{Action: "record", Path: "vendor.lock.yaml", Detail: "where the promoted file came from"},
+				}, described)
+				return nil
+			}
+			setResult(described)
 			verb := "promoted"
 			if res.Replaced {
 				verb = "promoted (overwrote existing)"
@@ -506,9 +626,29 @@ func newVendorRemoveCommand() *cobra.Command {
 				}
 			}
 
+			if isDryRun(cmd) {
+				declared := false
+				if existing, err := vendor.LoadDeclarations(registryRoot); err == nil {
+					for _, other := range existing {
+						declared = declared || other.Name == name
+					}
+				}
+				if !declared {
+					return fmt.Errorf("vendor %q not declared in csaw.yml", name)
+				}
+				steps := []planStep{{Action: "undeclare", Path: "csaw.yml", Detail: "vendor " + name}}
+				if dir, err := vendor.Dir(registryRoot, name); err == nil {
+					if _, statErr := os.Stat(dir); statErr == nil {
+						steps = append(steps, planStep{Action: "delete", Path: "vendor/" + name, Detail: "the vendored copies; files promoted from them stay"})
+					}
+				}
+				showPlan(cmd, steps, map[string]any{"name": name})
+				return nil
+			}
 			if err := vendor.RemoveDeclaration(registryRoot, name); err != nil {
 				return err
 			}
+			setResult(map[string]any{"name": name, "removed": true})
 
 			lf, err := vendor.LoadLockfile(registryRoot)
 			if err == nil {

@@ -73,6 +73,30 @@ func pinOrPins(count int) string {
 	return "pin"
 }
 
+// sourceDoc is one registered source, as --json describes it.
+type sourceDoc struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// URL is where a remote source is fetched from, without credentials.
+	URL string `json:"url,omitempty"`
+	// Path is the folder of a local source.
+	Path string `json:"path,omitempty"`
+	// Ref is the branch or tag this machine keeps the source at, if not
+	// the default branch.
+	Ref      string `json:"ref,omitempty"`
+	Priority int    `json:"priority"`
+	// Checkout is the folder csaw reads the source's files from.
+	Checkout string `json:"checkout"`
+	// Unreadable says why csaw has nothing to read for the source, and
+	// Fix what puts that right.
+	Unreadable string `json:"unreadable,omitempty"`
+	Fix        string `json:"fix,omitempty"`
+}
+
+type sourceListReport struct {
+	Sources []sourceDoc `json:"sources"`
+}
+
 func newSourceCommand() *cobra.Command {
 	var rootCmd = &cobra.Command{
 		Use:   "source",
@@ -115,9 +139,23 @@ Examples:
 				return leftoverCheckoutRefusal(foreign)
 			}
 
+			described := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Priority: source.Priority, Checkout: source.CheckoutPath(manager.Paths)}
+			if isDryRun(cmd) {
+				if _, err := manager.Get(source.Name); err == nil {
+					return fmt.Errorf("source %q is already registered; csaw source remove %s takes it out first", source.Name, source.Name)
+				}
+				steps := []planStep{{Action: "register", Source: source.Name, Detail: "in " + manager.Paths.Config}}
+				if source.Kind == sources.KindRemote {
+					steps = append(steps, planStep{Action: "clone", Source: source.Name, Detail: sources.ShareableURL(source.URL) + " into " + source.CheckoutPath(manager.Paths)})
+				}
+				showPlan(cmd, steps, map[string]any{"source": described})
+				return nil
+			}
+
 			if err := manager.Add(source); err != nil {
 				return err
 			}
+			setResult(map[string]any{"source": described})
 
 			output.Successf("registered source %q", source.Name)
 
@@ -170,7 +208,7 @@ Examples:
 					})
 				}
 
-				fmt.Println()
+				fmt.Fprintln(cmd.OutOrStdout())
 				wizResult, err := tui.RunWizard([]tui.Step{
 					{
 						Kind:    tui.StepSelect,
@@ -207,9 +245,17 @@ Examples:
 
 			// Looked up before it goes, to say what the removal leaves.
 			source, getErr := manager.Get(args[0])
+			if isDryRun(cmd) {
+				if getErr != nil {
+					return getErr
+				}
+				showPlan(cmd, []planStep{{Action: "unregister", Source: source.Name, Detail: "from " + manager.Paths.Config + "; csaw's checkout of it and anything mounted from it stay"}}, map[string]any{"source": source.Name})
+				return nil
+			}
 			if err := manager.Remove(args[0]); err != nil {
 				return err
 			}
+			setResult(map[string]any{"source": args[0], "removed": true})
 
 			output.Successf("removed source %q", args[0])
 			if getErr == nil {
@@ -233,13 +279,24 @@ Examples:
 				return err
 			}
 
+			items := append([]sources.Source(nil), cfg.Sources...)
+			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+			if wantsJSON(cmd) {
+				report := sourceListReport{Sources: []sourceDoc{}}
+				for _, source := range items {
+					doc := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Checkout: source.CheckoutPath(manager.Paths)}
+					if unreadable, isUnreadable := manager.WhyUnreadable(source); isUnreadable {
+						doc.Unreadable, doc.Fix = unreadable.Why, unreadable.Fix
+					}
+					report.Sources = append(report.Sources, doc)
+				}
+				return emitJSON(cmd, report)
+			}
+
 			if len(cfg.Sources) == 0 {
 				output.Muted("no sources configured")
 				return nil
 			}
-
-			items := append([]sources.Source(nil), cfg.Sources...)
-			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 			for _, source := range items {
 				meta := string(source.Kind)
 				if source.Priority != 0 {
@@ -314,6 +371,15 @@ Examples:
 			}
 			pinned := manager.PinWorktrees(source)
 
+			if isDryRun(cmd) {
+				showPlan(cmd, []planStep{
+					{Action: "clone", Source: name, Detail: sources.ShareableURL(source.URL) + " into " + absDir},
+					{Action: "repoint", Source: name, Detail: "the source becomes the local folder " + absDir},
+					{Action: "remove", Path: oldCheckout, Detail: "csaw's own checkout, which the clone takes the place of"},
+				}, map[string]any{"source": name, "path": absDir})
+				return nil
+			}
+
 			// Clone to the specified directory
 			if _, err := manager.Git.Run(context.Background(), ".", git.CloneArgs(source.URL, absDir)...); err != nil {
 				return err
@@ -336,6 +402,7 @@ Examples:
 
 			output.Successf("cloned %s to %s", name, absDir)
 			output.Infof("source %q now points to local clone", name)
+			setResult(map[string]any{"source": name, "path": absDir})
 			if _, err := os.Stat(oldCheckout); err == nil {
 				if err := os.RemoveAll(oldCheckout); err != nil {
 					output.Warnf("csaw's old checkout could not be removed and is still at %s: %v", oldCheckout, err)

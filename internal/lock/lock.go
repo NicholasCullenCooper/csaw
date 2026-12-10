@@ -39,6 +39,10 @@ const (
 type File struct {
 	Version     int    `yaml:"version"`
 	GeneratedAt string `yaml:"generated_at,omitempty"`
+	// WrittenBy says which csaw wrote the lock and by which rules it
+	// counted. It is for whoever has to explain a lock later; two locks
+	// that differ only here describe the same mount.
+	WrittenBy *Writer `yaml:"written_by,omitempty"`
 	// Tools are the tools the mount was projected for. Entry paths depend
 	// on them, so reproducing the lock means projecting for the same tools.
 	Tools []string `yaml:"tools,omitempty"`
@@ -48,6 +52,30 @@ type File struct {
 	Sources  []SourceLock `yaml:"sources"`
 	Entries  []EntryLock  `yaml:"entries"`
 }
+
+// Writer is the csaw that wrote a lock, and the rules it went by.
+type Writer struct {
+	// Csaw is the version of the csaw that wrote the lock.
+	Csaw string `yaml:"csaw"`
+	// ContentHash names the hash each entry's content_sha256 is.
+	ContentHash string `yaml:"content_hash"`
+	// TokenEstimate names the rule a context budget is worked out by from
+	// each entry's bytes.
+	TokenEstimate string `yaml:"token_estimate"`
+}
+
+// ToolVersion is the version of this csaw, as a lock it writes records it.
+// The command sets it at start.
+var ToolVersion = "dev"
+
+const (
+	// ContentHashName is the hash csaw records for every mounted file.
+	ContentHashName = "sha256"
+	// TokenEstimateName is csaw's fixed estimate: a token for every four
+	// bytes, rounded up for each file. It is not a count by any model's
+	// tokenizer, and it does not change with the model.
+	TokenEstimateName = "bytes/4"
+)
 
 type SourceLock struct {
 	Name         string `yaml:"name"`
@@ -63,6 +91,9 @@ type EntryLock struct {
 	SourcePath    string `yaml:"source_path,omitempty"`
 	Mode          string `yaml:"mode,omitempty"`
 	ContentSHA256 string `yaml:"content_sha256,omitempty"`
+	// Bytes is the size of the content the hash is of. A lock written
+	// before csaw recorded sizes has none.
+	Bytes int64 `yaml:"bytes,omitempty"`
 }
 
 // SourceInfo is what the lock records about one configured source.
@@ -93,14 +124,24 @@ func Read(projectRoot string) (File, bool, error) {
 		}
 		return File{}, false, err
 	}
-	var file File
-	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &file); err != nil {
-		return File{}, false, fmt.Errorf("parse %s: %w", Path(projectRoot), err)
-	}
-	if err := checkVersion(file.Version); err != nil {
+	file, err := Parse(content)
+	if err != nil {
 		return File{}, false, fmt.Errorf("%s: %w", Path(projectRoot), err)
 	}
 	return file, true, nil
+}
+
+// Parse reads a lock from its bytes: one git has for another revision, or
+// one a bundle carries.
+func Parse(content []byte) (File, error) {
+	var file File
+	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &file); err != nil {
+		return File{}, fmt.Errorf("parse: %w", err)
+	}
+	if err := checkVersion(file.Version); err != nil {
+		return File{}, err
+	}
+	return file, nil
 }
 
 // NewerError is the error for a lock written in a later format than this
@@ -148,6 +189,7 @@ func Write(projectRoot string, file File) error {
 	if file.GeneratedAt == "" {
 		file.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	file.WrittenBy = &Writer{Csaw: ToolVersion, ContentHash: ContentHashName, TokenEstimate: TokenEstimateName}
 	content, err := yaml.Marshal(file)
 	if err != nil {
 		return err
@@ -195,7 +237,10 @@ func Save(ctx context.Context, g git.Git, projectRoot string, file File) error {
 	if readErr == nil && found {
 		file = keepURLSpelling(existing, file)
 	}
-	if readErr != nil || !found || !Equivalent(existing, file) {
+	// A lock written before csaw recorded sizes gains them the next time a
+	// mount is recorded, once: a budget cannot be checked against a lock
+	// that does not say how big anything is.
+	if readErr != nil || !found || !Equivalent(existing, file) || GainsSizes(existing, file) {
 		if err := Write(projectRoot, file); err != nil {
 			return err
 		}
@@ -279,8 +324,21 @@ func keepURLSpelling(existing File, file File) File {
 	return out
 }
 
+// GainsSizes reports whether file records the size of an entry that the
+// lock on disk has without one.
+func GainsSizes(existing File, file File) bool {
+	have := indexEntries(existing.Entries)
+	for _, entry := range file.Entries {
+		if before, ok := have[entry.Path]; ok && before.Bytes == 0 && entry.Bytes > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Equivalent reports whether two locks describe the same mount in every
-// recorded detail. Only the timestamp is ignored.
+// recorded detail. The timestamp and the writer are ignored, and so are
+// the sizes: the content hash already says what the content is.
 func Equivalent(left File, right File) bool {
 	return reflect.DeepEqual(comparable(left), comparable(right))
 }
@@ -295,6 +353,9 @@ func comparable(file File) File {
 	out.Sources = append(out.Sources, file.Sources...)
 	sort.Slice(out.Sources, func(i, j int) bool { return out.Sources[i].Name < out.Sources[j].Name })
 	out.Entries = append(out.Entries, file.Entries...)
+	for index := range out.Entries {
+		out.Entries[index].Bytes = 0
+	}
 	sort.Slice(out.Entries, func(i, j int) bool { return out.Entries[i].Path < out.Entries[j].Path })
 	return out
 }
@@ -423,11 +484,20 @@ func fromState(state workspace.MountState, infos map[string]SourceInfo, toCompar
 		if locked.Mode == "" {
 			locked.Mode = "symlink"
 		}
+		switch {
+		case entry.Generated || entry.IsMerge():
+			locked.Bytes = int64(len(entry.Content))
+		default:
+			locked.Bytes = entry.ContentBytes
+		}
 		if locked.ContentSHA256 == "" {
 			hash, err := workspace.FileSHA256(entry.SourcePath)
 			switch {
 			case err == nil:
 				locked.ContentSHA256 = hash
+				if info, statErr := os.Stat(entry.SourcePath); statErr == nil {
+					locked.Bytes = info.Size()
+				}
 			case toCompare && errors.Is(err, os.ErrNotExist):
 				// Left empty: the file it links to is gone.
 			case errors.Is(err, os.ErrNotExist):

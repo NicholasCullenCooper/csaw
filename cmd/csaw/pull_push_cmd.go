@@ -30,13 +30,41 @@ func newPullCommand() *cobra.Command {
 				return err
 			}
 
+			if isDryRun(cmd) {
+				cfg, err := manager.Load()
+				if err != nil {
+					return err
+				}
+				var steps []planStep
+				for _, source := range cfg.Sources {
+					if len(args) == 1 && source.Name != args[0] {
+						continue
+					}
+					step := planStep{Action: "pull", Source: source.Name, Detail: "fetch " + sources.ShareableURL(source.URL) + " and move csaw's checkout forward"}
+					if source.Kind != sources.KindRemote {
+						step = planStep{Action: "leave", Source: source.Name, Detail: "a local folder; csaw reads it as it stands"}
+					}
+					steps = append(steps, step)
+				}
+				if len(args) == 1 && len(steps) == 0 {
+					_, err := manager.Get(args[0])
+					return err
+				}
+				showPlan(cmd, steps, nil)
+				return nil
+			}
+			pulled, failed := []string{}, []string{}
+			defer func() { setResult(map[string]any{"pulled": pulled, "failed": failed}) }()
+
 			if len(args) == 1 {
 				err := manager.Pull(context.Background(), args[0], stash)
 				if err == nil {
+					pulled = append(pulled, args[0])
 					output.Successf("pulled %s", args[0])
 					printStaleAfterPull()
 					return nil
 				}
+				failed = append(failed, args[0])
 				return handlePullError(cmd, err)
 			}
 
@@ -52,9 +80,11 @@ func newPullCommand() *cobra.Command {
 			var hasErrors bool
 			for _, r := range results {
 				if r.Err == nil {
+					pulled = append(pulled, r.Source)
 					output.Successf("pulled %s", r.Source)
 					continue
 				}
+				failed = append(failed, r.Source)
 				hasErrors = true
 				var dirtyErr *sources.DirtySourceError
 				var divErr *sources.DivergedSourceError
@@ -113,6 +143,9 @@ func newPushCommand() *cobra.Command {
 				switch len(dirty) {
 				case 0:
 					output.Infof("nothing to push")
+					if isDryRun(cmd) {
+						showPlan(cmd, nil, nil)
+					}
 					return nil
 				case 1:
 					name = dirty[0]
@@ -124,14 +157,35 @@ func newPushCommand() *cobra.Command {
 			// Counted before the push: a commit made earlier goes out with
 			// it, and the person should hear that more than this change went.
 			waiting := manager.CommitsWaiting(context.Background(), name)
+			if isDryRun(cmd) {
+				source, err := manager.Get(name)
+				if err != nil {
+					return err
+				}
+				var steps []planStep
+				if files, err := manager.DirtyFiles(context.Background(), name); err == nil && len(files) > 0 {
+					steps = append(steps, planStep{Action: "commit", Source: name, Detail: fmt.Sprintf("%d changed %s in %s", len(files), pluralize("file", len(files)), source.CheckoutPath(manager.Paths))})
+				}
+				if len(steps) > 0 || waiting > 0 {
+					detail := "to the source's remote"
+					if waiting > 0 {
+						detail += fmt.Sprintf(", with %d %s made earlier and not pushed", waiting, pluralize("commit", waiting))
+					}
+					steps = append(steps, planStep{Action: "push", Source: name, Detail: detail})
+				}
+				showPlan(cmd, steps, map[string]any{"source": name})
+				return nil
+			}
 			err = manager.Push(context.Background(), name, message)
 			if errors.Is(err, sources.ErrNothingToPush) {
 				output.Infof("nothing to push in %s", name)
+				setResult(map[string]any{"source": name, "pushed": false})
 				return nil
 			}
 			if err != nil {
 				return err
 			}
+			setResult(map[string]any{"source": name, "pushed": true, "earlier_commits": waiting})
 
 			if waiting > 0 {
 				output.Successf("pushed %s, with %d %s made in the checkout earlier and not pushed until now", name, waiting, pluralize("commit", waiting))

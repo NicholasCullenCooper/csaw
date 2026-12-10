@@ -8,7 +8,22 @@ import (
 
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
+	"github.com/NicholasCullenCooper/csaw/internal/sources"
 )
+
+// configValues is the configuration as --json gives it: every key csaw
+// config set takes, with the value in force. A key that is not set has the
+// value csaw goes by in its place.
+func configValues(cfg sources.Config) map[string]any {
+	mode, _ := mount.ParseMountMode(cfg.MountMode)
+	tools := append([]string{}, cfg.Tools...)
+	return map[string]any{
+		"tools":               tools,
+		"default_fork_target": cfg.DefaultForkTarget,
+		"mount_mode":          string(mode),
+		"scanner":             cfg.Scanner,
+	}
+}
 
 func newConfigCommand() *cobra.Command {
 	rootCmd := &cobra.Command{
@@ -63,13 +78,18 @@ func newConfigCommand() *cobra.Command {
 			case "scanner":
 				cfg.Scanner = strings.TrimSpace(value)
 			default:
-				return fmt.Errorf("unknown config key %q; valid keys: %s", key, strings.Join(validKeys, ", "))
+				return usageError(fmt.Errorf("unknown config key %q; valid keys: %s", key, strings.Join(validKeys, ", ")))
 			}
 
+			if isDryRun(cmd) {
+				showPlan(cmd, []planStep{{Action: "set", Path: key, Detail: value + ", in " + manager.Paths.Config}}, map[string]any{"key": key, "value": value})
+				return nil
+			}
 			if err := manager.Save(cfg); err != nil {
 				return err
 			}
 			output.Successf("set %s = %s", key, value)
+			setResult(map[string]any{"key": key, "value": value})
 			return nil
 		},
 	})
@@ -89,6 +109,15 @@ func newConfigCommand() *cobra.Command {
 			cfg, err := manager.Load()
 			if err != nil {
 				return err
+			}
+
+			if wantsJSON(cmd) {
+				values := configValues(cfg)
+				value, known := values[key]
+				if !known {
+					return usageError(fmt.Errorf("unknown config key %q; valid keys: %s", key, strings.Join(validKeys, ", ")))
+				}
+				return emitJSON(cmd, map[string]any{"key": key, "value": value})
 			}
 
 			switch key {
@@ -114,7 +143,7 @@ func newConfigCommand() *cobra.Command {
 					fmt.Fprintln(cmd.OutOrStdout(), cfg.Scanner)
 				}
 			default:
-				return fmt.Errorf("unknown config key %q; valid keys: %s", key, strings.Join(validKeys, ", "))
+				return usageError(fmt.Errorf("unknown config key %q; valid keys: %s", key, strings.Join(validKeys, ", ")))
 			}
 			return nil
 		},
@@ -134,8 +163,15 @@ func newConfigCommand() *cobra.Command {
 				return err
 			}
 
+			if wantsJSON(cmd) {
+				values := configValues(cfg)
+				values["sources"] = len(cfg.Sources)
+				values["path"] = manager.Paths.Config
+				return emitJSON(cmd, values)
+			}
+
 			output.Header("csaw config")
-			fmt.Println()
+			fmt.Fprintln(cmd.OutOrStdout())
 			if len(cfg.Tools) > 0 {
 				output.Label("tools:", strings.Join(cfg.Tools, ", "))
 			} else {
