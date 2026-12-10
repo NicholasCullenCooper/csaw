@@ -10,7 +10,7 @@ This file is the agent map, not the whole manual. Read the linked docs before ma
 
 ## Current Milestone
 
-Supported tools are Claude Code and Codex only. The relaunch (projection rework, copy mode and lockfile, merged hooks, plugin export and vendor checks, then team sync and policy) is unreleased; the latest tag is v0.10.0. Remaining before a release: manual checks in Claude Code and Codex, and a dogfood period. See [`docs/exec-plans/active/relaunch-2026-09.md`](docs/exec-plans/active/relaunch-2026-09.md).
+Supported tools are Claude Code and Codex only. The relaunch (projection rework, copy mode and lockfile, merged hooks, plugin export and vendor checks, then team sync and policy) shipped as v0.11.0 on 2026-12-10 (UTC). Still open after it: a Codex session that talks to a model, a period of ordinary use, and a second person's machine. See [`docs/exec-plans/active/relaunch-2026-09.md`](docs/exec-plans/active/relaunch-2026-09.md).
 
 ## Read First
 
