@@ -7,6 +7,7 @@ Task-by-task instructions. Start with the [README quickstart](../README.md#quick
 - [Write profiles](#write-profiles)
 - [Mount into a project](#mount-into-a-project)
 - [Keep mounted files current](#keep-mounted-files-current)
+- [See a project's context as a page](#see-a-projects-context-as-a-page)
 - [Change a source and share it](#change-a-source-and-share-it)
 - [Layer several sources](#layer-several-sources)
 - [Pin a source version](#pin-a-source-version)
@@ -236,6 +237,36 @@ A session the hook mounts files in has already started. That is the first sessio
 This was tried on Claude Code 2.1.195, run with `-p`: a session started in a fresh clone had the instructions and the skill, and not the rule. For Codex the hook prints its line in plain words, which also tells the agent to read `AGENTS.md` now and that a new session loads the rest. What Codex does with a file written as a session starts has not been tried.
 
 Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` once after installing. If a dotfile manager owns those settings files, `csaw hook install --dry-run` prints each tool's hook for you to add to the managed copy. Keep the `--tool` it names: without it Claude Code gets the plain line, and the first session after a clone starts without the project's instructions and skills.
+
+## See a project's context as a page
+
+`csaw status`, `csaw audit`, and `csaw find` each answer one question in text. `csaw report` puts their answers on one page and opens it in your browser:
+
+```bash
+csaw report                      # write the page and open it
+csaw report --out context.html   # write it where you say
+csaw report --no-open            # write it and leave the browser alone
+```
+
+The page reads from the top down:
+
+1. **The verdict.** Whether the mount matches the lock, the lock's digest, the tools and profiles, and how many files are fine, behind, edited, missing, or broken. A count is a link to those files.
+2. **The context budget.** About how many tokens the mount asks an agent to read, how many of those at the start of every session, a bar split by kind of file, and the limit where a policy sets `max_context_tokens` or `max_always_tokens`.
+3. **Where it comes from.** A drawing from each source, with its commit, through the kinds of file, to the tools that read them. A band is as thick as its tokens. Point at a source, a kind, or a tool to follow it; click a source or a kind to list its files.
+4. **Findings.** What `csaw audit` found, errors first, each with the command that fixes it where there is one and a button that copies it.
+5. **Files.** Every mounted file with its source, kind, size, and state. Search by any of them, filter, sort by a column, and open a file for its hash, its path in the source, the commit, and how it is mounted.
+6. **Not mounted here.** What your registered sources hold that this project does not mount, skills first, each with its description, its size, and the command that mounts it.
+
+The page is one file that loads nothing, so it reads the same offline, as an artifact of a CI run, or sent to a teammate. It does not say where things are on your machine: the project appears by its folder's name, and a path on your machine by a stand-in such as `~` or `<a local folder>`. It does show the names of your sources, their URLs and commits, the paths of the mounted files, and the descriptions of skills you have not mounted, so send it where you would send the lock.
+
+`csaw report` reads the project and changes nothing in it. Without `--out` the page goes under `~/.csaw/reports/`, one file for each project, written over on each run. The browser is opened only when a person is at a terminal: in CI, in an agent's shell, or with `--json`, the page is written and the command says where. In a pipeline, write it and keep it with the run:
+
+```yaml
+- run: csaw report --no-open --out context.html
+# then upload context.html with your CI system's artifact step
+```
+
+The page follows your system's light or dark setting, prints on paper in light, and works by keyboard and with scripts turned off; the script adds the search, the filters, and the copy buttons. It is for reading. A script that wants the numbers should read `csaw status --json` and `csaw audit --json`; what is inside the page can change from one release to the next.
 
 ## Change a source and share it
 
@@ -758,7 +789,7 @@ Context files steer an agent that can read your code and run commands, so where 
 - **A policy the project can't loosen.** An organization policy, in a file on the machine or one the pipeline names, is checked beside the project's own. What either forbids is forbidden.
 - **A bundle is held to the lock.** `csaw sync --from` takes files from a bundle only for the project's own committed lock, checks each one against the lock's hashes before the project is touched, and reads the archive as it reads any file someone else wrote: plain files at expected paths, and nothing else.
 - **An edit goes back as a proposal.** `csaw propose` makes a branch and pushes it. It merges nothing, opens nothing, and does not touch the source's own checkout.
-- **Nothing leaves your machine through csaw.** It has no telemetry, no update check, and no account, and the binary contains no HTTP or TLS client. The only network traffic is the `git` it runs against the repositories you named. csaw itself runs `git` and, if you set one, your own scanner command; it never runs a hook, a script, or an MCP server from a source.
+- **Nothing leaves your machine through csaw.** It has no telemetry, no update check, and no account, and the binary contains no HTTP or TLS client. The only network traffic is the `git` it runs against the repositories you named. csaw itself runs `git`, your own scanner command if you set one, and for `csaw report` your system's program for opening a file, given the page it has just written; it never runs a hook, a script, or an MCP server from a source.
 - **No credentials kept.** csaw has none of its own and saves none. It refuses a source or vendor URL that holds a password, a lock that holds one is refused before anything is fetched, and a URL is written to a lock and printed without its credentials.
 - **Your work is never overwritten.** csaw removes only what it placed, keeps edited copies, and restores what it displaced. A file that was in the project before a mount is there after unmount, with the permissions it had, whether or not it held the same content as the source, and however many times the mount was replaced in between. This holds when a mount or unmount is cut short and run again. Nothing csaw keeps for you is overwritten by something it keeps later.
 - **A review step for outside content.** `csaw vendor` keeps third-party files out of every mount until you promote them, and flags hidden characters, embedded hooks, and tool grants.

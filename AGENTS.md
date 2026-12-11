@@ -60,6 +60,7 @@ Do not create a repo-root `TODO.md` backlog.
 - `internal/fork/`: file forking between sources
 - `internal/tui/`: bubbletea wizard, profile picker, multi-select, styled panels
 - `internal/inspect/`: the status report behind `status --json` and `check --json`, summaries, and markdown preview rendering
+- `internal/report/`: the HTML page behind `csaw report`: its data, template, style, script, and the system opener
 - `internal/output/`: terminal styling helpers
 - `internal/docs/`: repository validation helpers and tests
 - `docs/`: user guide and reference, plus plans, design records, decisions, and release notes for maintainers

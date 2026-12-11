@@ -175,6 +175,7 @@ source (a git repo you control)            project (any git repo)
 | `csaw sync` | Mount exactly what the project's lock describes |
 | `csaw unmount` | Remove what csaw mounted and restore displaced files |
 | `csaw status` | What's mounted, from where, whether it matches the lock, and about how many tokens it asks an agent to read |
+| `csaw report` | Write one HTML page that shows all of it, and open it: the verdict, the context budget, where each file comes from, the audit's findings, every file, and what is not mounted |
 | `csaw check` | List files that are missing, edited, or behind their source |
 | `csaw pull`, then `csaw update` | Fetch source changes, then refresh the mounted copies and the lock |
 | `csaw diff <path>` | Compare a mounted file with its source |

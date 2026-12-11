@@ -82,6 +82,7 @@ csaw unmount puts the project back exactly as it was.`,
 	)
 	add(groupVerify,
 		newStatusCommand(),
+		newReportCommand(),
 		newCheckCommand(),
 		newInspectCommand(),
 		newDiffCommand(),

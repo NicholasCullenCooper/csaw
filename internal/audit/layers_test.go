@@ -281,3 +281,69 @@ func TestTheExpectedDigestIsCheckedAgainstTheLock(t *testing.T) {
 		t.Fatalf("a project with no lock passed the digest check: %+v", report.Findings)
 	}
 }
+
+func TestLimitsForTakesTheTightestLimitAndSaysWhoseItIs(t *testing.T) {
+	tests := []struct {
+		name    string
+		project string
+		org     string
+		want    BudgetLimits
+	}{
+		{name: "no policy at all"},
+		{name: "a policy with no limit", project: "require_lock: true\n"},
+		{
+			name:    "the project's own limits",
+			project: "max_context_tokens: 9000\nmax_always_tokens: 2000\n",
+			want:    BudgetLimits{MaxContextTokens: 9000, MaxAlwaysTokens: 2000},
+		},
+		{
+			name: "an organization's limits with none in the project",
+			org:  "max_context_tokens: 5000\n",
+			want: BudgetLimits{MaxContextTokens: 5000, ContextFromOrg: true},
+		},
+		{
+			name:    "the organization's is tighter on one and looser on the other",
+			project: "max_context_tokens: 9000\nmax_always_tokens: 2000\n",
+			org:     "max_context_tokens: 5000\nmax_always_tokens: 3000\n",
+			want:    BudgetLimits{MaxContextTokens: 5000, ContextFromOrg: true, MaxAlwaysTokens: 2000},
+		},
+		{
+			name:    "the same limit in both is the project's",
+			project: "max_always_tokens: 2000\n",
+			org:     "max_always_tokens: 2000\n",
+			want:    BudgetLimits{MaxAlwaysTokens: 2000},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			projectRoot := t.TempDir()
+			if tc.project != "" {
+				writePolicyFile(t, filepath.Join(projectRoot, PolicyDirName, PolicyFileName), tc.project)
+			}
+			if tc.org != "" {
+				orgPath := filepath.Join(t.TempDir(), "org.yml")
+				writePolicyFile(t, orgPath, tc.org)
+				t.Setenv(OrgPolicyEnv, orgPath)
+			}
+			got, err := LimitsFor(projectRoot)
+			if err != nil {
+				t.Fatalf("LimitsFor: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("LimitsFor = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLimitsForFailsOnAPolicyItCannotRead(t *testing.T) {
+	projectRoot := t.TempDir()
+	writePolicyFile(t, filepath.Join(projectRoot, PolicyDirName, PolicyFileName), "max_context_tokens: [not, a, number]\n")
+	if _, err := LimitsFor(projectRoot); err == nil {
+		t.Fatal("LimitsFor read a policy whose limit is not a number")
+	}
+	t.Setenv(OrgPolicyEnv, filepath.Join(t.TempDir(), "gone.yml"))
+	if _, err := LimitsFor(t.TempDir()); err == nil {
+		t.Fatal("LimitsFor went on without the organization policy it was told to read")
+	}
+}

@@ -103,6 +103,42 @@ func OrgPolicyPaths() ([]string, error) {
 	return paths, nil
 }
 
+// BudgetLimits is the context a project may mount: the tightest limit its
+// own policy and the organization's policies set. Zero is no limit.
+type BudgetLimits struct {
+	// MaxContextTokens limits everything mounted. ContextFromOrg is true
+	// when the limit in force is an organization policy's.
+	MaxContextTokens int64
+	ContextFromOrg   bool
+	// MaxAlwaysTokens limits the part read at the start of every session.
+	MaxAlwaysTokens int64
+	AlwaysFromOrg   bool
+}
+
+// LimitsFor reads the context limits a project is held to, for a command
+// that shows the budget beside them. It reads the policies as an audit
+// does, and checks nothing.
+func LimitsFor(projectRoot string) (BudgetLimits, error) {
+	policy, _, _, err := LoadPolicy(projectRoot)
+	if err != nil {
+		return BudgetLimits{}, err
+	}
+	orgs, err := loadOrgPolicies()
+	if err != nil {
+		return BudgetLimits{}, err
+	}
+	limits := BudgetLimits{MaxContextTokens: policy.MaxContextTokens, MaxAlwaysTokens: policy.MaxAlwaysTokens}
+	for _, org := range orgs {
+		if limit := org.Policy.MaxContextTokens; limit > 0 && (limits.MaxContextTokens == 0 || limit < limits.MaxContextTokens) {
+			limits.MaxContextTokens, limits.ContextFromOrg = limit, true
+		}
+		if limit := org.Policy.MaxAlwaysTokens; limit > 0 && (limits.MaxAlwaysTokens == 0 || limit < limits.MaxAlwaysTokens) {
+			limits.MaxAlwaysTokens, limits.AlwaysFromOrg = limit, true
+		}
+	}
+	return limits, nil
+}
+
 // anyRequiresLock reports whether the project's policy or one of the
 // organization's asks for a committed lock.
 func anyRequiresLock(project Policy, orgs []orgPolicy) bool {
