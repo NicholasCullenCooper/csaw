@@ -432,7 +432,9 @@ func buildRules(in Inputs, scrub scrubber) Rules {
 
 	var layers []layer
 	if in.Audit.PolicyFound {
-		where := scrub.clean(in.Audit.PolicyPath)
+		// The file is named from the project's root, and written the one
+		// way on every system, as a lock writes a path.
+		where := strings.ReplaceAll(scrub.clean(in.Audit.PolicyPath), `\`, "/")
 		if where == "" {
 			where = ".csaw/policy.yml"
 		}

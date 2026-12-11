@@ -494,3 +494,21 @@ func TestOnThisMachine(t *testing.T) {
 		}
 	}
 }
+
+// The project's policy file is named from the project's root, and written
+// the one way on every system: a page made on Windows says .csaw/policy.yml
+// as the documentation does.
+func TestThePolicyFileIsNamedTheSameOnEverySystem(t *testing.T) {
+	in := held()
+	in.ProjectRoot = `C:\work\payments-api`
+	in.Status.ProjectRoot = in.ProjectRoot
+	in.Audit.PolicyPath = `C:\work\payments-api\.csaw\policy.yml`
+
+	set := Build(in).Rules.Sets[0]
+	if set.Where != ".csaw/policy.yml" {
+		t.Errorf("the policy is at %q, want .csaw/policy.yml", set.Where)
+	}
+	if part := section(t, render(t, in), "policy"); !strings.Contains(part, `<code class="ruleset-where">.csaw/policy.yml</code>`) || strings.Contains(part, `C:\work`) {
+		t.Errorf("the section does not name the policy file from the project's root")
+	}
+}
