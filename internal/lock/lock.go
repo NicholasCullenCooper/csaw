@@ -126,6 +126,9 @@ func Read(projectRoot string) (File, bool, error) {
 	}
 	file, err := Parse(content)
 	if err != nil {
+		if IsConflict(err) {
+			return File{}, false, &ConflictError{Path: Path(projectRoot)}
+		}
 		return File{}, false, fmt.Errorf("%s: %w", Path(projectRoot), err)
 	}
 	return file, true, nil
@@ -134,6 +137,9 @@ func Read(projectRoot string) (File, bool, error) {
 // Parse reads a lock from its bytes: one git has for another revision, or
 // one a bundle carries.
 func Parse(content []byte) (File, error) {
+	if conflicted(content) {
+		return File{}, &ConflictError{}
+	}
 	var file File
 	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &file); err != nil {
 		return File{}, fmt.Errorf("parse: %w", err)
@@ -142,6 +148,49 @@ func Parse(content []byte) (File, error) {
 		return File{}, err
 	}
 	return file, nil
+}
+
+// ConflictError is the error for a lock git could not merge: two branches
+// changed it, and git left both versions in the file between its markers.
+// Neither version is the project's until someone picks one, so csaw reads
+// nothing from such a file and never writes over it: a lock written new
+// would drop what both sides had agreed on (the tools, the profiles) along
+// with what they differed on.
+type ConflictError struct {
+	// Path is the lock's file. It is empty for a lock that is not the
+	// project's own: one from another revision, or one a bundle carries.
+	Path string
+}
+
+func (e *ConflictError) Error() string {
+	where := "this lock"
+	if e.Path != "" {
+		where = e.Path
+	}
+	return fmt.Sprintf("%s holds the markers git leaves in a file it could not merge (<<<<<<<, =======, >>>>>>>): two branches changed the lock. Take one side whole with git checkout --theirs %s (or --ours), then git add %s. After that csaw sync mounts what the lock says, and csaw update or csaw use puts back a change from the other side", where, RelPath, RelPath)
+}
+
+// IsConflict reports whether err says the lock holds git's merge conflict
+// markers.
+func IsConflict(err error) bool {
+	var conflict *ConflictError
+	return errors.As(err, &conflict)
+}
+
+// conflicted reports whether content holds the markers git writes into a
+// file it could not merge. A lock csaw wrote never starts a line with
+// either: every value in it sits behind a key.
+func conflicted(content []byte) bool {
+	var opened, closed bool
+	for _, line := range strings.Split(string(content), "\n") {
+		switch {
+		case strings.HasPrefix(line, "<<<<<<< "):
+			opened = true
+		case strings.HasPrefix(line, ">>>>>>> "):
+			closed = true
+		}
+	}
+	return opened && closed
 }
 
 // NewerError is the error for a lock written in a later format than this
@@ -232,6 +281,11 @@ func Save(ctx context.Context, g git.Git, projectRoot string, file File) error {
 	if IsNewer(readErr) {
 		// A teammate's newer csaw wrote this one. Writing over it would
 		// take the project back to a format it has left.
+		return readErr
+	}
+	if IsConflict(readErr) {
+		// Git is waiting for someone to pick a side. Writing over the
+		// file would pick neither and make the merge look settled.
 		return readErr
 	}
 	if readErr == nil && found {
