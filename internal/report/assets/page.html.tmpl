@@ -19,6 +19,10 @@
   <symbol id="i-quiet" viewBox="0 0 16 16"><circle class="shape" cx="8" cy="8" r="8"/><path class="glyph" d="M4.6 8h6.8"/></symbol>
   <symbol id="i-copy" viewBox="0 0 16 16"><rect class="line" x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path class="line" d="M10.5 3.2v-.2a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.2"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 16 16"><path class="line" d="M6 3.5L10.5 8 6 12.5"/></symbol>
+  <symbol id="i-added" viewBox="0 0 16 16"><rect class="shape" width="16" height="16" rx="4"/><path class="glyph" d="M8 4.4v7.2M4.4 8h7.2"/></symbol>
+  <symbol id="i-removed" viewBox="0 0 16 16"><rect class="shape" width="16" height="16" rx="4"/><path class="glyph" d="M4.4 8h7.2"/></symbol>
+  <symbol id="i-changed" viewBox="0 0 16 16"><rect class="shape" width="16" height="16" rx="4"/><path class="glyph" d="M4 9.2c1.1-2.2 2.5-2.2 4-1.2s2.9 1 4-1.2"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 28 16"><path class="line" d="M2 8h22M18.5 3.5L24 8l-5.5 4.5"/></symbol>
 </svg>
 
 <a class="skip" href="#verdict">Skip to the report</a>
@@ -36,8 +40,10 @@
 <nav class="sections" aria-label="Sections of this report">
   <div class="wrap sections-row">
     <a href="#verdict">Verdict</a>
+    <a href="#changes">Lock changes{{if and .Changes.Listed .Changes.Count}} <span class="badge tone-info">{{.Changes.Count}}</span>{{end}}</a>
     <a href="#budget">Budget</a>
     <a href="#flow">Where it comes from</a>
+    <a href="#policy">Policy{{if .Rules.Unmet}} <span class="badge tone-bad">{{.Rules.Unmet}}</span>{{end}}</a>
     <a href="#findings">Findings{{if .Findings.Open}} <span class="badge tone-{{.Findings.Tone}}">{{len .Findings.Open}}</span>{{end}}</a>
     <a href="#files">Files</a>
     <a href="#available">Not mounted here</a>
@@ -102,6 +108,115 @@
     </div>
     {{- end}}
   </dl>
+</section>
+
+<section id="changes" class="card" aria-labelledby="changes-h">
+  <header class="card-head">
+    <h2 id="changes-h">What changed in the lock</h2>
+    <p class="sub">{{if .Changes.Default}}What the lock in the working tree changes against the one last committed{{else}}What the lock in the working tree changes against {{template "from" .Changes}}{{end}}, as <code>csaw lock diff</code> says it.</p>
+  </header>
+  {{- with .Changes.Notice}}
+  <div class="notice tone-{{.Tone}}">
+    <svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg>
+    <div class="notice-body">
+      <p class="notice-head">{{.Headline}}</p>
+      <p class="notice-text">{{.Detail}}</p>
+      {{- template "fixes" $.Changes.Fixes}}
+    </div>
+  </div>
+  {{- end}}
+  {{- if .Changes.Listed}}
+  <p class="ways">From {{template "from" .Changes}} to {{.Changes.To}}, the lock changes in {{.Changes.Ways}}.</p>
+  <ul class="stats" aria-label="The changes, counted">
+    {{- range .Changes.Stats}}
+    <li class="stat c-{{.Change}}{{if .None}} none{{end}}"><span class="stat-value">{{.Value}}</span><span class="stat-label"><svg class="icon" aria-hidden="true"><use href="#i-{{.Change}}"/></svg>{{.Label}}</span></li>
+    {{- end}}
+  </ul>
+
+  <h3 class="part">Context</h3>
+  {{- if .Changes.Budget.Compared}}
+  <div class="delta">
+    <p class="delta-figure {{.Changes.Budget.Grows}}"><span class="delta-number">{{.Changes.Budget.Delta}}</span> <span class="hero-unit">tokens</span></p>
+    <div class="delta-bars">
+      {{- range .Changes.Budget.Bars}}
+      <div class="delta-row">
+        <span class="delta-name">{{.Label}}</span>
+        <svg class="bar slim" width="100%" height="20" role="img" aria-label="{{.Title}}">
+          <rect class="track" x="0" y="2" width="100%" height="16" rx="4"/>
+          {{- range .Segments}}
+          <rect class="seg {{.Class}}" x="{{.X}}" y="2" width="{{.W}}" height="16" rx="4"><title>{{.Title}}</title></rect>
+          {{- end}}
+        </svg>
+        <span class="delta-num num">{{.Tokens}}</span>
+      </div>
+      {{- end}}
+    </div>
+  </div>
+  {{- end}}
+  {{- if .Changes.Budget.Words}}
+  <p class="delta-words">{{.Changes.Budget.Words}}</p>
+  {{- end}}
+  {{- if .Changes.Budget.Kinds}}
+  <ul class="kind-deltas" aria-label="The kinds of file whose tokens moved">
+    {{- range .Changes.Budget.Kinds}}
+    <li><span class="dot {{.Class}}" aria-hidden="true"></span>{{.Label}} <strong>{{.Delta}}</strong></li>
+    {{- end}}
+  </ul>
+  {{- end}}
+
+  {{- if .Changes.Sources}}
+  <h3 class="part">Sources</h3>
+  <ul class="moves">
+    {{- range .Changes.Sources}}
+    {{- template "move" .}}
+    {{- end}}
+  </ul>
+  {{- end}}
+
+  {{- if .Changes.Files}}
+  <details class="fold"{{if .Changes.FilesOpen}} open{{end}}>
+    <summary><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><h3 class="part">Files</h3><span class="fold-count">{{.Changes.FilesLabel}}</span></summary>
+    <ul class="moves">
+      {{- range .Changes.Files}}
+      {{- template "move" .}}
+      {{- end}}
+    </ul>
+    <p class="note">A size is csaw's estimate, a token for every four bytes. A file mounted for two tools is listed for each place it is mounted, and counted once in the context above.</p>
+  </details>
+  {{- end}}
+
+  {{- if .Changes.Tools}}
+  <h3 class="part">Tools</h3>
+  <ul class="moves">
+    {{- range .Changes.Tools}}
+    {{- template "move" .}}
+    {{- end}}
+  </ul>
+  {{- end}}
+  {{- end}}
+
+  {{- if or .Changes.DigestBefore .Changes.DigestAfter}}
+  <h3 class="part">Lock digest</h3>
+  <dl class="digests">
+    {{- if and .Changes.Listed .Changes.DigestBefore}}
+    <div class="was"><dt>Was</dt><dd><code class="wrapping">{{.Changes.DigestBefore}}</code></dd></div>
+    {{- end}}
+    {{- if .Changes.DigestAfter}}
+    <div><dt>{{if .Changes.Listed}}Now{{else}}Is{{end}}</dt><dd><code class="wrapping">{{.Changes.DigestAfter}}</code> <button type="button" class="copy small" data-copy="{{.Changes.DigestAfter}}" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></dd></div>
+    {{- else}}
+    <div><dt>Now</dt><dd><span class="faint">none: there is no lock in {{.Changes.To}}</span></dd></div>
+    {{- end}}
+  </dl>
+  {{- if .Changes.Listed}}
+  <p class="note">The digest moves only when what is mounted does. It is the value to write down when a change to the lock is approved: <code>csaw audit --lock --expect-digest</code> then holds the project to it.</p>
+  {{- end}}
+  {{- end}}
+  {{- if .Changes.Command}}
+  <div class="fixes"><div class="fix"><div class="cmd"><code>{{.Changes.Command}}</code><button type="button" class="copy" data-copy="{{.Changes.Command}}" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div><span class="does">says the same in a terminal</span></div></div>
+  {{- end}}
+  {{- if .Changes.Hint}}
+  <p class="note">This compares with the last commit, and a branch's own commits are already in it. <code>csaw report --compare &lt;revision&gt;</code> counts the changes from another branch, tag or commit: against <code>main</code>, it shows what a pull request does.</p>
+  {{- end}}
 </section>
 
 <section id="budget" class="card" aria-labelledby="budget-h">
@@ -267,6 +382,75 @@
   {{- end}}
 </section>
 
+<section id="policy" class="card" aria-labelledby="policy-h">
+  <header class="card-head">
+    <h2 id="policy-h">Policy</h2>
+    <p class="sub">{{if .Rules.Present}}Each rule <code>csaw audit</code> holds this project to, and whether what is mounted meets it: <span class="summary tone-{{.Rules.Tone}}">{{.Rules.Summary}}</span>.{{else}}The rules a project is held to, once it has some.{{end}}</p>
+  </header>
+  {{- if not .Rules.Present}}
+  <div class="invite">
+    <p class="invite-head">No policy holds this project to anything yet</p>
+    <p class="invite-text">A policy is one short file in the project, <code>.csaw/policy.yml</code>, that says what context is allowed here. <code>csaw audit</code> checks the mount against it, and this part of the page then lists each rule with whether the project meets it. A policy can say:</p>
+    <ul class="invite-list">
+      <li><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span><strong>Where context may come from.</strong> The only repositories allowed, a source that must be mounted, one that must not.</span></li>
+      <li><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span><strong>What may be mounted.</strong> A kind of file or a path that is never allowed, such as MCP servers, and a kind that must be there.</span></li>
+      <li><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span><strong>That the lock is committed,</strong> so a teammate's <code>csaw sync</code> mounts the same files.</span></li>
+      <li><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><span><strong>How much context is too much:</strong> a limit on all of it, and on the part read at the start of every session.</span></li>
+    </ul>
+    {{- template "fixes" .Rules.Fixes}}
+  </div>
+  {{- else}}
+  {{- range .Rules.Sets}}
+  <div class="ruleset">
+    <div class="ruleset-head">
+      <h3>{{.Title}}</h3>
+      <code class="ruleset-where">{{.Where}}</code>
+      {{- if .Note}}<span class="tag">{{.Note}}</span>{{end}}
+      <span class="ruleset-count">{{.Summary}}</span>
+    </div>
+    {{- if .Rules}}
+    <ul class="rules">
+      {{- range .Rules}}
+      <li class="rule tone-{{.Tone}}">
+        <span class="rule-state"><svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg>{{.Word}}</span>
+        <div class="rule-body">
+          <p class="rule-says">{{range .Says}}{{if .Code}}<code class="wrapping">{{.Text}}</code>{{else}}{{.Text}}{{end}}{{end}}{{if .InForce}} <span class="tag">the limit in force</span>{{end}}</p>
+          {{- with .Meter}}
+          <p class="meter{{if .Over}} over{{end}}"><svg class="meter-bar" width="100%" height="6" aria-hidden="true"><rect class="track" x="0" y="0" width="100%" height="6" rx="3"/><rect class="meter-fill" x="0" y="0" width="{{.Fill}}" height="6" rx="3"/></svg><span class="meter-text">{{.Text}}</span></p>
+          {{- end}}
+          {{- range .Notes}}
+          <p class="rule-note">{{.}}</p>
+          {{- end}}
+          {{- if .Findings}}
+          <p class="rule-links"><span class="faint">In Findings:</span>{{range .Findings}} <a href="#{{.Anchor}}"><code>{{.ID}}</code>{{if .About}} <span class="link-about">{{.About}}</span>{{end}}</a>{{end}}{{if .More}} <span class="faint">and {{.More}} more</span>{{end}}</p>
+          {{- end}}
+        </div>
+        <code class="rule-key">{{.Key}}</code>
+      </li>
+      {{- end}}
+    </ul>
+    {{- else}}
+    <p class="empty">This policy sets no rules, so nothing is checked against it. Each key in it is a rule waiting for a value.</p>
+    {{- end}}
+    {{- if and .Rules .Unset}}
+    <p class="note unset">It leaves out{{range $index, $key := .Unset}}{{if $index}},{{end}} <code>{{$key}}</code>{{end}}.</p>
+    {{- end}}
+  </div>
+  {{- end}}
+  {{- if .Rules.NoProject}}
+  <div class="notice tone-info">
+    <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+    <div class="notice-body">
+      <p class="notice-head">The project has no policy of its own</p>
+      <p class="notice-text">It is held to the organization's rules above. A policy in the project, <code>.csaw/policy.yml</code>, can add rules to those and cannot loosen any of them.</p>
+      {{- template "fixes" .Rules.Fixes}}
+    </div>
+  </div>
+  {{- end}}
+  <p class="note">Each policy is checked on its own and every rule holds: a project's policy can add to an organization's and can take nothing away. Where two set a limit, the tighter one decides.</p>
+  {{- end}}
+</section>
+
 <section id="findings" class="card" aria-labelledby="findings-h">
   <header class="card-head">
     <h2 id="findings-h">Findings</h2>
@@ -388,7 +572,7 @@
 </main>
 
 <footer class="wrap foot">
-  <p>This page is one file and loads nothing: no script, style, font or image comes from anywhere else, and its Content-Security-Policy forbids it. It was written by <code>csaw report</code> from what <code>csaw status</code>, <code>csaw audit</code> and <code>csaw find</code> know, and it shows the project as it stood on {{.Generated}}.</p>
+  <p>This page is one file and loads nothing: no script, style, font or image comes from anywhere else, and its Content-Security-Policy forbids it. It was written by <code>csaw report</code> from what <code>csaw status</code>, <code>csaw audit</code>, <code>csaw lock diff</code> and <code>csaw find</code> know, and it shows the project as it stood on {{.Generated}}.</p>
   <p>What is inside it is for reading, not for programs: a script should read <code>csaw status --json</code> and <code>csaw audit --json</code>.</p>
 </footer>
 
@@ -405,7 +589,7 @@
 {{- end}}
 {{- end}}
 {{- define "finding"}}
-<li class="finding tone-{{.Tone}}">
+<li class="finding tone-{{.Tone}}" id="{{.Anchor}}">
   <svg class="icon" aria-hidden="true"><use href="#i-{{.Tone}}"/></svg>
   <div class="finding-body">
     <p class="finding-head"><span class="severity">{{.Severity}}</span><code class="finding-id">{{.ID}}</code>{{if .Org}}<span class="tag">organization policy</span>{{end}}</p>
@@ -418,5 +602,23 @@
     {{- end}}
     {{- template "fixes" .Fixes}}
   </div>
+</li>
+{{- end}}
+{{- define "from"}}{{if .FromIsRevision}}<code>{{.From}}</code>{{else}}{{.From}}{{end}}{{end}}
+{{- define "move"}}
+<li class="move c-{{.Change}}">
+  <svg class="icon" role="img" aria-label="{{.Word}}"><use href="#i-{{.Change}}"/></svg>
+  <div class="move-body">
+    <p class="move-words">{{.Before}}{{if .Name}}<code class="wrapping">{{.Name}}</code>{{end}}{{.After}}</p>
+    {{- range .Steps}}
+    <p class="step"><span class="step-label">{{.Label}}</span><code class="was" title="{{.WasFull}}">{{.Was}}</code><svg class="icon arrow" aria-hidden="true"><use href="#i-arrow"/></svg><span class="vh">to</span><code class="now" title="{{.NowFull}}">{{.Now}}</code></p>
+    {{- end}}
+  </div>
+  {{- if .Kind}}
+  <span class="move-kind"><span class="dot {{.KindClass}}" aria-hidden="true"></span>{{.Kind}}</span>
+  {{- end}}
+  {{- if .Tokens}}
+  <span class="move-tokens num">{{.Tokens}}<span class="unit"> tokens</span></span>
+  {{- end}}
 </li>
 {{- end}}

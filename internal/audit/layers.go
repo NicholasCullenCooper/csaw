@@ -42,6 +42,35 @@ func defaultSystemPolicyPath() string {
 type orgPolicy struct {
 	Policy Policy
 	Path   string
+	// FromEnv is true for the policy CSAW_ORG_POLICY names, and false for
+	// the one at SystemPolicyPath.
+	FromEnv bool
+}
+
+// OrgPolicy is one organization policy in force on this machine, for a
+// command that shows the rules beside what the audit found.
+type OrgPolicy struct {
+	// Path is the file the policy was read from.
+	Path   string
+	Policy Policy
+	// FromEnv is true for the policy CSAW_ORG_POLICY names, and false for
+	// the one every project on the machine is held to.
+	FromEnv bool
+}
+
+// OrgPolicies reads the organization policies in force on this machine, in
+// the order an audit checks them and lists them in Report.OrgPolicies. It
+// reads the files as an audit does, and checks nothing.
+func OrgPolicies() ([]OrgPolicy, error) {
+	policies, err := loadOrgPolicies()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrgPolicy, 0, len(policies))
+	for _, policy := range policies {
+		out = append(out, OrgPolicy{Path: policy.Path, Policy: policy.Policy, FromEnv: policy.FromEnv})
+	}
+	return out, nil
 }
 
 // loadOrgPolicies reads the organization's policies: the one at
@@ -73,7 +102,7 @@ func loadOrgPolicies() ([]orgPolicy, error) {
 			return fmt.Errorf("the organization policy %s (%s): %w", absolute, origin, err)
 		}
 		seen[absolute] = true
-		found = append(found, orgPolicy{Policy: policy, Path: absolute})
+		found = append(found, orgPolicy{Policy: policy, Path: absolute, FromEnv: mustExist})
 		return nil
 	}
 	if SystemPolicyPath != "" {
@@ -158,7 +187,7 @@ func anyRequiresLock(project Policy, orgs []orgPolicy) bool {
 // project's policy can add to what the organization asks and can take
 // nothing away: what either forbids is forbidden.
 func (r *Report) checkOrgPolicies(orgs []orgPolicy, statuses []drift.Status, facts map[string]sourceFact, context budget.Report) {
-	for _, org := range orgs {
+	for index, org := range orgs {
 		r.OrgPolicies = append(r.OrgPolicies, org.Path)
 		layer := Report{}
 		layer.add(Finding{
@@ -190,6 +219,7 @@ func (r *Report) checkOrgPolicies(orgs []orgPolicy, statuses []drift.Status, fac
 		layer.checkBudget(org.Policy, context)
 		for _, finding := range layer.Findings {
 			finding.Policy = PolicyOrg
+			finding.Layer = index + 1
 			r.add(finding)
 		}
 	}

@@ -62,6 +62,14 @@ type Inputs struct {
 	// with no words, and OfferedSources how many sources were read.
 	Offered        []catalog.Match
 	OfferedSources int
+
+	// LockChanges is what csaw lock diff works out: what moving from the
+	// lock last committed, or the one at a revision that was named, to the
+	// lock in the working tree does.
+	LockChanges LockDiff
+	// OrgPolicies are the organization policies the audit held the project
+	// to as well, in the audit's order.
+	OrgPolicies []audit.OrgPolicy
 }
 
 // Tones a part of the page can take. Each has a color, an icon and a word,
@@ -82,9 +90,11 @@ type Page struct {
 	Version   string
 
 	Verdict   Verdict
+	Changes   Changes
 	Budget    Budget
 	Flow      Flow
 	Sources   []SourceRow
+	Rules     Rules
 	Findings  Findings
 	Files     Files
 	Available Available
@@ -235,6 +245,9 @@ type Findings struct {
 
 // Finding is one audit finding.
 type Finding struct {
+	// Anchor is the finding's id on the page, which a rule in the policy
+	// section links to.
+	Anchor   string
 	ID       string
 	Tone     string
 	Severity string
@@ -480,6 +493,8 @@ func Build(in Inputs) Page {
 	page.Budget = buildBudget(in)
 	page.Flow, page.Sources = buildFlow(in, mounted, commits, tools, bridged, scrub)
 	page.Findings = buildFindings(in, scrub)
+	page.Changes = buildChanges(in, scrub)
+	page.Rules = buildRules(in, scrub)
 	page.Available = buildAvailable(in, mounted, scrub)
 	page.Verdict = buildVerdict(in, page, tools, scrub)
 	// Each part cleans what it takes from the project. This goes over the
@@ -1042,12 +1057,13 @@ func buildFindings(in Inputs, scrub scrubber) Findings {
 
 	var out Findings
 	var errors, warnings []Finding
-	for _, found := range in.Audit.Findings {
+	for index, found := range in.Audit.Findings {
 		detail := scrub.clean(found.Detail)
 		if words := stateWords(found.Detail); words != found.Detail {
 			detail = words + " (" + found.Detail + ")"
 		}
 		finding := Finding{
+			Anchor:  findingAnchor(index),
 			ID:      found.ID,
 			Message: scrub.clean(found.Message),
 			Detail:  detail,
