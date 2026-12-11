@@ -456,12 +456,25 @@ func matchesAny(path string, patterns []string, defaultWhenEmpty bool) bool {
 // copyAndHash copies src → dst and returns the SHA-256 hex digest and
 // size of the content. dst is replaced, never written through: a link
 // sitting there stays pointing at whatever it pointed at.
+//
+// An executable file stays executable, and nothing else of the mode is
+// carried over. A skill's scripts have to run where they end up, and the
+// content check that names an executable outside scripts/ looks at the
+// vendored copy: a copy that lost the bit could never be named.
 func copyAndHash(src, dst string) (string, int64, error) {
+	info, err := os.Stat(src)
+	if err != nil {
+		return "", 0, err
+	}
 	content, err := os.ReadFile(src)
 	if err != nil {
 		return "", 0, err
 	}
-	if err := runtime.ReplaceFileAtomic(dst, content, 0o644); err != nil {
+	perm := os.FileMode(0o644)
+	if info.Mode().Perm()&0o111 != 0 {
+		perm = 0o755
+	}
+	if err := runtime.ReplaceFileAtomic(dst, content, perm); err != nil {
 		return "", 0, err
 	}
 	sum := sha256.Sum256(content)

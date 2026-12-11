@@ -216,6 +216,8 @@ csaw diff AGENTS.md  # how a mounted file differs from its source (- mounted, + 
 
 **With a committed lock, a newer version in the source is not a fault.** The lock says which version the project uses, so when the mount matches it, `csaw check` lists such files as `newer in source` and still exits zero, and `csaw audit` reports them inside `mount.healthy`. Taking the newer version is a decision someone makes with `csaw update`, and it shows up as a change to the lock. Without a committed lock nothing says which version is wanted, so `csaw check` reports `stale` and exits non-zero.
 
+**`csaw update` only moves forward.** It copies from the source's checkout on this machine, which is newer than the mount only when it holds the commit the mount came from. After `csaw sync` to a lock that is ahead of a checkout with commits of your own, it does not: `csaw sync` reads the locked commit beside that checkout and leaves the checkout where it is. `csaw status` then says the checkout `does not include` the mounted commit, `csaw check` lists the files as differing from the checkout rather than `newer in source`, and `csaw update` refuses, because copying from that checkout would put older files back and move the lock to it. `csaw pull <source>` brings the checkout up to date, and `csaw update` goes forward from there. A commit that is on no remote (one you amended away in your own source) is not held against the checkout, and neither is a pinned source, whose ref the project chose.
+
 `csaw status` gives the summary: sources, what is mounted and for which tools, how the mount relates to the lock, the commit the files came from next to where each source's checkout is now, and uncommitted edits in your source checkouts. Its `context` line says about how many tokens the mount asks an agent to read, and how many of those at the start of every session; see [Lockfile](#lockfile).
 
 **Sync when a session starts.** In a project with a committed lock, someone has to run `csaw sync` after each `git pull` that moves the lock. A hook in your own tool settings does it for you:
@@ -442,6 +444,16 @@ git commit -am "Update AI context"     # the lock change goes through review
 ```
 
 Teammates get it with `git pull` and `csaw sync`. To pick up files that were added to a profile, or to switch profiles, run `csaw use <profile>`, which also rewrites the lock.
+
+**When two branches change the lock.** Git cannot merge two locks that both moved, and leaves both versions in `.csaw/lock.yml` between its conflict markers. Every csaw command that reads the lock then stops and says so, and none writes a new lock over it; `csaw unmount` still works. Take one side whole, then mount it:
+
+```bash
+git checkout --theirs .csaw/lock.yml   # or --ours
+git add .csaw/lock.yml
+csaw sync
+```
+
+If the other side's change is still wanted (a newer source, a file added to the profile), make it again with `csaw update` or `csaw use <profile>` and commit the lock.
 
 `csaw status` shows where you stand on its `lock` line:
 
@@ -711,7 +723,7 @@ csaw vendor audit               # findings and drift
 csaw vendor promote community/skills/pdf/SKILL.md --into skills/pdf/SKILL.md
 ```
 
-Every sync checks the fetched files for things a reviewer should look at: invisible or right-to-left characters, `allowed-tools` grants and embedded hooks in skills, inline shell commands in markdown, executables outside `scripts/`, and binaries in skills. `promote` refuses a flagged file until you pass `--accept-findings`, and refuses a file that changed since the sync whatever you pass. `--force` is a different thing: it replaces a file already at the destination, and does not accept findings, so promoting a skill again after upstream changed it stops on anything the new version gained.
+Every sync checks the fetched files for things a reviewer should look at: invisible or right-to-left characters, `allowed-tools` grants and embedded hooks in skills, inline shell commands in markdown, executables outside `scripts/`, and binaries in skills. A vendored file that is executable upstream stays executable, in `vendor/` and where you promote it, so a skill's scripts still run. `promote` refuses a flagged file until you pass `--accept-findings`, and refuses a file that changed since the sync whatever you pass. `--force` is a different thing: it replaces a file already at the destination, and does not accept findings, so promoting a skill again after upstream changed it stops on anything the new version gained.
 
 To take upstream's changes, run `csaw vendor sync` again: it moves each vendor to what its ref names now (the default branch when you gave no `--ref`), says which commit it was at, and `csaw vendor audit` then lists the promoted files whose vendored copy changed. To hold a vendor still, give `--ref` a tag or a commit. `vendor/<name>/` is csaw's to empty and refill, so keep your own files out of it: `sync` and `remove` stop when they find an edit or a file they did not put there, and `--force` deletes them.
 
@@ -766,6 +778,8 @@ Where the published copy is committed some other way, `--check` tells a pipeline
 ```bash
 csaw export marketplace team --out marketplace --owner "Acme Platform" --check
 ```
+
+For a marketplace the check covers the two folders an export writes into, `.claude-plugin/` and `plugins/`. The folder of a plugin whose profile the source no longer has is extra, and `--force` removes it. A file there that no export wrote is extra too; csaw names it and leaves it for you to remove. Other files at the top of `--out`, such as a README or a licence, belong to the repository and are not looked at.
 
 ## Symlink mode
 
@@ -907,6 +921,9 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 | csaw says a source file is a link to somewhere outside its source | The source holds a symlink that leaves it, and csaw mounts only files inside a source. Copy the file into the source, or register the folder it lives in as a source of its own. If you didn't put the link there, look at who did |
 | `has a field csaw does not read` or `has a key csaw does not read` | A source's `csaw.yml` has a profile field, or a key under `csaw:`, that this csaw ignores. Check the spelling against the [reference](reference.md#in-a-source): `exclud` for `exclude` mounts the files you meant to leave out, and `protect` for `protected` protects nothing. If the spelling is right, the source was written for a newer csaw |
 | `csaw.protected in csaw.yml must be a list of paths` | The source named in the message has a `protected` entry csaw cannot read as paths. Fix it in that source; until then csaw will not load profiles, since guessing would leave the files unprotected |
+| csaw says `.csaw/lock.yml` holds the markers git leaves in a file it could not merge | Two branches changed the lock. Take one side whole with `git checkout --theirs .csaw/lock.yml` (or `--ours`), `git add` it, and run `csaw sync`; then `csaw update` or `csaw use <profile>` if the other side's change is still wanted. Until then csaw will not mount, update, or sync, and will not change the lock; `csaw unmount` still works |
+| `csaw use` says the lock could not be read, so it was written again | The lock was not one csaw could read (edited by hand, say), and `csaw use` replaced it from the new mount, as it is meant to. If the lock is committed, look at `git diff .csaw/lock.yml` before committing: the tools and profiles the old lock named are not carried over |
+| `csaw update` says a checkout does not include the commit the project was mounted from | csaw's checkout of that source on this machine is behind the mounted commit, or has commits of its own beside it, so its files are not a newer version. `csaw pull <source>` brings it up to date; then `csaw update`. To mount what the checkout holds all the same, `csaw use <profile>` |
 | `this lock was written by a newer csaw` | A teammate's csaw is newer than yours and wrote `.csaw/lock.yml` in a format yours cannot read. Upgrade csaw. Until then csaw will not mount, update, or sync in this project and will not change the lock; `csaw unmount` still works |
 | `waiting for another csaw command in this repository to finish` | Another csaw command is changing mounts in this repository or one of its worktrees. This one goes on by itself when that one is done |
 | `another csaw command in this repository had not finished` | The other command was still running after five minutes, most often because it is waiting for an answer in another terminal. Answer it or stop it, then run this again. Nothing was changed |

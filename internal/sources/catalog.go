@@ -545,6 +545,25 @@ func (m Manager) HasLocalChanges(ctx context.Context, checkout string) bool {
 	return err == nil && strings.TrimSpace(status) != ""
 }
 
+// LacksPublishedCommit reports whether the checkout in dir is missing a
+// commit its remote has: commit is on a remote-tracking branch or under a
+// tag there, and is not in the history of what is checked out. Such a
+// checkout is behind that commit or has gone another way from it, so its
+// files are not a newer version of the commit's files.
+//
+// It is false for a commit the checkout holds, and for one that is on no
+// remote: a commit its author amended or rebased away is gone on purpose,
+// and what the checkout holds now is the newer one.
+func (m Manager) LacksPublishedCommit(ctx context.Context, dir string, commit string) bool {
+	if !IsCommitID(commit) {
+		return false
+	}
+	if _, err := m.Git.Run(ctx, dir, "merge-base", "--is-ancestor", commit, "HEAD"); err == nil {
+		return false
+	}
+	return m.CommitPublished(ctx, dir, commit)
+}
+
 // CommitPublished reports whether a commit in dir is known to be on a
 // remote: some remote-tracking branch or some tag contains it. A commit
 // that is only local cannot be fetched by anyone else.

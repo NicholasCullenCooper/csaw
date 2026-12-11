@@ -97,11 +97,20 @@ version is wanted, and a newer one is an update on offer.
 
 			out := cmd.OutOrStdout()
 			settled := report.Settled()
+			behindTheMount := map[string]bool{}
+			for _, source := range report.BehindTheMount() {
+				behindTheMount[source.Name] = true
+			}
 			for _, file := range report.Files {
 				switch {
 				case file.Needs == inspect.FileOK:
 				case file.Needs == inspect.FileBehind && settled:
 					what := "newer in source"
+					if behindTheMount[file.Source] {
+						// The checkout is not ahead of the mount, so
+						// what it holds is not the newer version.
+						what = "differs from this machine's checkout of " + file.Source
+					}
 					if file.Detail == drift.IssueMissingSource {
 						what = "no longer in the source"
 					}
@@ -134,7 +143,11 @@ version is wanted, and a newer one is an update on offer.
 				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%s describes a different mount (%d %s; csaw audit lists them): csaw sync restores what it describes, csaw update moves it to this", report.Lock.Path, ways, pluralize("difference", ways))))
 			}
 			if gone := report.GoneFromSource(); settled && report.Summary.Behind-gone > 0 {
-				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and have a newer version in their source; csaw update moves the project and the lock forward", report.Summary.Behind-gone)))
+				if behind := report.BehindTheMount(); len(behind) > 0 {
+					fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and differ from their source on this machine: %s", report.Summary.Behind-gone, behindTheMountAdvice(behind))))
+				} else {
+					fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and have a newer version in their source; csaw update moves the project and the lock forward", report.Summary.Behind-gone)))
+				}
 			}
 			if gone := report.GoneFromSource(); settled && gone > 0 {
 				fmt.Fprintf(out, "  %s\n", output.Faint(fmt.Sprintf("%d match the committed lock and are no longer in their source; %s mounts without them and moves the lock forward", gone, mountAgain(report.Profiles))))
@@ -156,7 +169,7 @@ func newUpdateCommand() *cobra.Command {
 				return err
 			}
 			if isDryRun(cmd) {
-				if err := refuseNewerLock(projectRoot); err != nil {
+				if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 					return err
 				}
 				return showUpdatePlan(cmd, projectRoot)
@@ -167,7 +180,7 @@ func newUpdateCommand() *cobra.Command {
 				return err
 			}
 			defer release()
-			if err := refuseNewerLock(projectRoot); err != nil {
+			if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 				return err
 			}
 			if err := requirePins(projectRoot); err != nil {
@@ -196,6 +209,11 @@ func newUpdateCommand() *cobra.Command {
 				if err := refuseForeignCheckouts(manager, mounted.UsedSources()); err != nil {
 					return err
 				}
+			}
+			// And only from a checkout that holds what is mounted: from
+			// any other the copy would go backwards.
+			if err := refuseCheckoutBehindMount(manager, projectRoot); err != nil {
+				return err
 			}
 			// What the profiles have gained is asked before the update: it
 			// moves the record on to where the sources stand now, and the
@@ -302,6 +320,11 @@ func showUpdatePlan(cmd *cobra.Command, projectRoot string) error {
 	}
 	manager, err := newSourcesManager()
 	if err != nil {
+		return err
+	}
+	// The run this plans for would refuse such a checkout, so the plan
+	// does too, in the same words.
+	if err := refuseCheckoutBehindMount(manager, projectRoot); err != nil {
 		return err
 	}
 	report, err := inspect.BuildReport(context.Background(), projectRoot, paths, manager)
