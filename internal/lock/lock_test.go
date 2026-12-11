@@ -56,7 +56,7 @@ func TestWriteReadRoundTrip(t *testing.T) {
 	project := t.TempDir()
 	want := File{
 		Sources: []SourceLock{{Name: "team", Kind: "remote", URL: "u", RefRequested: "main", RefResolved: "sha"}},
-		Entries: []EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h"}},
+		Entries: []EntryLock{{Path: "AGENTS.md", Source: "team", SourcePath: "AGENTS.md", Mode: "copy", ContentSHA256: "h", Bytes: 12}},
 	}
 	if err := Write(project, want); err != nil {
 		t.Fatalf("Write() error = %v", err)
@@ -68,7 +68,11 @@ func TestWriteReadRoundTrip(t *testing.T) {
 	if got.Version != Version || got.GeneratedAt == "" {
 		t.Fatalf("Read() = %#v", got)
 	}
-	got.GeneratedAt = ""
+	// Every lock says which csaw wrote it and by which rules it counted.
+	if got.WrittenBy == nil || got.WrittenBy.Csaw != ToolVersion || got.WrittenBy.ContentHash != "sha256" || got.WrittenBy.TokenEstimate != "bytes/4" {
+		t.Fatalf("written_by = %+v", got.WrittenBy)
+	}
+	got.GeneratedAt, got.WrittenBy = "", nil
 	want.Version = Version
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip mismatch:\n got %#v\nwant %#v", got, want)

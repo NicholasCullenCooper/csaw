@@ -27,6 +27,36 @@ import (
 type syncOptions struct {
 	yes   bool
 	force bool
+	// expectDigest, when set, is the digest the lock must have.
+	expectDigest string
+	// from, when set, names a bundle to read the locked files from in
+	// place of the sources.
+	from string
+	// outcome, when set, is told what the sync did.
+	outcome *syncOutcome
+}
+
+// syncOutcome is what a sync did, for a caller that goes on from it.
+type syncOutcome struct {
+	// changed is false when the project already held what the lock
+	// describes.
+	changed bool
+	files   int
+	// kept are the copies of files edited in the project that the sync
+	// set aside before it wrote the locked ones.
+	kept []string
+}
+
+func (o *syncOutcome) keep(paths []string) {
+	if o != nil {
+		o.kept = append(o.kept, paths...)
+	}
+}
+
+func (o *syncOutcome) set(changed bool, files int) {
+	if o != nil {
+		o.changed, o.files = changed, files
+	}
 }
 
 func newSyncCommand() *cobra.Command {
@@ -49,6 +79,11 @@ and record that, use csaw update or csaw use.
     is read beside it.
   - A lock the project's own .csaw/policy.yml forbids is refused.
 
+With --from <bundle> the files are read from a bundle csaw bundle wrote, in
+place of the sources: no source is registered, read or fetched. The bundle
+has to be the one made for this project's lock, and is checked against it
+by hash first.
+
 In a git worktree with no lock of its own, sync mounts what the main
 checkout has mounted, so every worktree of a repository gets the same
 context.`,
@@ -60,6 +95,9 @@ context.`,
 
 	cmd.Flags().BoolVar(&options.yes, "yes", false, "register and clone sources the lock names without asking")
 	cmd.Flags().BoolVar(&options.force, "force", false, "replace files that are in the way; the originals are kept and come back on unmount")
+	cmd.Flags().StringVar(&options.expectDigest, "expect-digest", "", "mount only if the lock has this digest (csaw lock digest prints it)")
+	cmd.Flags().StringVar(&options.from, "from", "", "read the locked files from this bundle (csaw bundle writes one) instead of the sources; nothing is fetched")
+	addDryRunFlag(cmd)
 	return cmd
 }
 
@@ -69,11 +107,14 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 		return err
 	}
 
-	release, err := holdMounts(cmd, projectRoot)
-	if err != nil {
-		return err
+	dry := isDryRun(cmd)
+	if !dry {
+		release, err := holdMounts(cmd, projectRoot)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	defer release()
 	if err := requirePins(projectRoot); err != nil {
 		return err
 	}
@@ -84,22 +125,48 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 	ctx := context.Background()
 	out := cmd.OutOrStdout()
 
+	var wantDigest string
+	if options.expectDigest != "" {
+		if wantDigest, err = lock.ParseDigest(options.expectDigest); err != nil {
+			return usageError(fmt.Errorf("--expect-digest: %w", err))
+		}
+	}
+
 	locked, found, err := lock.Read(projectRoot)
 	if err != nil {
 		return err
 	}
 	if !found {
-		if mainRoot, ok := workspace.MainWorktree(projectRoot); ok {
+		if mainRoot, ok := workspace.MainWorktree(projectRoot); ok && wantDigest == "" && options.from == "" {
 			return syncFromMainCheckout(cmd, manager, projectRoot, mainRoot, options)
 		}
-		return fmt.Errorf("this project has no %s to sync to. Mount a profile with csaw use <profile>; to share the result, commit the lock with git add -f %s", lock.RelPath, lock.RelPath)
+		if options.from != "" {
+			return coded("lock.missing", fmt.Errorf("this project has no %s. A bundle is mounted against the project's own lock, so that the project says what it holds and the bundle only supplies the files: commit the lock in the project (git add -f %s) before bundling", lock.RelPath, lock.RelPath))
+		}
+		return coded("lock.missing", fmt.Errorf("this project has no %s to sync to. Mount a profile with csaw use <profile>; to share the result, commit the lock with git add -f %s", lock.RelPath, lock.RelPath))
 	}
 
 	if err := reproduce.Validate(locked); err != nil {
 		return err
 	}
+	// Before anything else is done with the lock: a digest given from
+	// outside the project is the one thing in this run the project's own
+	// files cannot have changed.
+	if wantDigest != "" {
+		if got := lock.Digest(locked); got != wantDigest {
+			return findingsError("lock.digest_mismatch", fmt.Errorf("%s has the digest %s, and %s was expected: the lock is not the one that digest was taken from. Nothing was mounted", lock.RelPath, got, wantDigest))
+		}
+	}
 	if err := refuseForbiddenLock(projectRoot); err != nil {
 		return err
+	}
+
+	if dry {
+		state, err := workspace.ReadMountState(projectRoot)
+		if err != nil {
+			return err
+		}
+		return showSyncPlan(cmd, manager, projectRoot, locked, state, options)
 	}
 
 	if err := mount.Settle(projectRoot); err != nil {
@@ -114,7 +181,12 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 			return err
 		}
 		fmt.Fprintf(out, "%s already in sync with %s (%d %s)\n", output.SymbolOK, lock.RelPath, len(locked.Entries), pluralize("file", len(locked.Entries)))
+		setMountResult(projectRoot, mount.Result{AlreadyLinked: len(locked.Entries)}, nil)
+		options.outcome.set(false, len(locked.Entries))
 		return nil
+	}
+	if options.from != "" {
+		return syncFromBundle(cmd, manager, projectRoot, locked, state, options)
 	}
 
 	mode, err := reproduce.Mode(locked)
@@ -197,6 +269,9 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 		output.SymbolOK, lock.RelPath, len(state.Entries), pluralize("file", len(state.Entries)),
 		strings.Join(state.UsedSources(), ", "), strings.Join(locked.Tools, ", "))
 	noteGitTrackedMounts(cmd, projectRoot, state)
+	setMountResult(projectRoot, result, kept)
+	options.outcome.set(true, len(state.Entries))
+	options.outcome.keep(kept)
 	return nil
 }
 
@@ -236,6 +311,13 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 		}
 	}
 
+	if isDryRun(cmd) {
+		// The same mount, planned: a dry run that said there is no lock
+		// here would be describing another command than the one it
+		// stands in for.
+		return showMountPlan(cmd, projectRoot, mount.EntriesFromMountedState(mainState), mountPlanOptions{replace: true, force: options.force}, false)
+	}
+
 	if err := mount.Settle(projectRoot); err != nil {
 		return err
 	}
@@ -243,7 +325,7 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	if err != nil {
 		return err
 	}
-	_, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, mount.ApplyOptions{
+	result, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, mount.ApplyOptions{
 		Mode:     modeOfState(mainState),
 		Tools:    mainState.Tools,
 		Profiles: mainState.Profiles,
@@ -264,6 +346,9 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	fmt.Fprintf(cmd.OutOrStdout(), "%s mounted the main checkout's context in this worktree: %d %s from %s\n",
 		output.SymbolOK, len(state.Entries), pluralize("file", len(state.Entries)), strings.Join(state.UsedSources(), ", "))
 	noteGitTrackedMounts(cmd, projectRoot, state)
+	setMountResult(projectRoot, result, kept)
+	options.outcome.set(true, len(state.Entries))
+	options.outcome.keep(kept)
 	return nil
 }
 
@@ -277,8 +362,8 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 			return mount.Result{}, nil, err
 		}
 		if len(conflicts) > 0 {
-			return mount.Result{}, nil, fmt.Errorf("these paths hold something csaw did not put there: %s. Nothing was changed. Run csaw sync --force to mount over them; the originals are kept in %s and come back on csaw unmount",
-				strings.Join(conflicts, ", "), runtime.StashDirName)
+			return mount.Result{}, nil, mountConflict(fmt.Errorf("these paths hold something csaw did not put there: %s. Nothing was changed. Run csaw sync --force to mount over them; the originals are kept in %s and come back on csaw unmount",
+				strings.Join(conflicts, ", "), runtime.StashDirName), conflicts, false)
 		}
 	}
 
@@ -303,7 +388,7 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		kept = removed.KeptModified
 		replacedEarlier = true
 	}
-	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force, setAside: setAside, projectRoot: projectRoot}, apply)
+	result, err := mount.ApplyWithOptions(projectRoot, manager.Paths, entries, promptConflictResolver{cmd: cmd, forceAll: force, setAside: setAside, projectRoot: projectRoot, noSkip: true}, apply)
 	if err != nil {
 		for _, path := range append(kept, result.KeptModified...) {
 			output.Warnf("kept your edits at %s", path)
@@ -353,13 +438,22 @@ func refuseForbiddenLock(projectRoot string) error {
 		"source.required.url_mismatch": true,
 		"kind.blocked.active":          true,
 		"path.blocked.active":          true,
+		"budget.exceeded":              true,
+		"budget.always.exceeded":       true,
 	}
 	var reasons []string
+	fromOrg, fromProject := false, false
 	for _, finding := range report.Findings {
 		if finding.Severity != audit.SeverityError || !forbidding[finding.ID] {
 			continue
 		}
 		reason := finding.Message
+		if finding.Policy == audit.PolicyOrg {
+			fromOrg = true
+			reason = "organization policy: " + reason
+		} else {
+			fromProject = true
+		}
 		if finding.Detail != "" {
 			reason += " (" + finding.Detail + ")"
 		}
@@ -368,8 +462,15 @@ func refuseForbiddenLock(projectRoot string) error {
 	if len(reasons) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s asks for context that %s forbids, so nothing was mounted:\n  - %s\nRun csaw audit --lock for the full report",
-		lock.RelPath, audit.PolicyDirName+"/"+audit.PolicyFileName, strings.Join(reasons, "\n  - "))
+	which := audit.PolicyDirName + "/" + audit.PolicyFileName
+	switch {
+	case fromOrg && fromProject:
+		which += " and your organization's policy"
+	case fromOrg:
+		which = "your organization's policy"
+	}
+	return findingsError("sync.forbidden", fmt.Errorf("%s asks for context that %s %s, so nothing was mounted:\n  - %s\nRun csaw audit --lock for the full report",
+		lock.RelPath, which, map[bool]string{true: "forbid", false: "forbids"}[fromOrg && fromProject], strings.Join(reasons, "\n  - ")))
 }
 
 // confirmLockedSources asks before sources named by a lock are registered
@@ -423,6 +524,9 @@ func explainMismatch(mismatch *reproduce.Mismatch, resolved *reproduce.Resolved,
 	}
 	if len(mismatch.Elsewhere) > 0 {
 		fmt.Fprintf(&b, "\nWhere the lock has a file at a path this csaw does not put it, the lock was written by another version of csaw (csaw version says which this is). Whoever keeps the lock should mount again with the newer one (%s) and commit the lock.", mountAgain(locked.Profiles))
+	}
+	if len(mismatch.Sizes) > 0 {
+		fmt.Fprintf(&b, "\nWhere the lock records a size its content does not have, the lock was changed after csaw wrote it, and a context limit checked from it was checked from the wrong sizes. Whoever keeps the lock should run csaw update where its context is mounted, which writes the sizes again, and commit the lock.")
 	}
 	b.WriteString("\nNothing was changed.")
 	return errors.New(b.String())

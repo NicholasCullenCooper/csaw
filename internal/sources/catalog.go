@@ -555,3 +555,35 @@ func (m Manager) CommitPublished(ctx context.Context, dir string, commit string)
 	out, err := m.Git.Run(ctx, dir, "tag", "--contains", commit)
 	return err == nil && strings.TrimSpace(out) != ""
 }
+
+// BranchPushFailedError is a push of one branch that git refused or could
+// not make. The branch is in the source's repository on this machine by
+// then, so the message says where it is and that it has gone nowhere.
+type BranchPushFailedError struct {
+	Source string
+	Branch string
+	Path   string
+	Err    error
+}
+
+func (e *BranchPushFailedError) Error() string {
+	return fmt.Sprintf("%v\nthe branch %s is in %s and has not been pushed. Once the cause is fixed, the same csaw propose sends it: it finds the branch and does not make it again", e.Err, e.Branch, e.Path)
+}
+
+func (e *BranchPushFailedError) Unwrap() error { return e.Err }
+
+// PushBranch sends one branch of a source's repository to its remote,
+// under the same name. It reports false, and does nothing, when the
+// repository has no remote named origin to send it to.
+func (m Manager) PushBranch(ctx context.Context, source Source, branch string) (bool, error) {
+	root := source.CheckoutPath(m.Paths)
+	url, err := m.Git.Run(ctx, root, "remote", "get-url", "origin")
+	if err != nil || strings.TrimSpace(url) == "" {
+		return false, nil
+	}
+	ref := "refs/heads/" + branch
+	if _, err := m.Git.Run(ctx, root, "push", "origin", ref+":"+ref); err != nil {
+		return false, &BranchPushFailedError{Source: source.Name, Branch: branch, Path: root, Err: explainSignIn(err, strings.TrimSpace(url))}
+	}
+	return true, nil
+}

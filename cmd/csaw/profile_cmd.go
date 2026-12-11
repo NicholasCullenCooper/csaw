@@ -55,6 +55,9 @@ func newProfileCommand() *cobra.Command {
 			if err != nil {
 				return unknownBecauseUnreadable(manager, args[0], err)
 			}
+			if wantsJSON(cmd) {
+				return emitJSON(cmd, profileDocFor(profile))
+			}
 
 			fmt.Fprint(cmd.OutOrStdout(), renderProfileDetails(profile))
 			return nil
@@ -62,6 +65,41 @@ func newProfileCommand() *cobra.Command {
 	})
 
 	return rootCmd
+}
+
+// profileDoc is one profile as --json gives it: the recipe, as csaw.yml
+// states it once extends is followed.
+type profileDoc struct {
+	Name                string   `json:"name"`
+	Description         string   `json:"description,omitempty"`
+	Include             []string `json:"include"`
+	Exclude             []string `json:"exclude"`
+	IncludeIgnored      bool     `json:"include_ignored"`
+	IncludeExperimental bool     `json:"include_experimental"`
+}
+
+type brokenProfile struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+type profileListReport struct {
+	Profiles []profileDoc `json:"profiles"`
+	// Broken lists the profiles csaw.yml declares and csaw cannot use.
+	Broken []brokenProfile `json:"broken"`
+	// Unreadable says, for each source csaw cannot read, why.
+	Unreadable []string `json:"unreadable"`
+}
+
+func profileDocFor(profile profiles.Profile) profileDoc {
+	return profileDoc{
+		Name:                profile.Name,
+		Description:         profile.Description,
+		Include:             append([]string{}, profile.Include...),
+		Exclude:             append([]string{}, profile.Exclude...),
+		IncludeIgnored:      profile.IncludeIgnored,
+		IncludeExperimental: profile.IncludeExperimental,
+	}
 }
 
 func runProfileList(cmd *cobra.Command) error {
@@ -86,6 +124,24 @@ func runProfileList(cmd *cobra.Command) error {
 	// A source with nothing here to read has no profile in this list, and
 	// nothing else would say why.
 	unreadable, _ := manager.UnreadableSources()
+	if wantsJSON(cmd) {
+		report := profileListReport{Profiles: []profileDoc{}, Broken: []brokenProfile{}, Unreadable: []string{}}
+		for _, name := range profiles.SortedNames(allProfiles) {
+			report.Profiles = append(report.Profiles, profileDocFor(allProfiles[name]))
+		}
+		brokenNames := make([]string, 0, len(broken))
+		for name := range broken {
+			brokenNames = append(brokenNames, name)
+		}
+		sort.Strings(brokenNames)
+		for _, name := range brokenNames {
+			report.Broken = append(report.Broken, brokenProfile{Name: name, Error: broken[name].Error()})
+		}
+		for _, source := range unreadable {
+			report.Unreadable = append(report.Unreadable, source.Error())
+		}
+		return emitJSON(cmd, report)
+	}
 	sayUnreadable := func() {
 		for _, source := range unreadable {
 			output.Warnf("%v", source)

@@ -39,6 +39,8 @@ type promptConflictResolver struct {
 	// projectRoot is where the mount goes, for asking git which of the
 	// files in the way it tracks.
 	projectRoot string
+	// noSkip is set by a command that has no --skip-conflicts to offer.
+	noSkip bool
 }
 
 func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.ConflictAction, error) {
@@ -59,7 +61,7 @@ func (r promptConflictResolver) Resolve(conflict mount.Conflict) (mount.Conflict
 		tracked = gitTrackedNote(r.projectRoot, []string{conflict.RelativePath})
 	}
 	if !isInteractive() {
-		return "", withNote(conflictError(conflict), tracked)
+		return "", mountConflict(withNote(conflictError(conflict), tracked), []string{conflict.RelativePath}, !r.noSkip)
 	}
 
 	what, overwrite := describeConflict(conflict)
@@ -218,6 +220,12 @@ func reportMountNotes(result mount.Result) {
 	for _, note := range mountNotes(result) {
 		output.Warnf("%s", note)
 	}
+	// Not a fault, so not a warning: two sources had a file for one path
+	// and priority settled it, as it is meant to. Said so that the file
+	// that was left out is not a surprise later.
+	for _, note := range shadowNotes(result.Shadowed) {
+		output.Infof("%s", note)
+	}
 }
 
 func mountNotes(result mount.Result) []string {
@@ -313,7 +321,9 @@ func recordedSourceRoots(manager sources.Manager) ([]string, error) {
 	for _, source := range cfg.Sources {
 		roots = append(roots, source.CheckoutPath(manager.Paths))
 	}
-	return append(roots, filepath.Join(manager.Paths.State, "sync")), nil
+	// A sync reads a locked commit from a temporary checkout, and a sync
+	// from a bundle reads the files the bundle was unpacked to.
+	return append(roots, filepath.Join(manager.Paths.State, "sync"), bundlesDir(manager.Paths)), nil
 }
 
 // refuseForeignCheckouts stops a command that is about to read the named
@@ -484,7 +494,7 @@ func preflightAutoUnmountConflicts(projectRoot string, entries []mount.SourceEnt
 	if err != nil || len(conflicts) == 0 {
 		return err
 	}
-	return withNote(inTheWayError(conflicts, true), gitTrackedNote(projectRoot, conflicts))
+	return mountConflict(withNote(inTheWayError(conflicts, true), gitTrackedNote(projectRoot, conflicts)), conflicts, true)
 }
 
 // noteGitTrackedMounts says so when git tracks files csaw has just mounted
@@ -1034,10 +1044,6 @@ func sameTools(left []mount.ToolSpec, right []mount.ToolSpec) bool {
 }
 
 func pickProfile(manager sources.Manager, paths runtime.Paths) (string, error) {
-	if !isInteractive() {
-		return "", errors.New("no profile specified; use --profile or run interactively")
-	}
-
 	catalog, err := manager.ExistingCatalog()
 	if err != nil {
 		return "", err
@@ -1046,6 +1052,21 @@ func pickProfile(manager sources.Manager, paths runtime.Paths) (string, error) {
 	resolver, err := profiles.NewCatalogResolver(paths, catalog)
 	if err != nil {
 		return "", err
+	}
+	if !isInteractive() {
+		// Nobody to ask, so the question goes back as data: every profile
+		// there is to choose from, as the argument that chooses it.
+		asked := decision{Question: "Which profile should be mounted?"}
+		if all, err := resolver.All(); err == nil {
+			for _, name := range profiles.SortedNames(all) {
+				does := "mounts " + name
+				if all[name].Description != "" {
+					does += ": " + all[name].Description
+				}
+				asked.Options = append(asked.Options, decisionOption{Flag: name, Does: does})
+			}
+		}
+		return "", needsDecision("mount.profile_needed", errors.New("no profile specified; name one (csaw profile list shows them) or run interactively"), asked)
 	}
 
 	allProfiles, err := resolver.All()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -19,13 +20,17 @@ import (
 )
 
 func newUnmountCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "unmount [patterns...]",
 		Short: "Remove mounted files from the current project",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectRoot, err := runtime.FindRepoRoot(".")
 			if err != nil {
 				return err
+			}
+			selection := mount.Selection{IncludePatterns: append([]string(nil), args...)}
+			if isDryRun(cmd) {
+				return showUnmountPlan(cmd, projectRoot, selection)
 			}
 
 			release, err := holdMounts(cmd, projectRoot)
@@ -34,10 +39,11 @@ func newUnmountCommand() *cobra.Command {
 			}
 			defer release()
 
-			result, err := mount.Unmount(projectRoot, mount.Selection{IncludePatterns: append([]string(nil), args...)})
+			result, err := mount.Unmount(projectRoot, selection)
 			if err != nil {
 				return err
 			}
+			defer func() { setMountResult(projectRoot, result, result.KeptModified) }()
 			if result.Removed == 0 && result.Restored == 0 {
 				output.Infof("no mounted files matched the requested selection")
 				reportNotRestored(projectRoot, result)
@@ -50,7 +56,7 @@ func newUnmountCommand() *cobra.Command {
 				return nil
 			}
 
-			fmt.Printf("%s %s\n", output.SymbolOK, inspect.RenderUnmountResult(result.Removed, result.Restored))
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", output.SymbolOK, inspect.RenderUnmountResult(result.Removed, result.Restored))
 			for _, kept := range result.KeptModified {
 				output.Warnf("kept your edits at %s", kept)
 			}
@@ -61,10 +67,51 @@ func newUnmountCommand() *cobra.Command {
 			if len(args) == 0 {
 				reportMergedMCP(projectRoot)
 			}
-			fmt.Printf("\n  %s\n", tui.HintLine("Remount:", "csaw mount --restore"))
+			fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Remount:", "csaw mount --restore"))
 			return nil
 		},
 	}
+	addDryRunFlag(cmd)
+	return cmd
+}
+
+// showUnmountPlan ends the dry run of an unmount: the files it would take
+// out, and for each whether the project's own file comes back.
+func showUnmountPlan(cmd *cobra.Command, projectRoot string, selection mount.Selection) error {
+	entries, err := mount.MountedMatching(projectRoot, selection)
+	if err != nil {
+		return err
+	}
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return err
+	}
+	aside, err := setAsidePaths(projectRoot, state)
+	if err != nil {
+		return err
+	}
+	steps := make([]planStep, 0, len(entries))
+	for _, entry := range entries {
+		step := planStep{Action: "remove", Path: entry.RelativePath, Source: entry.SourceName}
+		targetPath, err := workspace.ProjectPath(projectRoot, entry.RelativePath)
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsMerge():
+			step.Action, step.Detail = "unmerge", "csaw's hooks are taken out; the file's own stay"
+		case aside[runtime.NormalizeRegistryPath(entry.RelativePath)]:
+			step.Detail = "the project's own file comes back"
+		}
+		if entry.IsCopy() && !entry.IsMerge() {
+			if hash, hashErr := workspace.FileSHA256(targetPath); hashErr == nil && entry.ContentSHA256 != "" && hash != entry.ContentSHA256 {
+				step.Detail = strings.TrimPrefix(step.Detail+"; your edited copy is kept in "+runtime.StashDirName+"/"+workspace.ModifiedDirName, "; ")
+			}
+		}
+		steps = append(steps, step)
+	}
+	showPlan(cmd, steps, nil)
+	return nil
 }
 
 // reportMergedMCP says what a full unmount leaves in a tool's settings

@@ -31,6 +31,8 @@ type PromoteOptions struct {
 	// AcceptFindings promotes a file the last sync flagged, or a file of
 	// a vendor the configured scanner failed.
 	AcceptFindings bool
+	// CheckOnly runs every check a promotion makes and writes nothing.
+	CheckOnly bool
 }
 
 // Promote copies a vendored file from <registryRoot>/vendor/<vendor>/<vendorPath>
@@ -159,6 +161,12 @@ func PromoteWithOptions(registryRoot, vendor, vendorPath, promotedTo string, opt
 		return res, fmt.Errorf("vendor file vendor/%s/%s has local drift (SHA %s vs lockfile %s) — run `csaw vendor audit` and re-sync before promoting", vendor, vendorPath, shortSHA(sum), shortSHA(fileRec.SHA256))
 	}
 
+	if options.CheckOnly {
+		if info, err := os.Stat(srcAbs); err == nil {
+			res.BytesCopied = info.Size()
+		}
+		return res, nil
+	}
 	if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
 		return res, fmt.Errorf("create destination dir: %w", err)
 	}

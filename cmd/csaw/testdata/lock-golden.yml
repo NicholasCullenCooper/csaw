@@ -2,6 +2,10 @@
 # To share it, commit it with `git add -f .csaw/lock.yml`; teammates can then reproduce the mount with `csaw sync`.
 version: 1
 generated_at: "2026-01-01T00:00:00Z"
+written_by:
+    csaw: dev
+    content_hash: sha256
+    token_estimate: bytes/4
 tools:
     - claude
     - codex
@@ -18,58 +22,70 @@ entries:
       source_path: skills/review/SKILL.md
       mode: copy
       content_sha256: 3c10c733af8d07d5b723396a9d2ec30555b157ee453735dc5832485c3e8c5a57
+      bytes: 102
     - path: .agents/skills/review/checklist.md
       source: team
       source_path: skills/review/checklist.md
       mode: copy
       content_sha256: 3e64606ca8c41fa8ba8669eb469d9265517bbdb4272513dd6def124014b873bc
+      bytes: 15
     - path: .claude/agents/reviewer.md
       source: team
       source_path: agents/reviewer.md
       mode: copy
       content_sha256: 01e6f5f7ef3978fbbfba9642fa50ce125b59b2a2de8e7b08a76fab24087805d5
+      bytes: 74
     - path: .claude/hooks/scripts/check.sh
       source: team
       source_path: hooks/scripts/check.sh
       mode: copy
       content_sha256: 306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb
+      bytes: 17
     - path: .claude/rules/go.md
       source: team
       source_path: rules/go.md
       mode: copy
       content_sha256: 08fb790744935960870eb41b1d0272a81978f7a49d05ac92f9b286ef5ee76bee
+      bytes: 21
     - path: .claude/settings.local.json
       source: team
       source_path: hooks/hooks.json
       mode: merge-hooks
       content_sha256: 6ec41b1581531edad9373663f3e383de2cc7376ccd29a118121ef15021b74ca2
+      bytes: 139
     - path: .claude/skills/review/SKILL.md
       source: team
       source_path: skills/review/SKILL.md
       mode: copy
       content_sha256: 3c10c733af8d07d5b723396a9d2ec30555b157ee453735dc5832485c3e8c5a57
+      bytes: 102
     - path: .claude/skills/review/checklist.md
       source: team
       source_path: skills/review/checklist.md
       mode: copy
       content_sha256: 3e64606ca8c41fa8ba8669eb469d9265517bbdb4272513dd6def124014b873bc
+      bytes: 15
     - path: .codex/hooks.json
       source: team
       source_path: hooks/hooks.json
       mode: merge-hooks
       content_sha256: 86bab35ba59776fe24280ad60ad179190f77187d2bb7db1c4d7758e9d5f0ce84
+      bytes: 153
     - path: .codex/hooks/scripts/check.sh
       source: team
       source_path: hooks/scripts/check.sh
       mode: copy
       content_sha256: 306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb
+      bytes: 17
     - path: AGENTS.md
       source: team
       source_path: AGENTS.md
       mode: copy
       content_sha256: 80ece3a70a1f0f257f2eb9a753237f699420283dd6898cf64f93eaf5044c60d6
+      bytes: 40
     - path: CLAUDE.md
       source: team
       source_path: AGENTS.md
       mode: generated
       content_sha256: 01d26b7fd22ec619691003cd2d651da91ab55820f00c83a56f804f5d9e104803
+      bytes: 138

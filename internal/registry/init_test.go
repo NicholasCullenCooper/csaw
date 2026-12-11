@@ -47,7 +47,7 @@ func TestInit(t *testing.T) {
 		}
 	}
 
-	for _, file := range []string{"csaw.yml", ".csawignore", "AGENTS.md", "skills/code-review/SKILL.md", "skills/commit-message/SKILL.md"} {
+	for _, file := range []string{"csaw.yml", ".csawignore", "AGENTS.md", "skills/code-review/SKILL.md", "skills/commit-message/SKILL.md", "skills/find-skills/SKILL.md"} {
 		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
 			t.Fatalf("Stat(%s) error = %v", file, err)
 		}
@@ -66,7 +66,7 @@ func TestInit(t *testing.T) {
 	// folder, then looks at what that left out.
 	want := [][]string{
 		{"init"},
-		{"add", "--", ".csawignore", "AGENTS.md", "csaw.yml", "skills/code-review/SKILL.md", "skills/commit-message/SKILL.md"},
+		{"add", "--", ".csawignore", "AGENTS.md", "csaw.yml", "skills/code-review/SKILL.md", "skills/commit-message/SKILL.md", "skills/find-skills/SKILL.md"},
 		{"commit", "-q", "-m", initialCommitMessage},
 		{"status", "--porcelain"},
 	}
@@ -473,7 +473,7 @@ func TestInitWithAdoptDoesNotSeedSampleFiles(t *testing.T) {
 	if len(result.AdoptedFiles) != 1 || result.AdoptedFiles[0] != "AGENTS.md" {
 		t.Fatalf("AdoptedFiles = %v", result.AdoptedFiles)
 	}
-	for _, sample := range []string{"skills/code-review/SKILL.md", "skills/commit-message/SKILL.md"} {
+	for _, sample := range []string{"skills/code-review/SKILL.md", "skills/commit-message/SKILL.md", "skills/find-skills/SKILL.md"} {
 		if _, err := os.Lstat(filepath.Join(registryDir, filepath.FromSlash(sample))); !os.IsNotExist(err) {
 			t.Errorf("%s is a csaw sample and should not be in a source made from a project's files (err %v)", sample, err)
 		}
@@ -713,7 +713,7 @@ func TestInitCommitsOnlyWhatItWroteInAFolderThatHadFiles(t *testing.T) {
 	if result.NotCommitted != 3 {
 		t.Errorf("NotCommitted = %d, want 3: the letter, the notes folder, and the token", result.NotCommitted)
 	}
-	if got, want := strings.Join(result.Written, " "), ".csawignore AGENTS.md csaw.yml skills/code-review/SKILL.md skills/commit-message/SKILL.md"; got != want {
+	if got, want := strings.Join(result.Written, " "), ".csawignore AGENTS.md csaw.yml skills/code-review/SKILL.md skills/commit-message/SKILL.md skills/find-skills/SKILL.md"; got != want {
 		t.Errorf("Written = %q, want %q", got, want)
 	}
 }

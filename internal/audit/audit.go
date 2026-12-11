@@ -14,6 +14,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 
+	"github.com/NicholasCullenCooper/csaw/internal/budget"
 	"github.com/NicholasCullenCooper/csaw/internal/drift"
 	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
@@ -87,6 +88,13 @@ required_kinds: []
 # not committed, lock.unmounted when nothing is mounted, and lock.mismatch
 # when the mounted files or source commits differ from it.
 require_lock: false
+
+# The most context the mount may ask an agent to read, in tokens by csaw's
+# fixed estimate: a token for every four bytes, the number csaw status
+# shows. max_always_tokens limits the part a tool reads at the start of
+# every session (instructions and rules). 0 sets no limit.
+max_context_tokens: 0
+max_always_tokens: 0
 `
 
 type Severity string
@@ -116,6 +124,11 @@ type Policy struct {
 	// RequireLock requires a .csaw/lock.yml that git tracks and that the
 	// mounted context matches.
 	RequireLock bool `json:"require_lock,omitempty"`
+	// MaxContextTokens, when above zero, is the most context the mount
+	// may hold, by the fixed estimate of internal/budget. MaxAlwaysTokens
+	// limits the part read at the start of every session.
+	MaxContextTokens int64 `json:"max_context_tokens,omitempty"`
+	MaxAlwaysTokens  int64 `json:"max_always_tokens,omitempty"`
 	// UnknownKeys are top-level keys this csaw does not understand. They
 	// are reported rather than rejected so a policy written for a newer
 	// csaw still loads, and a misspelled key does not pass silently.
@@ -138,6 +151,9 @@ type Finding struct {
 	Kind     string   `json:"kind,omitempty"`
 	Path     string   `json:"path,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
+	// Policy is "org" for a finding that comes from an organization
+	// policy, and empty for every other.
+	Policy string `json:"policy,omitempty"`
 }
 
 type Report struct {
@@ -148,9 +164,17 @@ type Report struct {
 	PolicyFound bool   `json:"policy_found"`
 	// PolicyGiven reports that the policy was named on the command line
 	// and read in place of the project's own.
-	PolicyGiven bool      `json:"policy_given,omitempty"`
-	Mounted     int       `json:"mounted"`
-	Findings    []Finding `json:"findings"`
+	PolicyGiven bool `json:"policy_given,omitempty"`
+	// OrgPolicies lists the organization policies the context was also
+	// held to.
+	OrgPolicies []string `json:"org_policies,omitempty"`
+	Mounted     int      `json:"mounted"`
+	// LockDigest is the digest of .csaw/lock.yml, when there is one.
+	LockDigest string `json:"lock_digest,omitempty"`
+	// Budget is how much context the mount, or the lock, asks an agent to
+	// read.
+	Budget   *budget.Report `json:"budget,omitempty"`
+	Findings []Finding      `json:"findings"`
 }
 
 type InitOptions struct {
@@ -207,6 +231,9 @@ type Options struct {
 	// that pull request cannot write (the base branch, a repository the
 	// organization owns) holds the project to rules it cannot loosen.
 	PolicyPath string
+	// ExpectDigest, when set, is the digest the lock must have, as
+	// lock.ParseDigest returns it.
+	ExpectDigest string
 }
 
 // loadPolicyFor returns the policy an audit checks against: the one the
@@ -247,6 +274,11 @@ func RunWith(projectRoot string, paths runtime.Paths, options Options) (Report, 
 		return Report{}, err
 	}
 
+	orgs, err := loadOrgPolicies()
+	if err != nil {
+		return Report{}, err
+	}
+
 	statuses, err := mountedStatuses(projectRoot, paths)
 	if err != nil {
 		return Report{}, err
@@ -274,9 +306,27 @@ func RunWith(projectRoot string, paths runtime.Paths, options Options) (Report, 
 	// that has moved on is reported, but its findings are listed after
 	// mount health as before.
 	lockReport := Report{Subject: SubjectMount}
-	settled, err := lockReport.checkLock(projectRoot, state, infos, policy.RequireLock, len(statuses))
+	settled, err := lockReport.checkLock(projectRoot, state, infos, anyRequiresLock(policy, orgs), len(statuses))
 	if err != nil {
 		return Report{}, err
+	}
+	locked, lockFound, err := lock.Read(projectRoot)
+	if err != nil {
+		return Report{}, err
+	}
+	if lockFound {
+		report.LockDigest = lock.Digest(locked)
+	}
+	lockReport.checkDigest(options.ExpectDigest, locked, lockFound)
+	// The budget is of what is mounted, which is what an agent reads.
+	var context budget.Report
+	if len(state.Entries) > 0 {
+		mounted, err := lock.FromStateToCompare(state, infos)
+		if err != nil {
+			return Report{}, err
+		}
+		context = budget.OfMount(projectRoot, mounted)
+		report.Budget = &context
 	}
 	report.checkMountHealth(statuses, settled)
 	report.checkSkills(statuses)
@@ -296,6 +346,17 @@ func RunWith(projectRoot string, paths runtime.Paths, options Options) (Report, 
 			facts[source.Name] = sourceFact{URL: source.URL, Ref: source.RefRequested}
 		}
 		report.checkPolicy(policy, statuses, facts)
+		report.checkBudget(policy, context)
+	}
+	if len(orgs) > 0 {
+		facts := make(map[string]sourceFact, len(infos))
+		for name, info := range infos {
+			facts[name] = sourceFact{URL: info.URL, Ref: info.RefRequested}
+		}
+		for _, source := range state.Sources {
+			facts[source.Name] = sourceFact{URL: source.URL, Ref: source.RefRequested}
+		}
+		report.checkOrgPolicies(orgs, statuses, facts, context)
 	}
 
 	return report, nil
@@ -311,6 +372,10 @@ func RunLock(projectRoot string) (Report, error) {
 // RunLockWith is RunLock with options.
 func RunLockWith(projectRoot string, options Options) (Report, error) {
 	policy, policyPath, policyFound, err := loadPolicyFor(projectRoot, options)
+	if err != nil {
+		return Report{}, err
+	}
+	orgs, err := loadOrgPolicies()
 	if err != nil {
 		return Report{}, err
 	}
@@ -337,8 +402,12 @@ func RunLockWith(projectRoot string, options Options) (Report, error) {
 			Path:     lock.RelPath,
 			Detail:   "mount a profile with csaw use, then commit the lock with git add -f " + lock.RelPath,
 		})
+		report.checkDigest(options.ExpectDigest, locked, false)
 		return report, nil
 	}
+	report.LockDigest = lock.Digest(locked)
+	context := budget.Of(locked)
+	report.Budget = &context
 	report.add(Finding{
 		ID:       "lock.loaded",
 		Severity: SeverityOK,
@@ -346,20 +415,23 @@ func RunLockWith(projectRoot string, options Options) (Report, error) {
 		Path:     lock.RelPath,
 	})
 	report.checkLockValid(locked)
-	report.checkLockTracked(projectRoot, policy.RequireLock)
+	report.checkLockTracked(projectRoot, anyRequiresLock(policy, orgs))
 	report.checkLockShareable(locked)
+	report.checkDigest(options.ExpectDigest, locked, true)
 
-	if policyFound {
-		statuses := make([]drift.Status, 0, len(locked.Entries))
-		for _, entry := range locked.Entries {
-			statuses = append(statuses, drift.Status{RelativePath: entry.Path, SourceName: entry.Source, Healthy: true})
-		}
-		facts := make(map[string]sourceFact, len(locked.Sources))
-		for _, source := range locked.Sources {
-			facts[source.Name] = sourceFact{URL: source.URL, Ref: source.RefRequested}
-		}
-		report.checkPolicy(policy, statuses, facts)
+	statuses := make([]drift.Status, 0, len(locked.Entries))
+	for _, entry := range locked.Entries {
+		statuses = append(statuses, drift.Status{RelativePath: entry.Path, SourceName: entry.Source, Healthy: true})
 	}
+	facts := make(map[string]sourceFact, len(locked.Sources))
+	for _, source := range locked.Sources {
+		facts[source.Name] = sourceFact{URL: source.URL, Ref: source.RefRequested}
+	}
+	if policyFound {
+		report.checkPolicy(policy, statuses, facts)
+		report.checkBudget(policy, context)
+	}
+	report.checkOrgPolicies(orgs, statuses, facts, context)
 	return report, nil
 }
 
@@ -412,7 +484,8 @@ func (r *Report) addPolicyFindings(policy Policy, policyPath string, found bool,
 // and require_lock off.
 func (p Policy) setsNoRules() bool {
 	return len(p.RequiredSources) == 0 && len(p.BlockedSources) == 0 && len(p.AllowedSources) == 0 &&
-		len(p.BlockedKinds) == 0 && len(p.BlockedPaths) == 0 && len(p.RequiredKinds) == 0 && !p.RequireLock
+		len(p.BlockedKinds) == 0 && len(p.BlockedPaths) == 0 && len(p.RequiredKinds) == 0 && !p.RequireLock &&
+		p.MaxContextTokens == 0 && p.MaxAlwaysTokens == 0
 }
 
 // checkPolicy applies every policy rule to the active entries. facts
@@ -476,7 +549,27 @@ func ExistingPolicyPath(projectRoot string) (string, bool, error) {
 }
 
 // policyKeys are the top-level keys of a policy file.
-var policyKeys = []string{"required_sources", "blocked_sources", "allowed_sources", "blocked_kinds", "blocked_paths", "required_kinds", "require_lock"}
+var policyKeys = []string{"required_sources", "blocked_sources", "allowed_sources", "blocked_kinds", "blocked_paths", "required_kinds", "require_lock", "max_context_tokens", "max_always_tokens"}
+
+// tokenLimit reads one of the context limits: a whole number, zero for no
+// limit.
+func tokenLimit(key string, value any) (int64, error) {
+	var limit int64
+	switch number := value.(type) {
+	case int:
+		limit = int64(number)
+	case int64:
+		limit = number
+	case uint64:
+		limit = int64(number)
+	default:
+		return 0, fmt.Errorf("%s: expected a whole number of tokens, got %v", key, value)
+	}
+	if limit < 0 {
+		return 0, fmt.Errorf("%s: expected zero (no limit) or more, got %d", key, limit)
+	}
+	return limit, nil
+}
 
 func parsePolicy(content []byte) (Policy, error) {
 	var raw map[string]any
@@ -565,6 +658,17 @@ func parsePolicy(content []byte) (Policy, error) {
 			return Policy{}, fmt.Errorf("require_lock: expected true or false, got %v", value)
 		}
 		policy.RequireLock = flag
+	}
+
+	if value, ok := raw["max_context_tokens"]; ok {
+		if policy.MaxContextTokens, err = tokenLimit("max_context_tokens", value); err != nil {
+			return Policy{}, err
+		}
+	}
+	if value, ok := raw["max_always_tokens"]; ok {
+		if policy.MaxAlwaysTokens, err = tokenLimit("max_always_tokens", value); err != nil {
+			return Policy{}, err
+		}
 	}
 
 	return policy, nil
@@ -1557,11 +1661,20 @@ func RenderText(report Report) string {
 	} else {
 		writeLabel(&b, "policy", output.Faint("not found"))
 	}
+	for _, path := range report.OrgPolicies {
+		writeLabel(&b, "org policy", path+" (checked as well; the project cannot loosen it)")
+	}
 	if report.Subject == SubjectLock {
 		writeLabel(&b, "checking", lock.RelPath+" (nothing mounted is inspected)")
 		writeLabel(&b, "locked", fmt.Sprintf("%d", report.Mounted))
 	} else {
 		writeLabel(&b, "mounted", fmt.Sprintf("%d", report.Mounted))
+	}
+	if report.LockDigest != "" {
+		writeLabel(&b, "lock digest", report.LockDigest)
+	}
+	if report.Budget != nil && report.Budget.Files+report.Budget.Unsized > 0 {
+		writeLabel(&b, "context", budget.Describe(*report.Budget))
 	}
 
 	findings := append([]Finding(nil), report.Findings...)
@@ -1579,6 +1692,9 @@ func RenderText(report Report) string {
 			b.WriteString(" ")
 			b.WriteString(finding.ID)
 			b.WriteString(" ")
+			if finding.Policy == PolicyOrg {
+				b.WriteString(output.Faint("[organization policy] "))
+			}
 			b.WriteString(finding.Message)
 			if finding.Path != "" {
 				b.WriteString(" ")

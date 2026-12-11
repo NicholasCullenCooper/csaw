@@ -24,3 +24,14 @@ func CopyFile(src string, dst string) (string, error) {
 	}
 	return ContentSHA256(content), nil
 }
+
+// FileSize is the size of the plain file at path, and 0 where there is
+// none to measure. It is recorded beside a copy's hash, as the size of the
+// bytes that hash is of.
+func FileSize(path string) int64 {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0
+	}
+	return info.Size()
+}

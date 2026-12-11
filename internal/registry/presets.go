@@ -55,23 +55,8 @@ func soloEngineerPreset() Preset {
 - When asked for help, suggest the smallest change that solves the problem.
 - Cite line numbers when referencing existing code.
 `,
-			"skills/debug-strategy/SKILL.md": `---
-name: debug-strategy
-description: Systematic approach for narrowing down bugs by hypothesis
----
-
-# Debug Strategy
-
-When debugging a non-trivial bug:
-
-1. **Reproduce.** Write the smallest input that triggers the bug. Don't proceed without a repro.
-2. **Form a hypothesis.** State what you think is happening in one sentence.
-3. **Find the strongest disconfirming evidence you can run cheaply.** Don't confirm — refute.
-4. **If the hypothesis survives, fix at the lowest layer where the bug originates** (not the topmost symptom).
-5. **Add a regression test before declaring done.**
-
-Resist the urge to "try a few things." Each change without a hypothesis adds noise.
-`,
+			"skills/debug-strategy/SKILL.md": starterSkillDebugStrategy,
+			"skills/find-skills/SKILL.md":    starterSkillFindSkills,
 		},
 	}
 }
@@ -124,6 +109,7 @@ You are a senior Go reviewer. For each diff:
 5. **Skip nits the formatter handles.** Don't comment on what ` + "`gofmt`" + ` will fix.
 `,
 			"skills/commit-message/SKILL.md": starterSkillCommitMsg,
+			"skills/find-skills/SKILL.md":    starterSkillFindSkills,
 		},
 	}
 }
@@ -176,6 +162,7 @@ You are a senior frontend reviewer. For each diff:
 5. **Specific feedback.** Line numbers, minimal fix, no rewrites.
 `,
 			"skills/commit-message/SKILL.md": starterSkillCommitMsg,
+			"skills/find-skills/SKILL.md":    starterSkillFindSkills,
 		},
 	}
 }

@@ -62,8 +62,10 @@ my-app/
 ├── CLAUDE.md                               ← generated: "@AGENTS.md", so Claude Code reads the same text
 ├── .claude/skills/code-review/SKILL.md     ← Claude Code
 ├── .claude/skills/commit-message/SKILL.md
+├── .claude/skills/find-skills/SKILL.md
 ├── .agents/skills/code-review/SKILL.md     ← Codex
 ├── .agents/skills/commit-message/SKILL.md
+├── .agents/skills/find-skills/SKILL.md
 └── .csaw/lock.yml                          ← what was mounted, from which commit, with which hashes
 ```
 
@@ -112,6 +114,7 @@ allowed_sources:            # the only repositories context may come from
 blocked_kinds: [mcp]        # nobody mounts MCP servers into this repository
 required_kinds: [instructions]
 require_lock: true          # a committed lock that the mount matches
+max_context_tokens: 20000   # a cap on how much the mount asks an agent to read
 ```
 
 ```bash
@@ -121,6 +124,27 @@ csaw audit --lock --strict --policy <file>   # in CI: against a policy the pull 
 ```
 
 `csaw sync` refuses a lock the project's own policy forbids, so a pull request can't quietly point the team at another repository. A pull request can change the policy as well as the lock, so put the policy file under review, and have CI pass `--policy` the base branch's copy or one your organization keeps. Audit is a check, not a sandbox: it tells you what context is in place, and it can't stop an agent from reading a file. See [Audit a project](docs/guide.md#audit-a-project) and [What csaw protects](docs/guide.md#what-csaw-protects).
+
+An organization can hold every project to one policy no project can loosen (`/etc/csaw/policy.yml`, or the file `CSAW_ORG_POLICY` names), and a pipeline can hold a project to the exact lock that was approved: `csaw lock digest` prints one value for everything the lock mounts, and `csaw audit --lock --expect-digest <value>` and `csaw sync --expect-digest <value>` refuse any other.
+
+## Agents and pipelines
+
+csaw is made to be run by a program as well as by you.
+
+```bash
+csaw use team/backend --dry-run --json   # the plan as one JSON document; nothing changes
+csaw find deploy staging                 # search every source for a skill, offline
+csaw which code-review --json            # the source, commit, and hash of a mounted skill
+csaw propose                             # an edit to a mounted file becomes a branch on its source
+csaw hook install                        # sync to the lock at the start of every Claude Code and Codex session
+```
+
+- **One JSON document, and no questions.** Every command takes `--json`. Every command that changes something takes `--dry-run` and gives a result with a stable error code. Where csaw would ask a person, a run with nobody there stops, changes nothing, and says which flag gives each answer.
+- **Exit statuses that mean something.** 1 could not do it, 2 wrong command line, 3 needs a decision, 4 a check found something.
+- **No network needed at the far end.** `csaw bundle` packs a lock and the files it needs into one file; `csaw sync --from` mounts from it and `csaw verify` checks the result, with no source and no fetch.
+- **Skills held to rules.** `csaw lint` passes or fails every skill in a source, and `csaw export --check` tells a pipeline when a published plugin is behind its source.
+
+See [Let an agent use csaw](docs/guide.md#let-an-agent-use-csaw) and [Use csaw in CI and scripts](docs/guide.md#use-csaw-in-ci-and-scripts).
 
 ## How it works
 
@@ -150,18 +174,21 @@ source (a git repo you control)            project (any git repo)
 | `csaw use <source>/<profile>` | Mount a profile, replacing whatever was mounted before |
 | `csaw sync` | Mount exactly what the project's lock describes |
 | `csaw unmount` | Remove what csaw mounted and restore displaced files |
-| `csaw status` | What's mounted, from where, and whether it matches the lock (`--json` for scripts) |
+| `csaw status` | What's mounted, from where, whether it matches the lock, and about how many tokens it asks an agent to read |
 | `csaw check` | List files that are missing, edited, or behind their source |
 | `csaw pull`, then `csaw update` | Fetch source changes, then refresh the mounted copies and the lock |
 | `csaw diff <path>` | Compare a mounted file with its source |
 | `csaw audit` | Check the mount, or with `--lock` the lockfile, against `.csaw/policy.yml` |
+| `csaw find <words>` | Search what your sources offer, mounted or not |
+| `csaw propose` | Send an edit made to a mounted file back to its source as a branch |
+| `csaw lock diff` | Say in words what a change to the lock does |
 
 `csaw --help` lists every command, grouped by what you're doing.
 
 ## Documentation
 
-- [Guide](docs/guide.md): every task, step by step, including teams, CI, git worktrees, layering sources, pinning, audit, hooks, MCP, vendoring, and publishing plugins.
-- [Reference](docs/reference.md): every command and flag, every file csaw reads or writes, and where each kind of file lands.
+- [Guide](docs/guide.md): every task, step by step, including teams, CI, agents, git worktrees, layering sources, pinning, audit, hooks, MCP, vendoring, and publishing plugins.
+- [Reference](docs/reference.md): every command and flag, every file csaw reads or writes, where each kind of file lands, and the JSON, error codes, and exit statuses a script can rely on.
 - [Audit JSON](docs/reference/audit-json.md): the machine-readable audit contract.
 
 ## Compared with plugin marketplaces and package managers
@@ -182,6 +209,7 @@ What you can rely on, each point covered by tests:
 - **Nothing leaves your machine through it.** No telemetry, no update check, no account. The binary has no HTTP client: your own `git` does the fetching with your credentials, and csaw keeps none.
 - **It can be stopped, and run from many places.** A mount or unmount that is stopped part-way is finished by running it again. Commands in one repository take turns, so agents in separate worktrees can run csaw at the same moment.
 - **A project can say no.** `.csaw/policy.yml` names the repositories and kinds of context a project allows. `csaw sync` refuses a lock that breaks it, and CI checks the lock with no access to the sources.
+- **Nothing is decided while you are away.** A run with nobody to answer never registers a source or moves a file of yours unless the flag for it is on the command line, and the session-start hook mounts only from sources you registered yourself.
 
 [SECURITY.md](SECURITY.md) has the full list, what csaw leaves to you, and how to report a vulnerability.
 

@@ -35,17 +35,28 @@ type Result struct {
 // in it and not yet committed. The same bytes are left as they are and
 // reported as Unchanged; different ones stop the fork.
 func Fork(qualifiedPath string, into string, catalog []sources.CatalogSource, protectedPaths map[string]bool) (Result, error) {
-	return forkFile(qualifiedPath, into, catalog, protectedPaths, nil, false)
+	return forkFile(qualifiedPath, into, catalog, protectedPaths, nil, false, false)
+}
+
+// Check is Fork without the write: it answers whether the fork would go
+// through, and what it would write where.
+func Check(qualifiedPath string, into string, catalog []sources.CatalogSource, protectedPaths map[string]bool) (Result, error) {
+	return forkFile(qualifiedPath, into, catalog, protectedPaths, nil, false, true)
+}
+
+// CheckContent is ForkContent without the write.
+func CheckContent(qualifiedPath string, into string, catalog []sources.CatalogSource, protectedPaths map[string]bool, content []byte) (Result, error) {
+	return forkFile(qualifiedPath, into, catalog, protectedPaths, content, true, true)
 }
 
 // ForkContent is Fork with the file's bytes given rather than read from the
 // source: the copy mounted in a project, with the edits made to it there.
 // The source need not hold the file any more, or be registered.
 func ForkContent(qualifiedPath string, into string, catalog []sources.CatalogSource, protectedPaths map[string]bool, content []byte) (Result, error) {
-	return forkFile(qualifiedPath, into, catalog, protectedPaths, content, true)
+	return forkFile(qualifiedPath, into, catalog, protectedPaths, content, true, false)
 }
 
-func forkFile(qualifiedPath string, into string, catalog []sources.CatalogSource, protectedPaths map[string]bool, given []byte, mounted bool) (Result, error) {
+func forkFile(qualifiedPath string, into string, catalog []sources.CatalogSource, protectedPaths map[string]bool, given []byte, mounted bool, checkOnly bool) (Result, error) {
 	parts := strings.SplitN(qualifiedPath, "/", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return Result{}, fmt.Errorf("invalid qualified path %q: expected source/path", qualifiedPath)
@@ -122,6 +133,9 @@ func forkFile(qualifiedPath string, into string, catalog []sources.CatalogSource
 		return Result{}, fmt.Errorf("source %q already has %s, and it is not the same file. csaw fork does not write over a file of yours: compare it with %s, and if you want this one in its place remove %s and fork again", into, relativePath, qualifiedPath, intoPath)
 	case !errors.Is(err, os.ErrNotExist):
 		return Result{}, fmt.Errorf("source %q has something at %s that csaw will not write over: %w", into, relativePath, err)
+	}
+	if checkOnly {
+		return result, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(intoPath), 0o755); err != nil {
 		return Result{}, err

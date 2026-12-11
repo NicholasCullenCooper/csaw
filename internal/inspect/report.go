@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 
+	"github.com/NicholasCullenCooper/csaw/internal/budget"
 	"github.com/NicholasCullenCooper/csaw/internal/drift"
 	"github.com/NicholasCullenCooper/csaw/internal/linkmode"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
@@ -53,6 +54,11 @@ type Report struct {
 	Files       []FileReport   `json:"files"`
 	Summary     Counts         `json:"summary"`
 	Lock        LockReport     `json:"lock"`
+	// Budget is how much context the mount asks an agent to read, by
+	// csaw's fixed estimate. With nothing mounted and a lock in the
+	// project, it is the budget of what csaw sync would mount. Absent
+	// when there is neither.
+	Budget *budget.Report `json:"budget,omitempty"`
 }
 
 type SourceReport struct {
@@ -138,6 +144,9 @@ type LockReport struct {
 	// State is one of the Lock* constants.
 	State       string   `json:"state"`
 	Differences []string `json:"differences,omitempty"`
+	// Digest is one value that stands for everything the lock commits the
+	// project to; csaw lock digest prints the same.
+	Digest string `json:"digest,omitempty"`
 }
 
 // Settled reports whether a committed lock decides what belongs in the
@@ -350,20 +359,28 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 	if err != nil {
 		return Report{}, err
 	}
+	var current lock.File
+	if len(state.Entries) > 0 {
+		current, err = lock.FromStateToCompare(state, infos)
+		if err != nil {
+			return Report{}, err
+		}
+		context := budget.OfMount(projectRoot, current)
+		report.Budget = &context
+	}
 	if !found {
 		return report, nil
 	}
 	report.Lock.Present = true
+	report.Lock.Digest = lock.Digest(locked)
 	if tracked, err := lock.Tracked(ctx, manager.Git, projectRoot); err == nil {
 		report.Lock.Committed = tracked
 	}
 	if len(state.Entries) == 0 {
 		report.Lock.State = LockUnmounted
+		context := budget.Of(locked)
+		report.Budget = &context
 		return report, nil
-	}
-	current, err := lock.FromStateToCompare(state, infos)
-	if err != nil {
-		return Report{}, err
 	}
 	if diffs := lock.Diff(locked, current); len(diffs) > 0 {
 		report.Lock.State = LockDiffers

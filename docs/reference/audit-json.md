@@ -7,7 +7,7 @@ csaw audit --strict --json          # the context mounted on this machine
 csaw audit --lock --strict --json   # .csaw/lock.yml alone: no mount, no sources, no network
 ```
 
-Default mode exits nonzero when any finding has severity `error`. `--strict` also exits nonzero when any finding has severity `warn`.
+Default mode exits with status 4 when any finding has severity `error`. `--strict` also exits 4 when any finding has severity `warn`. (Up to v0.11.0 the status was 1.) The report is printed either way, as the one document on standard output.
 
 ## Report Shape
 
@@ -17,7 +17,10 @@ Default mode exits nonzero when any finding has severity `error`. `--strict` als
   "subject": "mount",
   "policy_path": "/path/to/project/.csaw/policy.yml",
   "policy_found": true,
+  "org_policies": ["/etc/csaw/policy.yml"],
   "mounted": 3,
+  "lock_digest": "sha256:5c96c688…",
+  "budget": { "estimate": "bytes/4", "files": 4, "bytes": 4767, "tokens": 1193, "always_tokens": 108, "by_kind": [], "unsized": 0 },
   "findings": [
     {
       "id": "source.required.present",
@@ -36,7 +39,10 @@ Default mode exits nonzero when any finding has severity `error`. `--strict` als
 | `policy_path` | string | Absolute path to `.csaw/policy.yml` or `.csaw/policy.yaml`. Omitted when no policy is found. |
 | `policy_found` | boolean | Whether a project policy was loaded. |
 | `policy_given` | boolean | Present and `true` when the policy was named with `--policy` and read in place of the project's own; `policy_path` is then that file. |
+| `org_policies` | array | The organization policy files that were checked as well as the project's: the machine's own and the one `CSAW_ORG_POLICY` names. Omitted when there is none. |
 | `mounted` | number | Count of mounted entries inspected. With `--lock`, the number of entries in the lock. |
+| `lock_digest` | string | The digest of `.csaw/lock.yml`, as `csaw lock digest` prints it. Omitted when there is no lock. |
+| `budget` | object | The context budget of what was audited: `estimate` (the rule, `bytes/4`), `files`, `bytes`, `tokens`, `always_tokens` (instructions and rules, read at the start of every session), `by_kind`, and `unsized` (files with no size on record, which are in none of the numbers). See the [reference](../reference.md#context-budget). Omitted when nothing is mounted and there is no lock. |
 | `findings` | array | Ordered findings produced by mount health, lock, and policy checks. |
 
 ## Finding Shape
@@ -60,6 +66,7 @@ Default mode exits nonzero when any finding has severity `error`. `--strict` als
 | `kind` | string | Artifact kind when the finding is kind-specific: `instruction`, `rule`, `agent`, `skill`, `hook`, `mcp`, or `ignore`. |
 | `path` | string | Project-relative path when the finding is path-specific. |
 | `detail` | string | Extra diagnostic context. |
+| `policy` | string | `org` when the finding comes from an organization policy. Omitted for the project's own policy and for findings that come from no policy. |
 
 Optional fields are omitted when empty.
 
@@ -67,7 +74,7 @@ Optional fields are omitted when empty.
 
 | ID | Severity | Meaning |
 |---|---|---|
-| `policy.loaded` | `ok` | A project policy was loaded. |
+| `policy.loaded` | `ok` | A project policy was loaded. Reported once more for each organization policy, with `"policy": "org"` and the file as `path`. |
 | `policy.missing` | `warn` | No `.csaw/policy.yml` or `.csaw/policy.yaml` was found. |
 | `policy.empty` | `warn` | A policy was loaded and sets no rules: every list is empty and `require_lock` is off, as in the file `csaw audit --init` writes. Nothing is checked against it. |
 | `policy.unknown_key` | `warn` | The policy has a top-level key csaw does not check, usually a misspelling or a key from a newer csaw. `detail` lists the known keys. |
@@ -82,6 +89,13 @@ Optional fields are omitted when empty.
 | `lock.match` | `ok` | The mounted files, the tools they were written for, and the source commits they came from match `.csaw/lock.yml`. |
 | `lock.mismatch` | `error` | The mounted context differs from `.csaw/lock.yml`; `detail` lists each difference. |
 | `lock.loaded` | `ok` | With `--lock`: the lock was read. The message gives its file and source counts. |
+| `lock.digest.match` | `ok` | `--expect-digest` was given and the lock has that digest. |
+| `lock.digest.mismatch` | `error` | `--expect-digest` was given and the lock has another digest, or there is no lock. `detail` gives both values. |
+| `budget.within` | `ok` | The policy sets `max_context_tokens` and the context is within it. With `--lock` the sizes are the ones the lock records, and nothing is read to check them; `csaw sync` and `csaw verify` hold them to the files, and stop at a lock that records another size for a file than its content has. |
+| `budget.exceeded` | `error` | The context is over `max_context_tokens`. `detail` gives the tokens by kind, largest first. |
+| `budget.always.within` | `ok` | The policy sets `max_always_tokens` and the instructions and rules are within it. |
+| `budget.always.exceeded` | `error` | The instructions and rules are over `max_always_tokens`. |
+| `budget.unknown` | `error` | The policy sets a limit and the size of some files is not on record, so the limit cannot be checked: a lock written by v0.11.0 or earlier, audited with `--lock`. `csaw update`, where that lock's context is mounted, writes the sizes into it. |
 | `lock.invalid` | `error` | The lock holds a value `csaw sync` refuses to act on: a source name that is not a plain name, a `ref_resolved` that is not a full commit id, a URL or ref that begins with a dash, a password in a URL, a path that leaves its directory, or a source no file comes from. `detail` says which. csaw never writes such a lock, so this means it was edited by hand. |
 | `lock.tools_missing` | `warn` | A committed lock does not record which tools it was written for, so `csaw sync` cannot reproduce it. It was written by an earlier csaw. |
 | `lock.source.no_url` | `warn` | A committed lock uses a source with no remote URL, which other machines cannot fetch. |
@@ -190,6 +204,30 @@ require_lock: true
 ```
 
 When git cannot say whether the lock is committed, the audit warns with `lock.tracking_unknown` instead of passing over the check.
+
+`max_context_tokens` and `max_always_tokens` cap the context budget: everything mounted, and the part read at the start of every session (instructions and rules). The count is csaw's fixed estimate, a token for every four bytes, rounded up for each file, with a file mounted for two tools counted once:
+
+```yaml
+max_context_tokens: 20000
+max_always_tokens: 4000
+```
+
+## Organization Policy
+
+A policy in the same format, kept where a project cannot write it, is checked as well as the project's own:
+
+- `/etc/csaw/policy.yml` (on Windows, `%ProgramData%\csaw\policy.yml`), when it exists;
+- the file the `CSAW_ORG_POLICY` variable names, when it is set. It is read as well as the file above, and a file that is named and cannot be read stops the audit.
+
+Each policy is checked on its own and every finding is kept, so what either forbids is forbidden: a project's policy adds to the organization's and takes nothing away. `--policy <file>` stands in for the project's own policy only. Findings from an organization policy carry `"policy": "org"`, and the files are listed in `org_policies`.
+
+## Expected Digest
+
+`--expect-digest <digest>` adds one check: that `.csaw/lock.yml` has the digest given, with or without `sha256:` in front. The value comes from `csaw lock digest`, kept somewhere a pull request cannot write. A pull request can change the lock and the policy together; it cannot change that value.
+
+```bash
+csaw audit --lock --strict --expect-digest "$APPROVED_DIGEST"
+```
 
 A top-level key that is none of the above is reported as `policy.unknown_key` and otherwise ignored.
 

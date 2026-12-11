@@ -125,6 +125,7 @@ func addMountFlags(cmd *cobra.Command, options *mountRunOptions, includeProfile 
 	cmd.Flags().StringVar(&options.modeFlag, "mode", "", "mount mode: copy (default) or symlink; overrides config mount_mode")
 	cmd.Flags().BoolVar(&options.frozen, "frozen", false, "refuse to mount anything that differs from .csaw/lock.yml")
 	cmd.Flags().StringSliceVar(&options.kindsFlag, "kind", nil, "filter by kind: instructions, rules, agents, skills, hooks, mcp, ignore (repeatable)")
+	addDryRunFlag(cmd)
 }
 
 // configToolsNote says which names in config.yml's tools setting csaw
@@ -160,20 +161,25 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	// mount would be made for some other set of tools.
 	flagTools, unknownTools := mount.SplitToolNames(options.toolsFlag)
 	if len(unknownTools) > 0 {
-		return fmt.Errorf("--tools: %s; the tools are %s", mount.DescribeUnknownTools(unknownTools), strings.Join(mount.AllToolNames(), ", "))
+		return usageError(fmt.Errorf("--tools: %s; the tools are %s", mount.DescribeUnknownTools(unknownTools), strings.Join(mount.AllToolNames(), ", ")))
 	}
 	// The flag given and naming no tool, as a script with an empty
 	// variable gives it, is not a request for the configured tools.
 	if flag := cmd.Flags().Lookup("tools"); flag != nil && flag.Changed && len(flagTools) == 0 {
-		return fmt.Errorf("--tools names no tool; the tools are %s. Leave the flag out to mount for the configured ones", strings.Join(mount.AllToolNames(), ", "))
+		return usageError(fmt.Errorf("--tools names no tool; the tools are %s. Leave the flag out to mount for the configured ones", strings.Join(mount.AllToolNames(), ", ")))
 	}
 	options.toolsFlag = flagTools
 
-	release, err := holdMounts(cmd, projectRoot)
-	if err != nil {
-		return err
+	// A dry run changes nothing, git's exclude file included, so it does
+	// not take the hold that tidies that file.
+	dry := isDryRun(cmd)
+	if !dry {
+		release, err := holdMounts(cmd, projectRoot)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	defer release()
 	if err := refuseNewerLock(projectRoot); err != nil {
 		return err
 	}
@@ -199,9 +205,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		}
 		if len(cfg.Sources) == 0 {
 			if !isInteractive() {
-				return errors.New("no sources configured; run: csaw source add <name> <url>")
+				return coded("source.none", errors.New("no sources configured; run: csaw source add <name> <url>"))
 			}
-			fmt.Println(tui.ResultPanel("welcome to csaw", []string{
+			fmt.Fprintln(cmd.OutOrStdout(), tui.ResultPanel("welcome to csaw", []string{
 				output.Faint("No sources configured yet. Get started:"),
 			}, []string{
 				tui.HintLine("Create a source:", "csaw init ~/my-ai-config"),
@@ -269,15 +275,17 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 			}
 		}
 	} else {
-		entries, err = collectMountEntries(manager, paths, selection)
+		// A dry run reads the sources as they stand: a mount would first
+		// fetch a pinned source's ref, and that is a change.
+		entries, err = collectEntries(manager, paths, selection, dry)
 		if err != nil {
 			return err
 		}
 		if len(entries) == 0 {
 			if name := profileGivenAsPath(manager, paths, selection); name != "" {
-				return fmt.Errorf("no source files matched %s: csaw mount reads an argument as a path or pattern in a source, and %s is the name of a profile. csaw use %s mounts it in place of what is mounted; csaw mount --profile %s --keep adds it", name, name, name, name)
+				return coded("mount.nothing_matched", fmt.Errorf("no source files matched %s: csaw mount reads an argument as a path or pattern in a source, and %s is the name of a profile. csaw use %s mounts it in place of what is mounted; csaw mount --profile %s --keep adds it", name, name, name, name))
 			}
-			return errors.New("no source files matched the requested mount selection; check the source, profile, path, or kind filter")
+			return coded("mount.nothing_matched", errors.New("no source files matched the requested mount selection; check the source, profile, path, or kind filter"))
 		}
 	}
 
@@ -294,7 +302,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		}
 	}
 
-	if len(configuredTools) == 0 && isInteractive() {
+	if len(configuredTools) == 0 && isInteractive() && !dry {
 		detected := mount.ResolveTools(projectRoot, nil)
 		hasRealTools := false
 		for _, d := range detected {
@@ -329,6 +337,15 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		if locked, ok := committedLockTools(manager, projectRoot); ok && !sameTools(locked, tools) {
 			tools = locked
 			output.Infof("writing for the tools in the committed lock (%s); pass --tools to change them", strings.Join(mount.ToolNames(tools), ", "))
+		} else if !ok && options.keep {
+			// Adding to a mount writes for the tools that mount was made
+			// for. Detecting them again would not see them: the folders
+			// csaw itself made do not count as a tool in use.
+			if state, err := workspace.ReadMountState(projectRoot); err == nil && len(state.Entries) > 0 {
+				if mounted, err := mount.ToolsByName(state.Tools); err == nil && len(mounted) > 0 && !sameTools(mounted, tools) {
+					tools = mounted
+				}
+			}
 		}
 	}
 	if !options.restore {
@@ -347,8 +364,11 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 
 	if options.frozen {
 		if err := checkFrozen(manager, paths, projectRoot, entries, mode); err != nil {
-			return err
+			return findingsError("mount.frozen", err)
 		}
+	}
+	if dry {
+		return showMountPlan(cmd, projectRoot, entries, mountPlanOptions{replace: !options.keep, force: options.forceAll, skip: options.skipConflicts}, true)
 	}
 
 	// Auto-unmount previous mount unless --keep is set. Preflight first so
@@ -422,6 +442,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		return err
 	}
 	writeLock(manager, paths, projectRoot, displayState)
+	setMountResult(projectRoot, result, append(keptEdits, result.KeptModified...))
 
 	if line := nothingNewLine(result); line != "" {
 		output.Infof("%s", line)
@@ -468,7 +489,9 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		tui.HintLine("Unmount:", "csaw unmount"),
 	}
 
-	fmt.Println(tui.MountPanel(displayFiles, sourceNames, stats, hints))
+	if !wantsJSON(cmd) {
+		fmt.Fprintln(cmd.OutOrStdout(), tui.MountPanel(displayFiles, sourceNames, stats, hints))
+	}
 	reportMountNotes(result)
 	reportHookNotes(projectRoot, result, codexHooksBefore)
 	reportLinkedSkills(projectRoot)
