@@ -154,6 +154,10 @@ type Finding struct {
 	// Policy is "org" for a finding that comes from an organization
 	// policy, and empty for every other.
 	Policy string `json:"policy,omitempty"`
+	// Layer says which organization policy that is: its place in
+	// Report.OrgPolicies, counted from 1, and 0 for every other finding.
+	// It is for csaw's own commands and is not part of the JSON.
+	Layer int `json:"-"`
 }
 
 type Report struct {

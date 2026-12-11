@@ -34,7 +34,7 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 | `internal/registry` | `csaw init`, presets, `--adopt` |
 | `internal/linkmode` | Symlink and hardlink handling for symlink mode |
 | `internal/inspect` | The report behind `csaw status` and `csaw check` (`BuildReport`), and rendering |
-| `internal/report` | The page `csaw report` writes: what status, audit, and the catalog give, turned into what the page shows (`Build`), local paths taken out (`scrub.go`), the fix for each finding (`fix.go`), the flow drawing (`flow.go`), the embedded template, style, and script with the policy that names them (`Render`), and the system's opener (`Open`) |
+| `internal/report` | The page `csaw report` writes: what status, audit, and the catalog give, turned into what the page shows (`Build`), local paths taken out (`scrub.go`), the fix for each finding (`fix.go`), the flow drawing (`flow.go`), what `csaw lock diff` found between two locks (`changes.go`), each policy's rules read off the audit's findings (`policy.go`), the embedded template, style, and script with the policy that names them (`Render`), and the system's opener (`Open`) |
 | `internal/output`, `internal/tui` | Terminal styling and interactive prompts |
 | `internal/docs` | Repository checks run in CI (links in AGENTS.md, exec plan headings, no leaked paths or secrets) |
 | `cmd/tools-gen` | Generates `docs/reference/tool-projection.md` from `tool-projection.json` and the Go registry |

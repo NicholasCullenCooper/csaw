@@ -15,6 +15,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/audit"
 	"github.com/NicholasCullenCooper/csaw/internal/budget"
 	"github.com/NicholasCullenCooper/csaw/internal/catalog"
+	"github.com/NicholasCullenCooper/csaw/internal/git"
 	"github.com/NicholasCullenCooper/csaw/internal/inspect"
 	"github.com/NicholasCullenCooper/csaw/internal/lock"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
@@ -43,20 +44,25 @@ type reportResult struct {
 	Bytes int `json:"bytes"`
 	// Opened is true when csaw handed the page to the browser.
 	Opened bool `json:"opened"`
+	// ComparedWith is what the page counts the lock's changes from: the
+	// revision --compare names, or HEAD.
+	ComparedWith string `json:"compared_with"`
 }
 
 func newReportCommand() *cobra.Command {
 	var outPath string
 	var noOpen bool
+	var compare string
 
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "Write one HTML page that shows this project's context, and open it",
 		Long: `Write a page that shows this project's AI context, and open it in the
-browser: whether the mount matches the lock, how much context there is and
-of what kind, which source each file comes from and which tool reads it,
-what csaw audit found and the command that fixes it, every mounted file, and
-what the sources hold that is not mounted here.
+browser: whether the mount matches the lock, what changed in the lock, how
+much context there is and of what kind, which source each file comes from
+and which tool reads it, each rule of the policy and whether the project
+meets it, what csaw audit found and the command that fixes it, every mounted
+file, and what the sources hold that is not mounted here.
 
 The page is one HTML file. It loads nothing from anywhere, so it reads the
 same offline, attached to a CI run, or sent to someone, and it does not say
@@ -68,6 +74,12 @@ goes under csaw's home, one file a project, written over on each run:
   csaw report                       # write the page and open it
   csaw report --out context.html    # write it where you say
   csaw report --no-open             # write it and leave the browser alone
+
+What changed in the lock is what csaw lock diff says: by default the lock in
+the working tree against the one last committed. --compare counts from
+another revision, so a reviewer sees what a pull request does:
+
+  csaw report --compare origin/main # what this branch changes, against main
 
 The browser is opened only for a person at a terminal: never with --json,
 in CI, or when csaw's input is not a terminal.
@@ -93,7 +105,7 @@ csaw audit --json, whose fields are stable; what is inside the page is not.`,
 			if err != nil {
 				return err
 			}
-			inputs, err := reportInputs(context.Background(), projectRoot, paths, manager)
+			inputs, err := reportInputs(context.Background(), projectRoot, paths, manager, compare)
 			if err != nil {
 				return err
 			}
@@ -111,7 +123,7 @@ csaw audit --json, whose fields are stable; what is inside the page is not.`,
 				return err
 			}
 
-			result := reportResult{Report: target, Bytes: len(page)}
+			result := reportResult{Report: target, Bytes: len(page), ComparedWith: comparedWith(compare)}
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "%s wrote %s (%d bytes)\n", output.SymbolOK, target, len(page))
 			switch {
@@ -134,7 +146,56 @@ csaw audit --json, whose fields are stable; what is inside the page is not.`,
 
 	cmd.Flags().StringVarP(&outPath, "out", "o", "", "the file to write (default: one file for this project under csaw's home)")
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "write the page and do not open it in the browser")
+	cmd.Flags().StringVar(&compare, "compare", "", "count the lock's changes from this revision: a branch, a tag or a commit (default: the last commit)")
 	return cmd
+}
+
+// comparedWith names what a page counts the lock's changes from: the
+// revision --compare gave, or the last commit.
+func comparedWith(compare string) string {
+	if compare == "" {
+		return "HEAD"
+	}
+	return compare
+}
+
+// reportLockChanges asks csaw lock diff's own comparison what the lock in
+// the working tree changes against the lock at compare, or against the one
+// last committed when compare is empty. A revision that was named and that
+// git does not know is the caller's mistake, as it is for csaw lock diff.
+// The comparison with the last commit was not asked for by name, so there
+// a lock that cannot be read becomes something the page says, not a
+// reason to write no page.
+func reportLockChanges(ctx context.Context, projectRoot string, compare string) (report.LockDiff, error) {
+	changes := report.LockDiff{From: comparedWith(compare), To: "the working tree", Default: compare == ""}
+	diff, before, after, err := compareLocks(projectRoot, changes.From, "", changes.Default)
+	if err != nil {
+		if !changes.Default {
+			return changes, err
+		}
+		changes.Unreadable = err.Error()
+		return changes, nil
+	}
+	changes.From, changes.To = diff.From, diff.To
+	changes.FromFile = before.isFile
+	changes.BeforeFound, changes.AfterFound = before.found, after.found
+	changes.Changes = diff.Changes
+	changes.DigestBefore, changes.DigestAfter = diff.DigestBefore, diff.DigestAfter
+	changes.BudgetBefore, changes.BudgetAfter = diff.BudgetBefore, diff.BudgetAfter
+	changes.BudgetWords = budgetChange(diff.BudgetBefore, diff.BudgetAfter)
+	changes.Files, changes.Sources = len(after.file.Entries), len(after.file.Sources)
+
+	// With no lock to start from and no revision named, say why: the
+	// project is not in git, or nothing is committed in it yet.
+	if changes.Default && !before.found {
+		g := git.ExecGit{}
+		if _, err := g.Run(ctx, projectRoot, "rev-parse", "--git-dir"); err != nil {
+			changes.NoGit = true
+		} else if _, err := g.Run(ctx, projectRoot, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
+			changes.NoCommit = true
+		}
+	}
+	return changes, nil
 }
 
 // reportPath is the file a page is written to: the one --out names, or the
@@ -181,7 +242,7 @@ func reportFileName(projectRoot string) string {
 
 // reportInputs gathers what a page is built from, by calling what csaw
 // status, csaw audit and csaw find call. It reads and changes nothing.
-func reportInputs(ctx context.Context, projectRoot string, paths runtime.Paths, manager sources.Manager) (report.Inputs, error) {
+func reportInputs(ctx context.Context, projectRoot string, paths runtime.Paths, manager sources.Manager, compare string) (report.Inputs, error) {
 	inputs := report.Inputs{
 		ProjectRoot: projectRoot,
 		CsawHome:    paths.Root,
@@ -203,6 +264,12 @@ func reportInputs(ctx context.Context, projectRoot string, paths runtime.Paths, 
 		return inputs, err
 	}
 	if inputs.Policy, _, _, err = audit.LoadPolicy(projectRoot); err != nil {
+		return inputs, err
+	}
+	if inputs.OrgPolicies, err = audit.OrgPolicies(); err != nil {
+		return inputs, err
+	}
+	if inputs.LockChanges, err = reportLockChanges(ctx, projectRoot, compare); err != nil {
 		return inputs, err
 	}
 
@@ -260,6 +327,22 @@ func reportInputs(ctx context.Context, projectRoot string, paths runtime.Paths, 
 	for _, source := range inputs.Status.Sources {
 		if sources.IsLocalURL(source.URL) {
 			local(source.URL)
+		}
+	}
+	// The lock that was compared with can name a source by a path that no
+	// lock or source here names any more.
+	for _, source := range inputs.LockChanges.Changes.Sources {
+		for _, url := range []string{source.URL, source.URLBefore} {
+			if sources.IsLocalURL(url) {
+				local(url)
+			}
+		}
+	}
+	// A lock file that was compared with is somewhere on this machine.
+	if inputs.LockChanges.FromFile {
+		local(inputs.LockChanges.From)
+		if full, err := filepath.Abs(inputs.LockChanges.From); err == nil {
+			local(full)
 		}
 	}
 	return inputs, nil

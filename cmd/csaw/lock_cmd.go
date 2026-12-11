@@ -163,30 +163,11 @@ added.`,
 				to = args[1]
 			}
 
-			before, fromLabel, err := lockAt(projectRoot, from, len(args) == 0)
+			report, before, after, err := compareLocks(projectRoot, from, to, len(args) == 0)
 			if err != nil {
 				return err
 			}
-			after, toLabel, err := lockAt(projectRoot, to, false)
-			if err != nil {
-				return err
-			}
-
-			changes := lock.Compare(before.file, after.file)
-			report := lockDiffReport{From: fromLabel, To: toLabel, Same: changes.Empty(), Words: changes.Words(), Changes: changes}
-			if report.Words == nil {
-				report.Words = []string{}
-			}
-			if before.found {
-				report.DigestBefore = lock.Digest(before.file)
-				context := budget.Of(before.file)
-				report.BudgetBefore = &context
-			}
-			if after.found {
-				report.DigestAfter = lock.Digest(after.file)
-				context := budget.Of(after.file)
-				report.BudgetAfter = &context
-			}
+			fromLabel, toLabel, changes := report.From, report.To, report.Changes
 			if wantsJSON(cmd) {
 				return emitJSON(cmd, report)
 			}
@@ -224,6 +205,41 @@ added.`,
 	return cmd
 }
 
+// compareLocks works out what csaw lock diff reports: what moving a project
+// from the lock named by from to the lock named by to does. Each name is a
+// git revision, the path of a lock file, or empty for the working tree. It
+// is the one comparison csaw has, and csaw report shows its result on the
+// page. quiet is for the comparison with HEAD that nobody asked for by
+// name: a project with no commit, or none git can read, has an empty lock
+// there and that is not an error.
+func compareLocks(projectRoot string, from string, to string, quiet bool) (lockDiffReport, lockSide, lockSide, error) {
+	before, fromLabel, err := lockAt(projectRoot, from, quiet)
+	if err != nil {
+		return lockDiffReport{}, lockSide{}, lockSide{}, err
+	}
+	after, toLabel, err := lockAt(projectRoot, to, false)
+	if err != nil {
+		return lockDiffReport{}, lockSide{}, lockSide{}, err
+	}
+
+	changes := lock.Compare(before.file, after.file)
+	report := lockDiffReport{From: fromLabel, To: toLabel, Same: changes.Empty(), Words: changes.Words(), Changes: changes}
+	if report.Words == nil {
+		report.Words = []string{}
+	}
+	if before.found {
+		report.DigestBefore = lock.Digest(before.file)
+		context := budget.Of(before.file)
+		report.BudgetBefore = &context
+	}
+	if after.found {
+		report.DigestAfter = lock.Digest(after.file)
+		context := budget.Of(after.file)
+		report.BudgetAfter = &context
+	}
+	return report, before, after, nil
+}
+
 // budgetChange says how the context grows or shrinks between two locks.
 func budgetChange(before *budget.Report, after *budget.Report) string {
 	if after == nil {
@@ -249,6 +265,9 @@ func budgetChange(before *budget.Report, after *budget.Report) string {
 type lockSide struct {
 	file  lock.File
 	found bool
+	// isFile is true when the lock was read from a file named on the
+	// command line, not from git or the working tree.
+	isFile bool
 }
 
 // lockAt reads the lock at a git revision, from a file, or (for an empty
@@ -269,7 +288,7 @@ func lockAt(projectRoot string, name string, quiet bool) (lockSide, string, erro
 		if err != nil {
 			return lockSide{}, "", fmt.Errorf("%s: %w", name, err)
 		}
-		return lockSide{file: locked, found: true}, name, nil
+		return lockSide{file: locked, found: true, isFile: true}, name, nil
 	}
 	// A name that starts with a dash would be read by git as an option.
 	if strings.HasPrefix(name, "-") {

@@ -309,7 +309,7 @@
 
   var opened = [];
   window.addEventListener("beforeprint", function () {
-    opened = all("details.group:not([open]), details.passed:not([open])");
+    opened = all("details.group:not([open]), details.passed:not([open]), details.fold:not([open])");
     opened.forEach(function (fold) { fold.open = true; });
   });
   window.addEventListener("afterprint", function () {

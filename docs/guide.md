@@ -246,18 +246,21 @@ Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` 
 csaw report                      # write the page and open it
 csaw report --out context.html   # write it where you say
 csaw report --no-open            # write it and leave the browser alone
+csaw report --compare origin/main   # count the lock's changes from main, to review a pull request
 ```
 
 The page reads from the top down:
 
 1. **The verdict.** Whether the mount matches the lock, the lock's digest, the tools and profiles, and how many files are fine, behind, edited, missing, or broken. A count is a link to those files.
-2. **The context budget.** About how many tokens the mount asks an agent to read, how many of those at the start of every session, a bar split by kind of file, and the limit where a policy sets `max_context_tokens` or `max_always_tokens`.
-3. **Where it comes from.** A drawing from each source, with its commit, through the kinds of file, to the tools that read them. A band is as thick as its tokens. Point at a source, a kind, or a tool to follow it; click a source or a kind to list its files.
-4. **Findings.** What `csaw audit` found, errors first, each with the command that fixes it where there is one and a button that copies it.
-5. **Files.** Every mounted file with its source, kind, size, and state. Search by any of them, filter, sort by a column, and open a file for its hash, its path in the source, the commit, and how it is mounted.
-6. **Not mounted here.** What your registered sources hold that this project does not mount, skills first, each with its description, its size, and the command that mounts it.
+2. **What changed in the lock.** What `csaw lock diff` says, drawn: the sources that moved and the commits they moved between, the files that came, went, or changed, the context before and after, and the lock's digest before and after. It counts from the last commit, so it shows what you have not committed yet; `--compare <revision>` counts from a branch, a tag, or a commit instead. When nothing changed, or there is nothing to compare with, it says which.
+3. **The context budget.** About how many tokens the mount asks an agent to read, how many of those at the start of every session, a bar split by kind of file, and the limit where a policy sets `max_context_tokens` or `max_always_tokens`.
+4. **Where it comes from.** A drawing from each source, with its commit, through the kinds of file, to the tools that read them. A band is as thick as its tokens. Point at a source, a kind, or a tool to follow it; click a source or a kind to list its files.
+5. **Policy.** Each rule the project is held to, from its own `.csaw/policy.yml` and from each organization policy: what the rule says, which policy set it, and whether the project meets it. A rule that is not met links to its finding. Where both set a limit, the tighter one is marked as the limit in force. A project with no policy is shown what one can say and the command that starts one.
+6. **Findings.** What `csaw audit` found, errors first, each with the command that fixes it where there is one and a button that copies it.
+7. **Files.** Every mounted file with its source, kind, size, and state. Search by any of them, filter, sort by a column, and open a file for its hash, its path in the source, the commit, and how it is mounted.
+8. **Not mounted here.** What your registered sources hold that this project does not mount, skills first, each with its description, its size, and the command that mounts it.
 
-The page is one file that loads nothing, so it reads the same offline, as an artifact of a CI run, or sent to a teammate. It does not say where things are on your machine: the project appears by its folder's name, and a path on your machine by a stand-in such as `~` or `<a local folder>`. It does show the names of your sources, their URLs and commits, the paths of the mounted files, and the descriptions of skills you have not mounted, so send it where you would send the lock.
+The page is one file that loads nothing, so it reads the same offline, as an artifact of a CI run, or sent to a teammate. It does not say where things are on your machine: the project appears by its folder's name, and a path on your machine by a stand-in such as `~` or `<a local folder>`. It does show the names of your sources, their URLs and commits, the paths of the mounted files, the rules of your policies, and the descriptions of skills you have not mounted, so send it where you would send the lock.
 
 `csaw report` reads the project and changes nothing in it. Without `--out` the page goes under `~/.csaw/reports/`, one file for each project, written over on each run. The browser is opened only when a person is at a terminal: in CI, in an agent's shell, or with `--json`, the page is written and the command says where. In a pipeline, write it and keep it with the run:
 
@@ -265,6 +268,14 @@ The page is one file that loads nothing, so it reads the same offline, as an art
 - run: csaw report --no-open --out context.html
 # then upload context.html with your CI system's artifact step
 ```
+
+For a pull request, count from the branch it will merge into, so whoever reviews it sees what it does to the context without reading the lock's hashes:
+
+```yaml
+- run: csaw report --no-open --compare origin/main --out context.html
+```
+
+The checkout has to hold that branch: a shallow clone of the pull request alone does not, and then `--compare` stops with a usage error, as `csaw lock diff origin/main` would.
 
 The page follows your system's light or dark setting, prints on paper in light, and works by keyboard and with scripts turned off; the script adds the search, the filters, and the copy buttons. It is for reading. A script that wants the numbers should read `csaw status --json` and `csaw audit --json`; what is inside the page can change from one release to the next.
 
@@ -382,7 +393,7 @@ csaw lock diff origin/main   # what this branch's change to the lock does, in wo
 csaw lock digest             # one value that stands for everything the lock mounts
 ```
 
-`csaw lock diff` is for reviewing a change to the lock. Where `git diff` shows hashes, it names the sources that move and the commits they move between, the files that come, go, and change, and how much the context grows. The digest changes only when what is mounted changes, so it is the value to write down when a lock is approved; [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts) shows how a project is held to it.
+`csaw lock diff` is for reviewing a change to the lock. Where `git diff` shows hashes, it names the sources that move and the commits they move between, the files that come, go, and change, and how much the context grows. `csaw report --compare origin/main` shows the same on [a page](#see-a-projects-context-as-a-page). The digest changes only when what is mounted changes, so it is the value to write down when a lock is approved; [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts) shows how a project is held to it.
 
 Until you commit it, the lock is private like the mounted files: git doesn't see it, and `csaw unmount` deletes it. It is still useful on your own: `csaw audit` compares the mount against it, and `csaw use <profile> --frozen` refuses to mount anything that differs from it and names each difference.
 

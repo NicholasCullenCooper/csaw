@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -345,5 +346,59 @@ func TestLimitsForFailsOnAPolicyItCannotRead(t *testing.T) {
 	t.Setenv(OrgPolicyEnv, filepath.Join(t.TempDir(), "gone.yml"))
 	if _, err := LimitsFor(t.TempDir()); err == nil {
 		t.Fatal("LimitsFor went on without the organization policy it was told to read")
+	}
+}
+
+// A finding says which organization policy made it, for a reader that lists
+// each policy's rules, and the JSON of an audit does not: it only grows.
+func TestFindingsKnowTheirOrganizationPolicyAndTheJSONDoesNotSay(t *testing.T) {
+	projectRoot := t.TempDir()
+	writeLockFor(t, projectRoot, lockWithSizes())
+	writePolicyFile(t, filepath.Join(projectRoot, ".csaw", "policy.yml"), "blocked_kinds: [hooks]\n")
+	system := filepath.Join(t.TempDir(), "system.yml")
+	writePolicyFile(t, system, "blocked_kinds: [skills]\n")
+	named := filepath.Join(t.TempDir(), "named.yml")
+	writePolicyFile(t, named, "blocked_paths: [AGENTS.md]\nmax_context_tokens: 100\n")
+
+	SystemPolicyPath = system
+	t.Cleanup(func() { SystemPolicyPath = "" })
+	t.Setenv(OrgPolicyEnv, named)
+
+	policies, err := OrgPolicies()
+	if err != nil {
+		t.Fatalf("OrgPolicies: %v", err)
+	}
+	if len(policies) != 2 || policies[0].Path != system || policies[0].FromEnv || policies[1].Path != named || !policies[1].FromEnv {
+		t.Fatalf("OrgPolicies = %+v, want the machine's and then the one the environment names", policies)
+	}
+	if len(policies[0].Policy.BlockedKinds) != 1 || len(policies[1].Policy.BlockedPaths) != 1 || policies[1].Policy.MaxContextTokens != 100 {
+		t.Fatalf("OrgPolicies read %+v", policies)
+	}
+
+	report, err := RunLock(projectRoot)
+	if err != nil {
+		t.Fatalf("RunLock: %v", err)
+	}
+	layers := map[string]int{}
+	for _, finding := range report.Findings {
+		if (finding.Policy == PolicyOrg) != (finding.Layer > 0) {
+			t.Errorf("%s: policy %q and layer %d disagree", finding.ID, finding.Policy, finding.Layer)
+		}
+		if finding.Layer > 0 {
+			layers[finding.ID] = finding.Layer
+		}
+	}
+	for id, want := range map[string]int{"kind.blocked.active": 1, "path.blocked.active": 2, "budget.exceeded": 2} {
+		if layers[id] != want {
+			t.Errorf("%s is from organization policy %d, want %d (%v)", id, layers[id], want, layers)
+		}
+	}
+
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(encoded)), `"layer"`) {
+		t.Errorf("the audit's JSON has a layer field:\n%s", encoded)
 	}
 }
