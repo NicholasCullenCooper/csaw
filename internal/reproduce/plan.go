@@ -124,7 +124,7 @@ func Validate(locked lock.File) error {
 		return fmt.Errorf("the lock lists no files, so there is nothing to mount")
 	}
 	if err := lock.Validate(locked); err != nil {
-		return fmt.Errorf("the lock holds a value csaw will not act on: %w. Nothing was fetched or mounted", err)
+		return &lock.InvalidError{Err: fmt.Errorf("the lock holds a value csaw will not act on: %w. Nothing was fetched or mounted", err)}
 	}
 	if len(locked.Tools) == 0 {
 		return fmt.Errorf("the lock does not record which tools it was written for (an earlier csaw wrote it); run csaw use <profile> once to rewrite it")

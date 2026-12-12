@@ -382,6 +382,37 @@ func refuseCheckoutBehindMount(manager sources.Manager, projectRoot string) erro
 	return nil
 }
 
+// withWhatThisMachineHas finishes "all mounted files are already up to
+// date" for a mount that follows a source on a remote. csaw update reads a
+// source's checkout and fetches nothing, so up to date means up to date
+// with that checkout: someone who has not run csaw pull is told so, in
+// place of being left to think the remote has nothing new. A source that
+// is a folder of the user's own has nothing to fetch, and a pinned one
+// stays at its ref, so neither is spoken for.
+func withWhatThisMachineHas(manager sources.Manager, projectRoot string) string {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil {
+		return ""
+	}
+	infos, err := lock.SourceInfos(context.Background(), manager.Git, manager.Paths, projectRoot)
+	if err != nil {
+		return ""
+	}
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return ""
+	}
+	for _, name := range state.UsedSources() {
+		if _, pinned := pinning.Get(pinState, name); pinned {
+			continue
+		}
+		if infos[name].URL != "" {
+			return " with their sources as this machine has them; csaw pull fetches newer versions"
+		}
+	}
+	return ""
+}
+
 // refuseForeignRecord is mount.CheckRecordedSource for one record, for a
 // command that reads the file the record names and has nothing else to ask
 // the sources for. A file that is not there is not read, and is left for

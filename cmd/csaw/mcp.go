@@ -12,6 +12,7 @@ import (
 	"github.com/NicholasCullenCooper/csaw/internal/mount"
 	"github.com/NicholasCullenCooper/csaw/internal/output"
 	"github.com/NicholasCullenCooper/csaw/internal/runtime"
+	"github.com/NicholasCullenCooper/csaw/internal/workspace"
 )
 
 // newMCPCommand wires up `csaw mcp ...` subcommands.
@@ -118,6 +119,9 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 							continue
 						}
 						step := planStep{Action: "remove", Path: filepath.ToSlash(target.ProjectPath), Detail: "the section csaw merged in: " + merged.Summary()}
+						if mcpmerge.HoldsOnlySection(target, projectRoot) {
+							step.Detail += "; nothing else is in the file, so the file goes too"
+						}
 						if merged.Section.Edited && !force {
 							step = planStep{Action: "leave", Path: filepath.ToSlash(target.ProjectPath), Detail: "the section was edited by hand; --force removes it as it is"}
 						}
@@ -126,7 +130,6 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 					showPlan(cmd, steps, map[string]any{"target": target.Name})
 					return nil
 				}
-				setResult(map[string]any{"target": target.Name, "removed": true})
 				return runRemove(cmd, target, projectRoot, stateDir, force)
 			}
 			if force && !apply {
@@ -205,6 +208,13 @@ bearer_token_env_var = "VAR_NAME" for one reached over HTTP.`,
 				return err
 			}
 			output.Successf("wrote %s (%d → %d bytes)", trimProjectPath(res.TargetPath, projectRoot), res.BytesBefore, res.BytesAfter)
+			// A mounted file is hidden from git. This one is the tool's
+			// own settings file, which a project may well commit, so csaw
+			// does not hide it; say so where it has just appeared.
+			path := filepath.ToSlash(target.ProjectPath)
+			if res.Created && !workspace.IsGitIgnored(projectRoot, path) {
+				output.Infof("%s is new, and git shows it: csaw does not hide a tool's own settings file as it hides mounted files. Commit it to share these servers, or keep it out of your commits; csaw mcp sync %s --remove takes it away again", path, target.Name)
+			}
 			return nil
 		},
 	}
@@ -223,9 +233,13 @@ func runRemove(cmd *cobra.Command, target mcpmerge.MergeTarget, projectRoot, sta
 	if res.Edited {
 		output.Warnf("the section had been edited by hand; --force removed it as it was")
 	}
+	setResult(map[string]any{"target": target.Name, "removed": true, "file_removed": res.FileRemoved})
 	output.Successf("removed csaw-managed section from %s (%d → %d bytes)", trimProjectPath(res.TargetPath, projectRoot), res.BytesBefore, res.BytesAfter)
 	for _, name := range res.Removed {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", output.Faint("-"), name)
+	}
+	if res.FileRemoved {
+		output.Infof("nothing else was in %s, so the file was removed", filepath.ToSlash(target.ProjectPath))
 	}
 	return nil
 }

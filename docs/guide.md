@@ -212,7 +212,7 @@ csaw diff AGENTS.md  # how a mounted file differs from its source (- mounted, + 
 | `hooks-missing` | A hook csaw merged was removed | `csaw update` |
 | `missing-source` | The file is no longer in its source, or the source is no longer on this machine | `csaw use <profile>` mounts the profile as it is now, without the file; `csaw unmount <path>` takes out one |
 
-`csaw update` refreshes files that are already mounted and rewrites the lock. Merged hooks count as files here: when the source's `hooks/hooks.json` changes, the tool's hooks file is `stale` and `csaw update` merges the new hooks. It adds nothing and takes nothing out. When a source has a new file that the mounted profile covers, `csaw update` names it and gives the command that mounts it, `csaw use <profile>`; a file that is gone from its source is listed as `missing-source` with the same command. A file you left out when you mounted (`--exclude`, `--skip-conflicts`, `csaw unmount <path>`) is not called new.
+`csaw update` refreshes files that are already mounted and rewrites the lock. It reads each source as this machine has it and fetches nothing, so `csaw pull` comes first; with nothing to refresh, it says the files are up to date with the sources as this machine has them. Merged hooks count as files here: when the source's `hooks/hooks.json` changes, the tool's hooks file is `stale` and `csaw update` merges the new hooks. It adds nothing and takes nothing out. When a source has a new file that the mounted profile covers, `csaw update` names it and gives the command that mounts it, `csaw use <profile>`; a file that is gone from its source is listed as `missing-source` with the same command. A file you left out when you mounted (`--exclude`, `--skip-conflicts`, `csaw unmount <path>`) is not called new.
 
 **With a committed lock, a newer version in the source is not a fault.** The lock says which version the project uses, so when the mount matches it, `csaw check` lists such files as `newer in source` and still exits zero, and `csaw audit` reports them inside `mount.healthy`. Taking the newer version is a decision someone makes with `csaw update`, and it shows up as a change to the lock. Without a committed lock nothing says which version is wanted, so `csaw check` reports `stale` and exits non-zero.
 
@@ -238,7 +238,7 @@ A session the hook mounts files in has already started. That is the first sessio
 
 This was tried on Claude Code 2.1.195, run with `-p`: a session started in a fresh clone had the instructions and the skill, and not the rule. For Codex the hook prints its line in plain words, which also tells the agent to read `AGENTS.md` now and that a new session loads the rest. What Codex does with a file written as a session starts has not been tried.
 
-Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` once after installing. If a dotfile manager owns those settings files, `csaw hook install --dry-run` prints each tool's hook for you to add to the managed copy. Keep the `--tool` it names: without it Claude Code gets the plain line, and the first session after a clone starts without the project's instructions and skills.
+Codex runs a hook only after you have reviewed it: start Codex and run `/hooks` once after installing. `csaw hook install` adds its one hook and writes the rest of your settings file back as it stands, and `csaw hook remove` gives back the file there was. If a dotfile manager owns those settings files, `csaw hook install --dry-run` prints each tool's hook for you to add to the managed copy. Keep the `--tool` it names: without it Claude Code gets the plain line, and the first session after a clone starts without the project's instructions and skills.
 
 ## See a project's context as a page
 
@@ -485,7 +485,7 @@ Two checks cover most needs.
 - run: csaw audit --lock --strict
 ```
 
-It fails when the lock names a repository the policy doesn't allow, a blocked source, kind, or path, or a wrong URL for a required source, when a required source or kind is absent, and when there is no committed lock to check. That makes a change to `.csaw/lock.yml` safe to review: the diff shows which commit moved, and the check shows the result is still within policy.
+It fails when the lock names a repository the policy doesn't allow, a blocked source, kind, or path, or a wrong URL for a required source, when a required source or kind is absent, and when there is no committed lock to check. With `--strict` it also fails when the project has no `.csaw/policy.yml`, since nothing was checked: `csaw audit --init` writes a starter to edit and commit. That makes a change to `.csaw/lock.yml` safe to review: the diff shows which commit moved, and the check shows the result is still within policy.
 
 The policy is a file in the same repository, so a pull request that adds a source to the lock can also take the rule against it out of the policy, and the check above then passes. Two things close that. Require review of `.csaw/policy.yml` from the people who own it (a code owners rule, where your host has them). And have CI check against a policy the pull request cannot write, with `--policy`, which reads the file you name in place of the project's own:
 
@@ -680,11 +680,11 @@ Put hook declarations in `hooks/hooks.json`, in the format Claude Code and Codex
 
 Include `hooks/**` in the profile. On mount, csaw:
 
-- merges these entries into `.claude/settings.local.json` and `.codex/hooks.json`, leaving your own entries untouched;
+- merges these entries into `.claude/settings.local.json` and `.codex/hooks.json`, leaving your own entries untouched and the rest of the file as it is written (key order, indentation, every value);
 - copies the scripts to `.claude/hooks/scripts/` and `.codex/hooks/scripts/`;
 - rewrites commands that start with `scripts/` to point at the copied scripts for each tool.
 
-Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added: a hook your file already had stays, even when the source brings the same one, and the file itself is deleted only if csaw created it. Mounting more with `--keep` replaces an earlier mount's hooks with the later one's, as it does for a file at the same path.
+Events or hook types a tool doesn't support are skipped, with a note. Codex supports fewer events than Claude Code and only `command` and `mcp_tool` hooks. Unmount removes only the entries csaw added, which gives back the file you had: a hook your file already had stays, even when the source brings the same one, and the file itself is deleted only if csaw created it. Mounting more with `--keep` replaces an earlier mount's hooks with the later one's, as it does for a file at the same path.
 
 A hook is context like any other file of the source. When the source's `hooks/hooks.json` changes, `csaw check` shows each tool's hooks file as `stale`, and `csaw update` takes out the entries csaw merged before and puts in the new ones; your own entries stay. If the source no longer has a hook a tool can run, `csaw update` takes csaw's entries out of that tool's file and says so; should the source get hooks again later, `csaw use <profile>` brings them back, not `csaw update`. A `hooks/hooks.json` that cannot be read as hooks, because it does not parse or has become a link out of its source, is treated as a mistake and not as a source with no hooks: `csaw update` says what is wrong and leaves the hooks you have in place until the source is fixed. `csaw update` takes changed files, not new ones: when the changed hooks call a script that was added to the source with them, it says which, and `csaw use <profile>` mounts it.
 
@@ -707,6 +707,8 @@ csaw mcp sync codex --remove               # remove that section
 ```
 
 `csaw mcp sync` runs separately from `csaw use` and `unmount`: a mount does not write `mcp/codex.toml` into the project, and tells you to run the merge when Codex is among your tools; a full unmount leaves the section and says so. The lock does not list the merged servers, so `csaw sync` does not reproduce them and each person runs the merge. `csaw status` shows them, and `csaw audit` counts them as `mcp` from their source, so a policy's `blocked_kinds`, `required_kinds`, `allowed_sources`, and `blocked_sources` apply to them.
+
+csaw does not hide `.codex/config.toml` from git as it hides mounted files: it is Codex's own settings file, and yours to commit or to keep out of your commits. Where `--apply` had to create the file it says so, and `--remove` takes the file away again once nothing else is in it (unless git tracks it).
 
 The section is csaw's: the next `--apply` rewrites it and `--remove` deletes it. It carries a checksum of what csaw wrote, and if you have edited inside it both commands stop and leave the file alone; `--force` goes ahead. Put a server of your own outside the section, where csaw never writes. A server of yours with the name of one in the source wins, and csaw skips the source's.
 

@@ -53,6 +53,11 @@ type Result struct {
 	// Edited reports that the section Remove took out had been edited by
 	// hand, which it does only when forced.
 	Edited bool
+	// Created reports that Apply wrote a file that was not there before.
+	Created bool
+	// FileRemoved reports that Remove took the whole file away: with the
+	// section out there was nothing left in it.
+	FileRemoved bool
 }
 
 // PlanMerge dry-runs the merge: reads the target file (if it exists),
@@ -195,6 +200,7 @@ func Apply(plan Plan, stateDir string) (Result, error) {
 	if err := atomicWrite(plan.TargetPath, newContent); err != nil {
 		return res, err
 	}
+	res.Created = !plan.TargetExists
 
 	// The section says what csaw wrote. An earlier csaw kept that in its
 	// home instead, one record for every project: drop one that is about
@@ -285,13 +291,51 @@ func RemoveWithOptions(target MergeTarget, projectRoot string, stateDir string, 
 	newContent = append(newContent, content[end:]...)
 	res.BytesAfter = len(newContent)
 
-	if err := atomicWrite(targetPath, newContent); err != nil {
+	// With nothing left, the file was csaw's section and no more: Apply
+	// made it, or filled one that was empty. Left behind it is an empty
+	// settings file, and a folder for it, that the project never had. A
+	// file git tracks is the project's however little it holds, and stays.
+	if leavesNothing(newContent) && len(workspace.GitTracked(projectRoot, []string{target.ProjectPath})) == 0 {
+		if err := os.Remove(targetPath); err != nil {
+			return res, fmt.Errorf("remove %s: %w", targetPath, err)
+		}
+		res.BytesAfter = 0
+		res.FileRemoved = true
+		// The folder goes only when it is empty, and never the project.
+		if dir := filepath.Dir(targetPath); !runtime.PathsEqual(dir, projectRoot) {
+			_ = os.Remove(dir)
+		}
+	} else if err := atomicWrite(targetPath, newContent); err != nil {
 		return res, err
 	}
 
 	dropLegacyManifest(stateDir, target, targetPath)
 
 	return res, nil
+}
+
+func leavesNothing(content []byte) bool {
+	return len(bytes.TrimSpace(content)) == 0
+}
+
+// HoldsOnlySection reports whether the target file in a project holds
+// csaw's section and nothing else, so that Remove would take the file
+// away with it. It is false for a file git tracks.
+func HoldsOnlySection(target MergeTarget, projectRoot string) bool {
+	targetPath, err := workspace.ProjectPath(projectRoot, filepath.ToSlash(target.ProjectPath))
+	if err != nil {
+		return false
+	}
+	content, err := readTarget(targetPath)
+	if err != nil {
+		return false
+	}
+	section, err := InspectSection(content, target)
+	if err != nil || !section.Found {
+		return false
+	}
+	rest := append(append([]byte{}, content[:section.Start]...), content[section.End:]...)
+	return leavesNothing(rest) && len(workspace.GitTracked(projectRoot, []string{target.ProjectPath})) == 0
 }
 
 // composeNewContent builds the result file: original content with any

@@ -135,7 +135,9 @@ func classify(err error) *cliError {
 	var (
 		newer        *lock.NewerError
 		conflict     *lock.ConflictError
+		invalid      *lock.InvalidError
 		signIn       *sources.SignInError
+		unreachable  *sources.UnreachableError
 		dirty        *sources.DirtySourceError
 		diverged     *sources.DivergedSourceError
 		behindMount  *sources.BehindMountError
@@ -153,8 +155,12 @@ func classify(err error) *cliError {
 		return as("lock.newer", classFailed)
 	case errors.As(err, &conflict):
 		return as("lock.conflict", classFailed)
+	case errors.As(err, &invalid):
+		return as("lock.invalid", classFailed)
 	case errors.As(err, &signIn):
 		return as("source.sign_in", classFailed)
+	case errors.As(err, &unreachable):
+		return as("source.unreachable", classFailed)
 	case errors.As(err, &dirty):
 		return as("source.dirty", classFailed)
 	case errors.As(err, &diverged):

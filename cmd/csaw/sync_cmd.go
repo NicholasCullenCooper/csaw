@@ -529,7 +529,9 @@ func explainMismatch(mismatch *reproduce.Mismatch, resolved *reproduce.Resolved,
 		fmt.Fprintf(&b, "\nWhere the lock records a size its content does not have, the lock was changed after csaw wrote it, and a context limit checked from it was checked from the wrong sizes. Whoever keeps the lock should run csaw update where its context is mounted, which writes the sizes again, and commit the lock.")
 	}
 	b.WriteString("\nNothing was changed.")
-	return errors.New(b.String())
+	// The explanation is new text, and the code of the mismatch it
+	// explains goes with it.
+	return coded("sync.mismatch", errors.New(b.String()))
 }
 
 // applyLockedPins makes the project's pins agree with the lock: a source

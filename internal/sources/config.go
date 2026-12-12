@@ -532,7 +532,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 	}
 	if _, err := os.Stat(checkout); errors.Is(err, os.ErrNotExist) {
 		if _, err := m.Git.Run(ctx, m.Paths.Sources, git.CloneArgs(source.URL, checkout)...); err != nil {
-			return explainSignIn(err, source.URL)
+			return explainFetch(err, source.URL)
 		}
 		// If the source declares a default ref (set via shorthand like
 		// gh:org/repo#v1.2.0), check it out after clone. The clone itself
@@ -568,7 +568,7 @@ func (m Manager) Pull(ctx context.Context, name string, stash bool) error {
 
 	// Fetch and check for divergence before pulling
 	if _, err := m.Git.Run(ctx, checkout, "fetch"); err != nil {
-		return explainSignIn(err, source.URL)
+		return explainFetch(err, source.URL)
 	}
 
 	behindStr, _ := m.Git.Run(ctx, checkout, "rev-list", "--count", "HEAD..@{u}")

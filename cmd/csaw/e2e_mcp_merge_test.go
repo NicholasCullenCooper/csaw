@@ -87,8 +87,9 @@ func TestE2EMCPSectionComesOutOfEachOfTwoProjects(t *testing.T) {
 
 	env.chdir(first)
 	env.run("mcp", "sync", "codex", "--remove")
-	if got := readProjectFile(t, env, ".codex/config.toml"); strings.Contains(got, "csaw managed") {
-		t.Errorf("the first project still has the section:\n%s", got)
+	// The section was all the file held, so the file went with it.
+	if env.fileExists(".codex/config.toml") {
+		t.Errorf("the first project still has the file csaw made for its section:\n%s", readProjectFile(t, env, ".codex/config.toml"))
 	}
 	env.chdir(second)
 	if got := readProjectFile(t, env, ".codex/config.toml"); !strings.Contains(got, "--v2") {
