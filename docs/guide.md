@@ -854,6 +854,7 @@ A project that v0.10.0 mounted keeps working after you upgrade: `csaw status`, `
 
 | Problem | Fix |
 |---|---|
+| macOS will not run csaw after a Homebrew install, or says it could not verify it | The binaries are not notarized by Apple, and Homebrew marks each download. Close the dialog without moving csaw to the Trash, then run `xattr -d com.apple.quarantine "$(brew --prefix)/bin/csaw"`. Run it again after each upgrade |
 | `no sources configured` | `csaw source add <name> <path-or-url>` |
 | `git was not let in to <url>` | The host refused git: no credentials, the wrong ones, or an account that can't see the repository. csaw uses your git's own credentials. Get `git ls-remote <url>` to work in the same shell, then run the command again |
 | `the URL for source ... holds a password` | Leave the password or token out of the URL and let git supply it through a credential helper or an SSH key |
