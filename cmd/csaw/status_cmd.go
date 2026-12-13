@@ -150,6 +150,10 @@ whether any mounted file needs a look.
 				if source.Mounted == 0 || source.MountedCommit == "" || source.Commit == "" || source.MountedCommit == source.Commit {
 					continue
 				}
+				if source.LacksMountedCommit {
+					label("", output.Warn(fmt.Sprintf("%s: mounted from %.12s; the checkout is at %.12s, which does not include it", source.Name, source.MountedCommit, source.Commit)))
+					continue
+				}
 				if source.Pin == "" || source.PinIgnored {
 					label("", output.Faint(fmt.Sprintf("%s: mounted from %.12s, checkout is at %.12s", source.Name, source.MountedCommit, source.Commit)))
 					continue
@@ -271,12 +275,33 @@ func lockStatusLine(report inspect.Report) string {
 	}
 }
 
+// behindTheMountAdvice says what to do about sources whose checkout does
+// not hold the commit the project was mounted from: bring the checkout up
+// to date. csaw update is not it; it would copy the checkout's files in.
+func behindTheMountAdvice(behind []inspect.SourceReport) string {
+	names := make([]string, 0, len(behind))
+	for _, source := range behind {
+		names = append(names, source.Name)
+	}
+	checkout := "the checkout of " + names[0] + " does not include the commit this project is mounted from"
+	if len(names) > 1 {
+		checkout = "the checkouts of " + strings.Join(names, ", ") + " do not include the commits this project is mounted from"
+	}
+	pulls := make([]string, 0, len(names))
+	for _, name := range names {
+		pulls = append(pulls, "csaw pull "+name)
+	}
+	return checkout + "; " + strings.Join(pulls, ", ") + " first, then csaw update"
+}
+
 // driftStatusLine counts the mounted files that are not simply fine.
 func driftStatusLine(report inspect.Report) string {
 	var parts []string
 	gone := report.GoneFromSource()
 	if count := report.Summary.Behind - gone; count > 0 {
-		if report.Settled() {
+		if behind := report.BehindTheMount(); len(behind) > 0 {
+			parts = append(parts, fmt.Sprintf("%d differ from their source on this machine (%s)", count, behindTheMountAdvice(behind)))
+		} else if report.Settled() {
 			parts = append(parts, fmt.Sprintf("%d newer in source (csaw update moves the project and the lock)", count))
 		} else {
 			parts = append(parts, fmt.Sprintf("%d stale (csaw update)", count))

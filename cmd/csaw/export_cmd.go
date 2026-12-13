@@ -93,6 +93,23 @@ func (d exportDifference) steps() []planStep {
 	return steps
 }
 
+// leftoverStep is the line of a marketplace export's plan for a file the
+// export would not write. One in the folder of a plugin the source no
+// longer has goes with that folder when --force is given; any other is
+// not csaw's to remove.
+func leftoverStep(path string, stalePlugins []string, force bool) planStep {
+	for _, name := range stalePlugins {
+		if !strings.HasPrefix(path, "plugins/"+name+"/") {
+			continue
+		}
+		if force {
+			return planStep{Action: "remove", Path: path, Detail: "the source no longer has the plugin " + name}
+		}
+		return planStep{Action: "leave", Path: path, Detail: "the source no longer has the plugin " + name + "; --force removes it"}
+	}
+	return planStep{Action: "leave", Path: path, Detail: "this export did not write it; remove it by hand"}
+}
+
 // reportStale is the end of export --check: nothing to say when the folder
 // matches, and otherwise each difference and an error a pipeline fails on.
 func reportStale(cmd *cobra.Command, out string, diff exportDifference) error {
@@ -275,16 +292,49 @@ func newExportMarketplaceCommand() *cobra.Command {
 				case readErr != nil || string(have) != string(content):
 					diff.Changed = append(diff.Changed, export.MarketplaceFile)
 				}
+				// The folders an export writes into hold nothing else:
+				// what is left of a plugin the source no longer has is
+				// as stale as a changed file.
+				extras, err := export.MarketplaceExtras(options.out, plugins)
+				if err != nil {
+					return err
+				}
 				if options.check {
+					diff.Extra = append(diff.Extra, extras...)
 					return reportStale(cmd, options.out, diff)
 				}
-				showPlan(cmd, diff.steps(), map[string]any{"name": marketplaceName, "out": options.out, "plugins": plugins})
+				steps := diff.steps()
+				stale, err := export.StalePlugins(options.out, plugins)
+				if err != nil {
+					return err
+				}
+				for _, path := range extras {
+					steps = append(steps, leftoverStep(path, stale, options.force))
+				}
+				showPlan(cmd, steps, map[string]any{"name": marketplaceName, "out": options.out, "plugins": plugins})
 				return nil
+			}
+			removed := []string{}
+			if options.force {
+				// A profile the source had at the last export and no
+				// longer has left a plugin behind. --force replaces
+				// what is there with what the source gives now.
+				gone, err := export.RemoveStalePlugins(options.out, plugins)
+				if err != nil {
+					return err
+				}
+				for _, name := range gone {
+					removed = append(removed, name)
+					output.Successf("removed plugin %q: the source no longer has it", name)
+				}
 			}
 			if err := export.Marketplace(marketplaceName, options.owner, options.description, entries, options.out); err != nil {
 				return err
 			}
-			setResult(map[string]any{"name": marketplaceName, "out": options.out, "plugins": plugins})
+			setResult(map[string]any{"name": marketplaceName, "out": options.out, "plugins": plugins, "removed": removed})
+			if left, err := export.MarketplaceExtras(options.out, plugins); err == nil && len(left) > 0 {
+				output.Warnf("%d %s in %s that this export did not write: %s. csaw left %s, and csaw export marketplace --check will name %s until %s gone", len(left), pluralize("file", len(left)), options.out, summarizePaths(left), itOrThem(len(left)), itOrThem(len(left)), itOrThey(len(left)))
+			}
 			output.Successf("wrote marketplace %q with %d plugin(s) to %s", marketplaceName, len(entries), options.out)
 			fmt.Fprintf(cmd.OutOrStdout(), "\n  %s\n", tui.HintLine("Register:", "claude plugin marketplace add "+options.out))
 			fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", tui.HintLine("Install:", "claude plugin install "+entries[0].Name+"@"+marketplaceName))

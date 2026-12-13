@@ -333,6 +333,27 @@ func (e *DirtySourceError) Error() string {
 	return fmt.Sprintf("source %q has uncommitted changes at %s", e.Source, e.Path)
 }
 
+// BehindMountError is returned when a project's files would be refreshed
+// from a checkout that does not hold the commit they came from, though the
+// source's remote has that commit: the checkout is behind it, or has
+// commits of its own beside it. Its files are then not newer than the
+// mounted ones, and copying them in would take the project backwards.
+type BehindMountError struct {
+	Source string
+	// Mounted is the commit the project's files came from, and Checkout
+	// the commit this machine's checkout of the source is at.
+	Mounted  string
+	Checkout string
+	// Remount is the command that mounts what the checkout holds all the
+	// same, for a person who means to.
+	Remount string
+}
+
+func (e *BehindMountError) Error() string {
+	return fmt.Sprintf("this project's files from %s were mounted from commit %.12s, and this machine's checkout of %s is at %.12s, which does not include that commit. Its files are not a newer version of the mounted ones: an update from it would put older files back and move the lock to it. Run csaw pull %s to bring the checkout up to date, then csaw update. To mount what the checkout holds all the same, run %s",
+		e.Source, e.Mounted, e.Source, e.Checkout, e.Source, e.Remount)
+}
+
 // DivergedSourceError is returned when a source's local and remote branches
 // have diverged (both have commits the other doesn't).
 type DivergedSourceError struct {

@@ -505,6 +505,124 @@ func MarketplaceDoc(name string, owner string, description string, entries []Mar
 	return marshal(doc), nil
 }
 
+// marketplaceFolders are the folders at the top of a marketplace that an
+// export writes into. Everything in them is the export's. Anything else at
+// the top (a README, a licence, the repository's own .git) is the
+// repository's, and an export neither reads nor removes it.
+var marketplaceFolders = []string{".claude-plugin", "plugins"}
+
+// MarketplaceExtras lists what the marketplace at out holds, in the
+// folders an export writes into, that an export of plugins would not have
+// put there: the folder of a plugin the source no longer has, a stray file
+// beside the plugins, a file beside marketplace.json. Paths are relative
+// to out, with slashes. What is inside the folder of a plugin that is
+// exported is left to Compare.
+func MarketplaceExtras(out string, plugins []string) ([]string, error) {
+	exported := make(map[string]bool, len(plugins))
+	for _, name := range plugins {
+		exported[name] = true
+	}
+	var extras []string
+	for _, folder := range marketplaceFolders {
+		root := filepath.Join(out, folder)
+		info, err := os.Lstat(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			// A link or a file where the folder belongs.
+			extras = append(extras, folder)
+			continue
+		}
+		err = filepath.WalkDir(root, func(full string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, relErr := filepath.Rel(out, full)
+			if relErr != nil {
+				return relErr
+			}
+			rel = filepath.ToSlash(rel)
+			if rel == folder {
+				return nil
+			}
+			if entry.IsDir() {
+				if folder == "plugins" && exported[strings.TrimPrefix(rel, "plugins/")] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if rel != MarketplaceFile {
+				extras = append(extras, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(extras)
+	return extras, nil
+}
+
+// StalePlugins names the folders under plugins/ in the marketplace at out
+// that hold an earlier export of a plugin not among plugins: a profile the
+// source had and no longer has. A folder there that is not an export (it
+// has no plugin manifest) is not named, and neither is a link: --force
+// removes only what it can tell csaw wrote.
+func StalePlugins(out string, plugins []string) ([]string, error) {
+	exported := make(map[string]bool, len(plugins))
+	for _, name := range plugins {
+		exported[name] = true
+	}
+	root := filepath.Join(out, "plugins")
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var stale []string
+	for _, entry := range entries {
+		if !entry.IsDir() || exported[entry.Name()] {
+			continue
+		}
+		if holdsAnExport(filepath.Join(root, entry.Name())) {
+			stale = append(stale, entry.Name())
+		}
+	}
+	sort.Strings(stale)
+	return stale, nil
+}
+
+// RemoveStalePlugins removes the folders StalePlugins names and returns
+// their names.
+func RemoveStalePlugins(out string, plugins []string) ([]string, error) {
+	stale, err := StalePlugins(out, plugins)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for _, name := range stale {
+		dir, err := workspace.OutputPath(out, "plugins/"+name)
+		if err != nil {
+			return removed, err
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return removed, err
+		}
+		removed = append(removed, name)
+	}
+	return removed, nil
+}
+
 // PluginDir returns the folder a marketplace keeps one plugin in:
 // plugins/<name> under the marketplace's output folder. A marketplace is
 // often written into a folder that already exists, and Plugin empties and

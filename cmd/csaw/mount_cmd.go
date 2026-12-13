@@ -180,7 +180,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 		}
 		defer release()
 	}
-	if err := refuseNewerLock(projectRoot); err != nil {
+	if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 		return err
 	}
 	if err := requirePins(projectRoot); err != nil {

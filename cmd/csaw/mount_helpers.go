@@ -344,6 +344,44 @@ func refuseForeignCheckouts(manager sources.Manager, names []string) error {
 	return nil
 }
 
+// refuseCheckoutBehindMount stops an update that would take the project's
+// files backwards. An update copies from each source's checkout and writes
+// the lock from where that checkout stands, which moves the project forward
+// only when the checkout holds the commit the files came from. It may not:
+// csaw sync mounts a locked commit without moving a checkout that has
+// commits of its own, and what such a checkout has for a file can be the
+// older version. A pinned source is left out, since the project chose its
+// ref, and so is a mounted commit that is on no remote.
+func refuseCheckoutBehindMount(manager sources.Manager, projectRoot string) error {
+	state, err := workspace.ReadMountState(projectRoot)
+	if err != nil || len(state.Entries) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	infos, err := lock.SourceInfos(ctx, manager.Git, manager.Paths, projectRoot)
+	if err != nil {
+		return err
+	}
+	pinState, err := pinning.Read(projectRoot)
+	if err != nil {
+		return err
+	}
+	for _, name := range state.UsedSources() {
+		recorded, mounted := state.Source(name)
+		info, known := infos[name]
+		if !mounted || !known || info.Root == "" || recorded.RefResolved == "" || info.RefResolved == "" || recorded.RefResolved == info.RefResolved {
+			continue
+		}
+		if _, pinned := pinning.Get(pinState, name); pinned {
+			continue
+		}
+		if manager.LacksPublishedCommit(ctx, info.Root, recorded.RefResolved) {
+			return &sources.BehindMountError{Source: name, Mounted: recorded.RefResolved, Checkout: info.RefResolved, Remount: mountAgain(state.Profiles)}
+		}
+	}
+	return nil
+}
+
 // refuseForeignRecord is mount.CheckRecordedSource for one record, for a
 // command that reads the file the record names and has nothing else to ask
 // the sources for. A file that is not there is not read, and is left for
@@ -890,13 +928,18 @@ func warnAboutProfiles(resolver *profiles.CatalogResolver) {
 	}
 }
 
-// refuseNewerLock stops a command that would change the mount, and with it
-// the lock, in a project whose lock a newer csaw wrote. This csaw cannot
-// tell what that lock asks for, so it neither mounts beside it nor writes
-// over it. csaw unmount does not call this: taking a mount out must always
-// work, and it leaves such a lock as it is.
-func refuseNewerLock(projectRoot string) error {
-	if _, _, err := lock.Read(projectRoot); lock.IsNewer(err) {
+// refuseLockToLeaveAlone stops a command that would change the mount, and
+// with it the lock, in a project whose lock csaw must not write over: one
+// a newer csaw wrote, or one git left with both sides of a merge in it.
+// This csaw cannot tell what such a lock asks for, so it neither mounts
+// beside it nor writes over it. csaw unmount does not call this: taking a
+// mount out must always work, and it leaves such a lock as it is.
+//
+// A lock that cannot be read for any other reason (edited into something
+// that is not a lock, replaced by a link) is not refused here: csaw use is
+// how such a lock is written again, and writeLock says when it does that.
+func refuseLockToLeaveAlone(projectRoot string) error {
+	if _, _, err := lock.Read(projectRoot); lock.IsNewer(err) || lock.IsConflict(err) {
 		return err
 	}
 	return nil
@@ -1122,6 +1165,11 @@ func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	if len(state.Entries) == 0 {
 		return
 	}
+	// A lock that is there and cannot be read is written again from this
+	// mount. Whatever it said is gone with that, the tools the team chose
+	// included, so the person is told rather than left to find out from a
+	// teammate.
+	_, _, unreadable := lock.Read(projectRoot)
 	file, err := buildLock(manager, paths, projectRoot, state)
 	if err == nil {
 		err = lock.Save(context.Background(), manager.Git, projectRoot, file)
@@ -1129,6 +1177,9 @@ func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	if err != nil {
 		output.Warnf("could not write %s: %v", filepath.ToSlash(filepath.Join(lock.DirName, lock.FileName)), err)
 		return
+	}
+	if unreadable != nil {
+		output.Warnf("%s could not be read, so it was written again from this mount (for %s): %v. If the lock is committed, compare it with the last good one before committing: git diff %s", lock.RelPath, strings.Join(file.Tools, ", "), unreadable, lock.RelPath)
 	}
 	for _, warning := range sharedLockWarnings(manager, projectRoot, file) {
 		output.Warnf("%s", warning)

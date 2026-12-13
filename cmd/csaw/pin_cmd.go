@@ -52,7 +52,7 @@ func newPinCommand() *cobra.Command {
 			}
 
 			if isDryRun(cmd) {
-				if err := refuseNewerLock(projectRoot); err != nil {
+				if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 					return err
 				}
 				showPlan(cmd, []planStep{
@@ -67,7 +67,7 @@ func newPinCommand() *cobra.Command {
 				return err
 			}
 			defer release()
-			if err := refuseNewerLock(projectRoot); err != nil {
+			if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 				return err
 			}
 
@@ -126,7 +126,7 @@ func newUnpinCommand() *cobra.Command {
 			}
 
 			if isDryRun(cmd) {
-				if err := refuseNewerLock(projectRoot); err != nil {
+				if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 					return err
 				}
 				pins, err := pinning.Read(projectRoot)
@@ -159,7 +159,7 @@ func newUnpinCommand() *cobra.Command {
 				return err
 			}
 			defer release()
-			if err := refuseNewerLock(projectRoot); err != nil {
+			if err := refuseLockToLeaveAlone(projectRoot); err != nil {
 				return err
 			}
 

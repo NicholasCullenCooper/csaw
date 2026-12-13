@@ -81,6 +81,14 @@ type SourceReport struct {
 	// until `csaw update`, and after `csaw sync` to an older lock.
 	Commit        string `json:"commit,omitempty"`
 	MountedCommit string `json:"mounted_commit,omitempty"`
+	// LacksMountedCommit is true when the checkout does not hold the
+	// commit the mounted files came from, though the source's remote has
+	// it: the checkout is behind that commit or has gone another way. A
+	// mounted file that differs from the checkout's is then not behind
+	// it, and `csaw update` refuses to copy from it; `csaw pull` brings
+	// the checkout up to date. It is not reported for a pinned source,
+	// whose ref the project chose.
+	LacksMountedCommit bool `json:"lacks_mounted_commit,omitempty"`
 	// Uncommitted counts files with uncommitted changes in the checkout.
 	Uncommitted int `json:"uncommitted"`
 	// ForeignOrigin is set when csaw's checkout of the source is a clone
@@ -180,6 +188,19 @@ func (r Report) GoneFromSource() int {
 		}
 	}
 	return count
+}
+
+// BehindTheMount lists the sources whose checkout does not hold the commit
+// this project's files came from. What differs between such a checkout and
+// the mount is not news from the source.
+func (r Report) BehindTheMount() []SourceReport {
+	var behind []SourceReport
+	for _, source := range r.Sources {
+		if source.LacksMountedCommit {
+			behind = append(behind, source)
+		}
+	}
+	return behind
 }
 
 // TrackedByGit lists the mounted paths git tracks in the project.
@@ -328,6 +349,9 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		}
 		if recorded, ok := state.Source(source.Name); ok {
 			entry.MountedCommit = recorded.RefResolved
+		}
+		if root := infos[source.Name].Root; entry.Pin == "" && root != "" && entry.Mounted > 0 && entry.MountedCommit != "" && entry.Commit != "" && entry.MountedCommit != entry.Commit {
+			entry.LacksMountedCommit = manager.LacksPublishedCommit(ctx, root, entry.MountedCommit)
 		}
 		if dirty, err := manager.DirtyFiles(ctx, source.Name); err == nil {
 			entry.Uncommitted = len(dirty)
