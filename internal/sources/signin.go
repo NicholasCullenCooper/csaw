@@ -33,6 +33,29 @@ func explainSignIn(err error, url string) error {
 	return &SignInError{URL: ShareableURL(url), Err: err}
 }
 
+// UnreachableError is a failure to clone or fetch a source that is not a
+// refused sign-in: the address is wrong, the repository is gone, or the
+// network is down. Its text is git's, as it always was; the type is there
+// so a program running csaw can tell it from a failure of csaw's own.
+type UnreachableError struct {
+	Err error
+}
+
+func (e *UnreachableError) Error() string { return e.Err.Error() }
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// explainFetch names a failure of git clone or git fetch: a refused
+// sign-in as a SignInError, anything else as an UnreachableError.
+func explainFetch(err error, url string) error {
+	if err == nil {
+		return nil
+	}
+	if explained := explainSignIn(err, url); explained != err {
+		return explained
+	}
+	return &UnreachableError{Err: err}
+}
+
 // isSignInFailure reports whether git's message says the host refused it,
 // as opposed to the host being unreachable or the repository being in a
 // state git will not touch. A repository a host says it cannot find

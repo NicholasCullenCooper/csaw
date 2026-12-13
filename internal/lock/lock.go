@@ -142,13 +142,23 @@ func Parse(content []byte) (File, error) {
 	}
 	var file File
 	if err := yaml.Unmarshal([]byte(runtime.StripBOM(string(content))), &file); err != nil {
-		return File{}, fmt.Errorf("parse: %w", err)
+		return File{}, &InvalidError{Err: fmt.Errorf("parse: %w", err)}
 	}
 	if err := checkVersion(file.Version); err != nil {
 		return File{}, err
 	}
 	return file, nil
 }
+
+// InvalidError is the error for a lock csaw cannot act on: text that is
+// not a lock at all, or a lock that holds a value csaw refuses (Validate).
+// Its text is the text of the error it wraps.
+type InvalidError struct {
+	Err error
+}
+
+func (e *InvalidError) Error() string { return e.Err.Error() }
+func (e *InvalidError) Unwrap() error { return e.Err }
 
 // ConflictError is the error for a lock git could not merge: two branches
 // changed it, and git left both versions in the file between its markers.

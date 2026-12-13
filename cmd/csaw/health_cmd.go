@@ -282,7 +282,7 @@ func newUpdateCommand() *cobra.Command {
 				case recordSizes(manager, projectRoot):
 					output.Successf("all mounted files are already up to date; wrote the size of each into %s, which did not have them", lock.RelPath)
 				default:
-					output.Infof("all mounted files are already up to date")
+					output.Infof("all mounted files are already up to date%s", withWhatThisMachineHas(manager, projectRoot))
 				}
 				sayAdditions()
 				return nil

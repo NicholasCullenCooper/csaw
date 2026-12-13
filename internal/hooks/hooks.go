@@ -608,16 +608,18 @@ func readDoc(path string) (map[string]any, bool, error) {
 	return doc, true, nil
 }
 
+// writeDoc writes doc to the file at path, which readDoc read it from.
+// Everything in the file that doc leaves as it was is written back as it
+// stands there: see render.
 func writeDoc(path string, doc map[string]any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	content, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
+	original, err := runtime.ReadFileNoLink(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	content = append(content, '\n')
-	return runtime.WriteFileAtomic(path, content, 0o644)
+	return runtime.WriteFileAtomic(path, render(original, doc), 0o644)
 }
 
 func hooksObject(doc map[string]any) map[string]any {
