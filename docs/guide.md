@@ -347,7 +347,7 @@ The list goes under the `csaw:` key. Written at the top of the file, `protected:
 
 csaw records a protected file's hash at mount time, and `csaw check` and `csaw audit` report it if the copy is edited. Two sources protecting the same path is an error.
 
-**Composing profiles across sources.** A profile in your personal source can build on the team's:
+**Composing profiles across sources.** A profile in a source of your own can build on the team's:
 
 ```yaml
 # personal/csaw.yml
@@ -359,6 +359,8 @@ work:
 ```
 
 `csaw use personal/work` mounts the team's backend set plus your debugging skill. Sources that cut across the org chart, such as a client or an on-call rotation, work the same way: add them with a priority and extend or mount them where they apply.
+
+Registered as above, `personal` is a source like the others, and its files are written into the project's lock. To keep your own context out of a lock a team shares, register the source with `--personal` instead: see [A layer of your own over the team's](#a-layer-of-your-own-over-the-teams).
 
 ## Pin a source version
 
@@ -468,11 +470,46 @@ When a `drift` line follows saying files are `newer in source`, the project is w
 
 **Local sources and a shared lock.** A source that is a plain directory with no git remote can't be fetched by anyone else, and csaw warns when you commit a lock that uses one. A teammate can sync to such a lock only if they have registered a directory of their own under the same name: csaw reads that directory as it is, never moves it, and checks every file against the lock.
 
-**Your own context beside the team's.** A committed lock is the whole of what csaw mounted, so context of your own mounted on top of it changes it. `csaw use me/extras --keep` adds your files and rewrites the lock in your working tree: git shows `.csaw/lock.yml` as changed, csaw warns that teammates cannot fetch your source, and where the project's policy sets `allowed_sources` the workstation audit reports your source. Don't commit that change. `csaw unmount` followed by `git checkout -- .csaw/lock.yml` and `csaw sync` puts the project back on the team's lock. csaw has no way yet to mount a personal layer that stays out of a committed lock, so in a project that commits one, context that should follow you is better kept in the tool's own user-level folders, which csaw doesn't manage.
+**Your own context beside the team's.** Mount it from a source registered with `--personal`. Its files stay out of the lock, so the committed lock does not change and `csaw sync` leaves them where they are: see [A layer of your own over the team's](#a-layer-of-your-own-over-the-teams). A source not marked personal is part of the lock like any other: mounting it with `--keep` rewrites `.csaw/lock.yml` in your working tree, and csaw warns that teammates cannot fetch it.
 
 **Private repositories.** csaw runs your own `git` for every clone and fetch, and has no credentials of its own. If `git ls-remote <url>` works in your shell, csaw can use that source: an SSH key, a credential helper, or your git host's command-line tool all do. When the host refuses git, csaw repeats git's message and names the URL to try.
 
 Keep passwords and tokens out of URLs. `csaw source add` refuses a URL that holds one (`https://name:token@...`), because it would be saved in `~/.csaw/config.yml` in plain text; a vendor declaration is refused the same way, and a lock never carries one. A name alone, as in `https://alice@example.com/acme/ai-team.git`, is kept in your config as you typed it and left out of the lock and of what csaw prints.
+
+## A layer of your own over the team's
+
+A team's lock describes what everyone gets. Context that is yours alone (a debugging skill, a rule you like, your own wording of one of the team's rules) goes in a source you mark personal:
+
+```bash
+csaw source add me ~/ai-config --personal
+csaw use me/extras --keep      # in a project that is synced to its lock
+```
+
+Files from a personal source are mounted like any others and hidden from git. What differs:
+
+- **They are never in a lock.** The project's lock stays exactly as the team committed it, `git status` stays clean, and `csaw sync` on a teammate's machine gives them the team's context and nothing of yours. With only personal files mounted, csaw writes no lock.
+- **They go over the other sources' files.** Where your source has a file for a path the team's also has, yours is the one in the project, whatever the two priorities are, and the mount says so. The lock goes on describing the team's file, and unmounting yours brings the team's back: `csaw unmount 'me/**'`.
+- **Except where the team says no.** A file a source lists under `protected:` is not replaced: the mount leaves yours out and says why. A tool's hooks file holds one source's hooks at a time, so your source's hooks give way to another source's and never take them out.
+- **`csaw sync` leaves them alone.** Sync, and the session-start hook, which is a sync, replace what the lock describes and do not touch your files, edited or not. After a `git pull` that moves the lock, the team's files move and yours stay. `csaw update` refreshes your files from your source like the rest.
+
+`csaw status` has a `personal` line saying how many files are yours and which of them are mounted over a file the lock describes.
+
+To mount both layers in one go, give your source a profile that extends the team's:
+
+```yaml
+# ~/ai-config/csaw.yml
+work:
+  extends: team/backend
+  include:
+    - rules/**
+    - skills/debugging/**
+```
+
+`csaw use me/work` mounts the team's backend set with your files over and beside it. `csaw use <profile>` without `--keep` replaces the whole mount, your files included, so after `csaw use team/backend` add yours again with `csaw use me/extras --keep`. A new git worktree is the same: `csaw sync` there mounts the committed lock, and your files are one more command.
+
+**What the team and the company can require.** Two things bound a personal layer. A source protects the files nobody may replace. And a policy applies to everything mounted in the project, whichever source it came from: `blocked_kinds`, `blocked_paths`, and the context budget hold for your files, and where `allowed_sources` is set a personal source is allowed only if the list names it (`local:me` for a plain folder). `csaw audit` on your machine checks all of that and lists what is personal: `personal.mounted` for each personal source, and `personal.covers`, a warning, for the files mounted over one the lock describes. `csaw audit --lock`, which is what CI runs, reads the lock alone, so it gives the same answer for everyone on the team whatever they have added.
+
+An audit checks the machine it runs on. A rule that nobody adds context of their own is `allowed_sources` in the [organization policy](#audit-a-project), and it holds where `csaw audit` is run.
 
 ## Use csaw in CI and scripts
 
@@ -605,8 +642,8 @@ cd ../my-app-feature
 csaw sync
 ```
 
-- If the project has a committed lock, the worktree has it too, and `csaw sync` mounts it.
-- If it doesn't, `csaw sync` in a linked worktree mounts what the main checkout has mounted, so a new worktree gets the same context with one command. This suits agents that work in a fresh worktree per task.
+- If the project has a committed lock, the worktree has it too, and `csaw sync` mounts it. Files from a [personal source](#a-layer-of-your-own-over-the-teams) are not in a lock: `csaw use <profile> --keep` adds them in the new worktree.
+- If it doesn't, `csaw sync` in a linked worktree mounts what the main checkout has mounted, personal files included, so a new worktree gets the same context with one command. This suits agents that work in a fresh worktree per task.
 
 `csaw unmount` in a worktree removes only that worktree's files. You do not have to unmount before `git worktree remove`: git removes the worktree without complaint because the mounted files are ignored, and the next csaw command that changes mounts anywhere in the repository clears the entries that worktree left in the exclude file.
 
@@ -658,7 +695,7 @@ Repositories are compared by host and path, so `git@example.com:acme/ai-context.
 
 `allowed_sources` is the rule that matters most for a team: source names are chosen on each machine, but the repository a file came from is recorded at mount time and in the lock.
 
-**Two modes.** `csaw audit` checks the context mounted on this machine: that the files are healthy, that they match the lock, and that they obey the policy. Run it where the work happens, for example before starting on a client repository. `csaw audit --lock` checks the committed lock against the policy without looking at any mount; see [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts).
+**Two modes.** `csaw audit` checks the context mounted on this machine: that the files are healthy, that they match the lock, and that they obey the policy. Run it where the work happens, for example before starting on a client repository. `csaw audit --lock` checks the committed lock against the policy without looking at any mount; see [Use csaw in CI and scripts](#use-csaw-in-ci-and-scripts). Files from a [personal source](#a-layer-of-your-own-over-the-teams) are in the mount and never in the lock, so the first mode checks them and the second has none to check.
 
 **A policy above the project's.** An organization can hold every project to one policy that no project can loosen. Put it at `/etc/csaw/policy.yml` on each machine, or name it in the `CSAW_ORG_POLICY` variable, as a pipeline does after checking out the repository that holds it. It is the same format, and it is checked as well as the project's own policy, never in its place: what either forbids is forbidden, and what either requires is required. `csaw audit`, `csaw audit --lock`, and `csaw sync` all hold to it, and `--policy` does not stand in for it.
 

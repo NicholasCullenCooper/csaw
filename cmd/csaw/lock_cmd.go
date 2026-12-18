@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -440,10 +441,23 @@ is not the expected one.`,
 			}
 			if len(report.Problems) > 0 {
 				paths := make([]string, 0, len(report.Problems))
+				under := map[string]bool{}
 				for _, problem := range report.Problems {
 					paths = append(paths, problem.Path)
+					if problem.Personal != "" {
+						under[problem.Personal] = true
+					}
 				}
 				fix := "csaw sync puts back what the lock describes"
+				if len(under) > 0 {
+					// A sync leaves a personal file where it is.
+					names := make([]string, 0, len(under))
+					for name := range under {
+						names = append(names, "'"+name+"/**'")
+					}
+					sort.Strings(names)
+					fix += fmt.Sprintf(", except under a personal file of yours: csaw unmount %s takes yours out and brings the locked %s back", strings.Join(names, " "), pluralize("file", len(names)))
+				}
 				if bundlePath != "" {
 					fix = "the bundle is damaged or was changed; make it again with csaw bundle"
 				}

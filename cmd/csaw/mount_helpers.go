@@ -1196,6 +1196,15 @@ func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	if len(state.Entries) == 0 {
 		return
 	}
+	// Nothing but personal files is mounted, and a lock says nothing about
+	// those. One the project has committed stays as its team wrote it. One
+	// it has not describes a mount that is gone, and goes with it.
+	if len(state.LockView().Entries) == 0 {
+		if _, err := lock.RemoveUntracked(context.Background(), manager.Git, projectRoot); err != nil {
+			output.Warnf("could not remove %s: %v", lock.RelPath, err)
+		}
+		return
+	}
 	// A lock that is there and cannot be read is written again from this
 	// mount. Whatever it said is gone with that, the tools the team chose
 	// included, so the person is told rather than left to find out from a
@@ -1203,6 +1212,7 @@ func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	_, _, unreadable := lock.Read(projectRoot)
 	file, err := buildLock(manager, paths, projectRoot, state)
 	if err == nil {
+		file = keepLockedProfiles(projectRoot, state, file)
 		err = lock.Save(context.Background(), manager.Git, projectRoot, file)
 	}
 	if err != nil {
@@ -1215,6 +1225,73 @@ func writeLock(manager sources.Manager, paths runtime.Paths, projectRoot string,
 	for _, warning := range sharedLockWarnings(manager, projectRoot, file) {
 		output.Warnf("%s", warning)
 	}
+}
+
+// keepLockedProfiles leaves the profiles a lock names as they are when the
+// mount was made through a personal profile and holds, of the other
+// sources' files, exactly what the lock describes. A personal profile that
+// builds on the team's is not named in the lock, and it cannot say which of
+// the team's it stands for; without this, mounting it would take the
+// team's profile names out of a lock nothing else in it had changed.
+func keepLockedProfiles(projectRoot string, state workspace.MountState, file lock.File) lock.File {
+	if len(state.PersonalProfiles) == 0 {
+		return file
+	}
+	existing, found, err := lock.Read(projectRoot)
+	if err != nil || !found {
+		return file
+	}
+	same := file
+	same.Profiles = existing.Profiles
+	if lock.Equivalent(existing, same) {
+		return same
+	}
+	return file
+}
+
+// personalProfile reports whether name is a profile of a source this
+// machine marks personal: one given with its source ("me/extras"), or the
+// short form of the only profile of that name.
+func personalProfile(manager sources.Manager, paths runtime.Paths, name string) bool {
+	cfg, err := manager.Load()
+	if err != nil || name == "" {
+		return false
+	}
+	personal := map[string]bool{}
+	for _, source := range cfg.Sources {
+		if source.Personal {
+			personal[source.Name] = true
+		}
+	}
+	if len(personal) == 0 {
+		return false
+	}
+	if source, _, qualified := strings.Cut(name, "/"); qualified {
+		return personal[source]
+	}
+	catalog, err := manager.ExistingCatalog()
+	if err != nil {
+		return false
+	}
+	resolver, err := profiles.NewCatalogResolver(paths, catalog)
+	if err != nil {
+		return false
+	}
+	all, err := resolver.All()
+	if err != nil {
+		return false
+	}
+	if _, own := all[name]; own {
+		return false // a profile in csaw's own home, which has no source
+	}
+	owner, matches := "", 0
+	for candidate := range all {
+		if strings.HasSuffix(candidate, "/"+name) {
+			owner, _, _ = strings.Cut(candidate, "/")
+			matches++
+		}
+	}
+	return matches == 1 && personal[owner]
 }
 
 // sharedLockWarnings says what would stop a teammate reproducing a lock
@@ -1259,8 +1336,8 @@ func sharedLockWarnings(manager sources.Manager, projectRoot string, file lock.F
 }
 
 // checkFrozen refuses a mount whose planned result differs from the
-// committed lock.
-func checkFrozen(manager sources.Manager, paths runtime.Paths, projectRoot string, entries []mount.SourceEntry, mode mount.MountMode) error {
+// committed lock. adding is true for a mount that keeps what is there.
+func checkFrozen(manager sources.Manager, paths runtime.Paths, projectRoot string, entries []mount.SourceEntry, mode mount.MountMode, adding bool) error {
 	locked, found, err := lock.Read(projectRoot)
 	if err != nil {
 		return err
@@ -1271,6 +1348,11 @@ func checkFrozen(manager sources.Manager, paths runtime.Paths, projectRoot strin
 	planned, err := mount.PlannedState(entries, mode)
 	if err != nil {
 		return err
+	}
+	// Personal files added to a mount change nothing a lock describes:
+	// where one goes over a locked file, that file stays on record.
+	if adding && len(planned.Entries) > 0 && len(planned.LockView().Entries) == 0 {
+		return nil
 	}
 	current, err := buildLock(manager, paths, projectRoot, planned)
 	if err != nil {

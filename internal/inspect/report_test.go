@@ -83,7 +83,7 @@ func TestReportJSONFieldNames(t *testing.T) {
 	assertKeys(t, "report", decoded, "project_root", "csaw_home", "tools", "profiles", "sources", "files", "summary", "lock")
 	assertKeys(t, "source", decoded["sources"].([]any)[0].(map[string]any), "name", "kind", "url", "registered", "mounted", "pin", "commit", "mounted_commit", "uncommitted", "unreadable")
 	assertKeys(t, "file", decoded["files"].([]any)[0].(map[string]any), "path", "source", "kind", "needs", "detail")
-	assertKeys(t, "summary", decoded["summary"].(map[string]any), "mounted", "ok", "behind", "edited", "repairable", "broken", "stashed", "kept_edits")
+	assertKeys(t, "summary", decoded["summary"].(map[string]any), "mounted", "ok", "behind", "edited", "repairable", "broken", "stashed", "kept_edits", "personal", "covering")
 	assertKeys(t, "lock", decoded["lock"].(map[string]any), "path", "present", "committed", "state", "differences")
 }
 

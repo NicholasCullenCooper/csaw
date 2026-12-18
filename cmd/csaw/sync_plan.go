@@ -104,6 +104,10 @@ func planSync(ctx context.Context, manager sources.Manager, projectRoot string, 
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		if over, ok := mounted[relPath]; ok && over.Personal {
+			steps = append(steps, planStep{Action: "keep", Path: entry.Path, Source: over.SourceName, Detail: "your personal file stays, with the lock's file from " + entry.Source + " recorded under it; one that " + entry.Source + " protects would take its place"})
+			continue
+		}
 		info, statErr := os.Lstat(targetPath)
 		if os.IsNotExist(statErr) {
 			steps = append(steps, planStep{Action: "add", Path: entry.Path, Source: entry.Source})
@@ -131,8 +135,9 @@ func planSync(ctx context.Context, manager sources.Manager, projectRoot string, 
 		}
 	}
 	var gone []string
-	for relPath := range mounted {
-		if !wanted[relPath] {
+	for relPath, entry := range mounted {
+		// A personal file is not the lock's to take out.
+		if !wanted[relPath] && !entry.Personal {
 			gone = append(gone, relPath)
 		}
 	}

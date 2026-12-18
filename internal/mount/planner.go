@@ -52,6 +52,10 @@ type SourceEntry struct {
 	// the CLAUDE.md bridge that imports AGENTS.md. Content holds its bytes.
 	Generated bool
 	Content   string
+	// Personal marks a file from a source this machine's configuration
+	// calls personal. It is mounted over another source's file for the
+	// same path unless that file is protected, and is left out of the lock.
+	Personal bool
 	// MergeHooks marks an entry whose Content is an owned hooks fragment
 	// (hooks.Encode) to merge into the tool's hooks file at RelativePath
 	// instead of placing a file there.
@@ -251,6 +255,7 @@ func EnumerateSourceEntries(source sources.CatalogSource) ([]SourceEntry, error)
 			FullPath:      fullPath,
 			SourceRel:     relativePath,
 			Priority:      source.Priority,
+			Personal:      source.Personal,
 		})
 		return nil
 	})

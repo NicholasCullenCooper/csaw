@@ -327,8 +327,7 @@ func (r Resolver) temporaryCheckout(ctx context.Context, resolved *Resolved, che
 // source is stamped with the provenance the lock records, which is where
 // the mounted bytes came from.
 func Settle(state workspace.MountState, locked lock.File, stable map[string]string) workspace.MountState {
-	for index := range state.Entries {
-		entry := &state.Entries[index]
+	repoint := func(entry *workspace.MountedStateEntry) {
 		for temp, lasting := range stable {
 			if !runtime.PathStartsWith(entry.SourcePath, temp) {
 				continue
@@ -338,6 +337,14 @@ func Settle(state workspace.MountState, locked lock.File, stable map[string]stri
 			}
 			break
 		}
+	}
+	for index := range state.Entries {
+		repoint(&state.Entries[index])
+	}
+	// A locked file that a personal one covers was read from the same
+	// temporary checkout, and its record outlives it too.
+	for index := range state.Covered {
+		repoint(&state.Covered[index])
 	}
 	for _, source := range locked.Sources {
 		state = workspace.SetMountedSource(state, workspace.MountedSource{

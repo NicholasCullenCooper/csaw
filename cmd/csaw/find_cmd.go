@@ -293,7 +293,9 @@ func mountedAsLock(projectRoot string) (lock.File, string, error) {
 		if err != nil {
 			return lock.File{}, "", err
 		}
-		mounted, err := lock.FromStateToCompare(state, infos)
+		// What is mounted here, a personal file included: that is what
+		// the question is about.
+		mounted, err := lock.OfEverythingMounted(state, infos)
 		return mounted, "mount", err
 	}
 	locked, found, err := lock.Read(projectRoot)

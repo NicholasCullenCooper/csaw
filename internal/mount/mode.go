@@ -45,4 +45,7 @@ type ApplyOptions struct {
 	// Profiles are the profiles the entries were selected from, added to
 	// those already recorded.
 	Profiles []string
+	// PersonalProfiles are the ones among Profiles that belong to a
+	// personal source. The lock does not name them.
+	PersonalProfiles []string
 }

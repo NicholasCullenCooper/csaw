@@ -232,8 +232,10 @@ func newUpdateCommand() *cobra.Command {
 			result, statuses, err := mount.Repair(projectRoot, roots)
 			done = result
 			// Hooks taken out because their source no longer gives the
-			// tool any are a change to the mount as well.
-			changed := result.Linked + result.Removed
+			// tool any are a change to the mount as well. So is a newer
+			// version of a file a personal one covers: nothing in the
+			// project changes for it, and the lock does.
+			changed := result.Linked + result.Removed + result.CoveredRefreshed
 			if err != nil && changed == 0 {
 				return err
 			}
@@ -290,6 +292,9 @@ func newUpdateCommand() *cobra.Command {
 
 			if result.Linked > 0 {
 				output.Successf("refreshed %d mounted file(s)", result.Linked)
+			}
+			if result.CoveredRefreshed > 0 {
+				output.Successf("moved %s on for %d file(s) a personal file of yours is mounted over; those stay as they are in the project", lock.RelPath, result.CoveredRefreshed)
 			}
 			if result.Removed > 0 {
 				output.Successf("took csaw's hooks out of %d file(s): the source no longer has any the tool can run. If it gets some again, csaw update will not bring them in; run csaw use <profile> again for that", result.Removed)

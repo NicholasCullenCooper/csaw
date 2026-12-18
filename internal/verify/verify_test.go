@@ -94,3 +94,36 @@ func TestStrictCountsWhatCouldNotBeChecked(t *testing.T) {
 		t.Fatal("an unchecked entry passed a strict verify")
 	}
 }
+
+// A personal file mounted over a locked one is not the locked file, and
+// verify says so like any other. What it adds is whose file is there:
+// csaw sync, the usual way back, leaves a personal file where it is.
+func TestAPersonalFileOverALockedOneIsStillNotTheLockedFile(t *testing.T) {
+	project := t.TempDir()
+	write(t, filepath.Join(project, ".claude", "rules", "go.md"), "my rule")
+	write(t, filepath.Join(project, ".claude", "rules", "py.md"), "edited by hand")
+	write(t, filepath.Join(project, "AGENTS.md"), "team instructions")
+	locked := lock.File{Entries: []lock.EntryLock{
+		{Path: ".claude/rules/go.md", Source: "team", Mode: "copy", ContentSHA256: hashOf("the team's rule")},
+		{Path: ".claude/rules/py.md", Source: "team", Mode: "copy", ContentSHA256: hashOf("the team's other rule")},
+		{Path: "AGENTS.md", Source: "team", Mode: "copy", ContentSHA256: hashOf("team instructions")},
+	}}
+	state := workspace.MountState{Entries: []workspace.MountedStateEntry{
+		{RelativePath: ".claude/rules/go.md", SourceName: "me", Mode: "copy", ContentSHA256: hashOf("my rule"), Personal: true},
+		{RelativePath: ".claude/rules/py.md", SourceName: "team", Mode: "copy", ContentSHA256: hashOf("the team's other rule")},
+		{RelativePath: "AGENTS.md", SourceName: "team", Mode: "copy", ContentSHA256: hashOf("team instructions")},
+	}}
+
+	report := Project(project, locked, state)
+
+	if report.OK(false) || report.Verified != 1 || len(report.Problems) != 2 {
+		t.Fatalf("report = %+v, want the two files that are not the locked ones reported", report)
+	}
+	under, edited := report.Problems[0], report.Problems[1]
+	if under.Path != ".claude/rules/go.md" || under.Problem != Changed || under.Personal != "me" || under.Detail == "" {
+		t.Fatalf("the file under a personal one is reported as %+v", under)
+	}
+	if edited.Path != ".claude/rules/py.md" || edited.Personal != "" || edited.Detail != "" {
+		t.Fatalf("the file edited by hand is reported as %+v", edited)
+	}
+}

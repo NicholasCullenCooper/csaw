@@ -801,6 +801,7 @@ func ExpandToolTargetsWith(entries []SourceEntry, tools []ToolSpec, options Proj
 				SourceRel:     canonical.SourceRel,
 				Priority:      canonical.Priority,
 				Protected:     canonical.Protected,
+				Personal:      canonical.Personal,
 				Generated:     true,
 				Content:       BridgeContent(tool),
 			})
@@ -936,6 +937,7 @@ func planHookMerges(entry SourceEntry, tools []ToolSpec) []SourceEntry {
 			FullPath:      entry.FullPath,
 			Priority:      entry.Priority,
 			Protected:     entry.Protected,
+			Personal:      entry.Personal,
 			MergeHooks:    true,
 			Notes:         []string{fmt.Sprintf("%s: %v; hooks not projected", entry.QualifiedPath, err)},
 		}}
@@ -976,6 +978,7 @@ func projectEntry(entry SourceEntry, rel string) SourceEntry {
 		SourceRel:     entry.SourceRel,
 		Priority:      entry.Priority,
 		Protected:     entry.Protected,
+		Personal:      entry.Personal,
 	}
 }
 

@@ -322,10 +322,11 @@ func RunWith(projectRoot string, paths runtime.Paths, options Options) (Report, 
 		report.LockDigest = lock.Digest(locked)
 	}
 	lockReport.checkDigest(options.ExpectDigest, locked, lockFound)
-	// The budget is of what is mounted, which is what an agent reads.
+	// The budget is of what is mounted, which is what an agent reads:
+	// personal files count, and the files they are mounted over do not.
 	var context budget.Report
 	if len(state.Entries) > 0 {
-		mounted, err := lock.FromStateToCompare(state, infos)
+		mounted, err := lock.OfEverythingMounted(state, infos)
 		if err != nil {
 			return Report{}, err
 		}
@@ -335,6 +336,7 @@ func RunWith(projectRoot string, paths runtime.Paths, options Options) (Report, 
 	report.checkMountHealth(statuses, settled)
 	report.checkSkills(statuses)
 	report.Findings = append(report.Findings, lockReport.Findings...)
+	report.checkPersonal(state)
 	// MCP servers merged into a tool's own settings file are context from
 	// a source like any mounted file, and the rules apply to them.
 	statuses = append(statuses[:len(statuses):len(statuses)], report.checkMergedMCP(projectRoot)...)
@@ -1070,13 +1072,71 @@ func (r *Report) checkLock(projectRoot string, state workspace.MountState, infos
 		})
 		return false, nil
 	}
-	r.add(Finding{
+	match := Finding{
 		ID:       "lock.match",
 		Severity: SeverityOK,
 		Message:  "mounted context matches the lock",
 		Path:     lock.RelPath,
-	})
+	}
+	if state.HasPersonal() {
+		// The lock was compared with everything but the personal files,
+		// and the finding says so: personal.mounted and personal.covers
+		// list them.
+		match.Detail = "personal files are not in a lock and were left out of the comparison"
+	}
+	r.add(match)
 	return tracked, nil
+}
+
+// checkPersonal says what in the project comes from a personal source. A
+// lock describes none of it, so this is the one place it is listed. Such a
+// file is held to the policy like any other: the rules about sources, kinds
+// and paths look at every mounted file.
+//
+// A personal file beside the locked ones adds to what an agent reads. One
+// mounted over a locked file replaces what the team wrote for that path on
+// this machine, which is a warning: it is allowed, and a source that does
+// not want it for a file protects the file.
+func (r *Report) checkPersonal(state workspace.MountState) {
+	mounted := map[string][]string{}
+	covering := map[string][]string{}
+	for _, entry := range state.Entries {
+		if !entry.Personal {
+			continue
+		}
+		mounted[entry.SourceName] = append(mounted[entry.SourceName], entry.RelativePath)
+		if under, covered := state.CoveredAt(entry.RelativePath); covered {
+			covering[entry.SourceName] = append(covering[entry.SourceName], fmt.Sprintf("%s (over %s)", entry.RelativePath, under.SourceName))
+		}
+	}
+	names := make([]string, 0, len(mounted))
+	for name := range mounted {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		paths := mounted[name]
+		sort.Strings(paths)
+		r.add(Finding{
+			ID:       "personal.mounted",
+			Severity: SeverityOK,
+			Message:  fmt.Sprintf("%d mounted file(s) come from the personal source %s", len(paths), name),
+			Source:   name,
+			Detail:   "on this machine only, and not in the lock: " + firstFew(paths, 5),
+		})
+		covered := covering[name]
+		if len(covered) == 0 {
+			continue
+		}
+		sort.Strings(covered)
+		r.add(Finding{
+			ID:       "personal.covers",
+			Severity: SeverityWarn,
+			Message:  fmt.Sprintf("%d file(s) from the personal source %s are mounted over a file the lock describes", len(covered), name),
+			Source:   name,
+			Detail:   firstFew(covered, 5) + "; the lock still describes the file underneath, and csaw unmount brings it back. A source stops this for a file by listing it under protected in its csaw.yml",
+		})
+	}
 }
 
 // checkLockTracked reports whether git tracks the lock, and adds a finding

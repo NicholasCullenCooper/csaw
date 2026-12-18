@@ -128,6 +128,13 @@ type FileReport struct {
 	// csaw cannot hide it and git shows it as changed whenever what is
 	// mounted differs from the commit.
 	TrackedByGit bool `json:"tracked_by_git,omitempty"`
+	// Personal is true for a file from a personal source. It is on this
+	// machine only and is not in the lock.
+	Personal bool `json:"personal,omitempty"`
+	// Covers names the source whose file for this path a personal file is
+	// mounted over. The lock describes that file, and it comes back when
+	// the personal one is unmounted.
+	Covers string `json:"covers,omitempty"`
 }
 
 type Counts struct {
@@ -143,6 +150,10 @@ type Counts struct {
 	// .csaw-stash/modified. They stay after unmount until the user moves
 	// or deletes them.
 	KeptEdits int `json:"kept_edits"`
+	// Personal counts the mounted files that come from a personal source,
+	// and Covering those of them mounted over another source's file.
+	Personal int `json:"personal"`
+	Covering int `json:"covering"`
 }
 
 type LockReport struct {
@@ -273,6 +284,12 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		statuses = drift.InspectLinks(links)
 	}
 
+	personal := map[string]bool{}
+	for _, entry := range state.Entries {
+		if entry.Personal {
+			personal[runtime.NormalizeRegistryPath(entry.RelativePath)] = true
+		}
+	}
 	mountedBySource := make(map[string]int)
 	for _, status := range statuses {
 		needs := ClassifyFile(status)
@@ -284,6 +301,14 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		}
 		if needs != FileOK {
 			file.Detail = status.Issue
+		}
+		if personal[runtime.NormalizeRegistryPath(status.RelativePath)] {
+			file.Personal = true
+			report.Summary.Personal++
+			if under, covered := state.CoveredAt(status.RelativePath); covered {
+				file.Covers = under.SourceName
+				report.Summary.Covering++
+			}
 		}
 		report.Files = append(report.Files, file)
 		mountedBySource[status.SourceName]++
@@ -389,7 +414,15 @@ func BuildReport(ctx context.Context, projectRoot string, paths runtime.Paths, m
 		if err != nil {
 			return Report{}, err
 		}
-		context := budget.OfMount(projectRoot, current)
+		// The budget is of what an agent here reads, personal files
+		// included; the lock is compared with the rest.
+		everything := current
+		if state.HasPersonal() {
+			if everything, err = lock.OfEverythingMounted(state, infos); err != nil {
+				return Report{}, err
+			}
+		}
+		context := budget.OfMount(projectRoot, everything)
 		report.Budget = &context
 	}
 	if !found {

@@ -86,8 +86,10 @@ Optional fields are omitted when empty.
 | `lock.untracked` | `error` | The policy sets `require_lock: true` and the lock exists but is not tracked by git. |
 | `lock.tracking_unknown` | `warn` | The policy sets `require_lock: true` and git could not say whether the lock is tracked: the project is not a git checkout, or git is not installed. The check did not run. |
 | `lock.unmounted` | `warn` (`error` when the policy sets `require_lock: true`) | The project has a lock and nothing is mounted; `csaw sync` mounts it. |
-| `lock.match` | `ok` | The mounted files, the tools they were written for, and the source commits they came from match `.csaw/lock.yml`. |
+| `lock.match` | `ok` | The mounted files, the tools they were written for, and the source commits they came from match `.csaw/lock.yml`. Files from a personal source are never in a lock and are left out of the comparison; `detail` says so when there are any. |
 | `lock.mismatch` | `error` | The mounted context differs from `.csaw/lock.yml`; `detail` lists each difference. |
+| `personal.mounted` | `ok` | Files from a personal source (one registered with `csaw source add --personal`) are mounted. One finding for each such source: `source` names it, the message gives the count, and `detail` lists up to three of the paths. They are part of the mount on this machine and not of the lock. |
+| `personal.covers` | `warn` | Files from a personal source are mounted over files the lock describes, so an agent on this machine reads the personal file where a teammate's reads the locked one. One finding for each personal source: `detail` lists up to three of the paths, each with the source whose file it is mounted over. |
 | `lock.loaded` | `ok` | With `--lock`: the lock was read. The message gives its file and source counts. |
 | `lock.digest.match` | `ok` | `--expect-digest` was given and the lock has that digest. |
 | `lock.digest.mismatch` | `error` | `--expect-digest` was given and the lock has another digest, or there is no lock. `detail` gives both values. |
@@ -125,7 +127,9 @@ Optional fields are omitted when empty.
 
 The lock findings `lock.tools_missing`, `lock.source.no_url`, and `lock.source.local_url` are reported only for a lock git tracks, or with `--lock`: a private lock has nobody else to reproduce it.
 
-With `--lock`, the policy rules are applied to what the lock describes instead of what is mounted: "active" then means "named by the lock", and the mount findings (`mount.*`, `lock.match`, `lock.mismatch`, `lock.unmounted`, `skill.invalid`) are not produced.
+With `--lock`, the policy rules are applied to what the lock describes instead of what is mounted: "active" then means "named by the lock", and the mount findings (`mount.*`, `lock.match`, `lock.mismatch`, `lock.unmounted`, `personal.*`, `skill.invalid`) are not produced.
+
+Without `--lock`, a file from a personal source is a mounted file like any other: the policy rules and the context budget count it, and its source is an active source. A lock never holds one, so with `--lock` there is none to count.
 
 ## Policy Fields
 

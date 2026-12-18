@@ -114,6 +114,9 @@ func RenderSummary(summary Summary) string {
 			if source.Priority != 0 {
 				meta += fmt.Sprintf(", priority %d", source.Priority)
 			}
+			if source.Personal {
+				meta += ", personal"
+			}
 
 			line := fmt.Sprintf("  %s %s %s %s",
 				output.Accent(source.Name),

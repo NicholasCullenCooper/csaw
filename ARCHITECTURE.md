@@ -11,7 +11,7 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 | `internal/git` | `git` execution behind an interface, for tests |
 | `internal/sources` | `config.yml`, source registration, clone, pull, push, pin worktrees, reading a source at an exact commit, and comparing repository URLs |
 | `internal/profiles` | `csaw.yml` parsing, profile inheritance across sources, protected paths |
-| `internal/mount` | Source enumeration, selection, tool projection (`ToolSpec`, `PlanTargets`), priority and protection resolution, placing files, unmount, repair |
+| `internal/mount` | Source enumeration, selection, tool projection (`ToolSpec`, `PlanTargets`), priority and protection resolution, the personal layer (`layers.go`), placing files, unmount, repair |
 | `internal/workspace` | Mount state (entries, tools, profiles, and the commit each source was mounted at), stash, `.git/info/exclude` including linked worktrees, file copy and hashing |
 | `internal/drift` | Classifying each mounted file (stale, edited, missing, ...) |
 | `internal/lock` | `.csaw/lock.yml`: build from mount state, read, write, compare, the digest (`Digest`), and a change between two locks in words (`Compare`, `Words`) |
@@ -63,11 +63,19 @@ csaw is a Go CLI. Command wiring lives in `cmd/csaw`; behavior lives in small pa
 3. **Plan and verify.** `reproduce.Plan` enumerates those directories, keeps the files the lock names, projects them for the lock's tools, and compares the planned state with the lock entry by entry. A difference is a `Mismatch` error, raised before the project is touched.
 4. **Place.** The same `mount.ApplyWithOptions` as `use`. `reproduce.Settle` then rewrites recorded source paths from temporary checkouts to the lasting one and records the lock's commits as provenance.
 
+## The personal layer
+
+A source can be marked personal on a machine (`sources.Source.Personal`). Its files are mounted like any others and recorded with `Personal` set; nothing about them is ever written into a lock.
+
+- **One record, two views.** The mount state holds everything in the project. `MountState.LockView` is the mount as a lock describes it: the personal entries left out, and in the place of each one that is mounted over another source's file, that file's record, which the state keeps in `Covered`. `lock.FromState` builds every lock, and every comparison with one, from that view. `lock.OfEverythingMounted` describes the whole mount, and is used only where the question is what an agent on this machine reads: the context budget and `csaw which`.
+- **One rule for who has a path** (`resolveLayers`, and `settleLayers` for a mount that adds to what is there). A personal file goes over another source's file whatever the priorities. A protected file stays, and so do another source's hooks, since a hooks file holds one source's. Within each layer priority and protection decide as before.
+- **Sync and the lock's side move without the personal one.** `UnmountKeepingPersonal` is the first half of a sync; the mount that follows records, at a path a personal file holds, the locked file as covered and writes nothing there. `repair` brings a covered record up to its source so that the lock `csaw update` writes names a commit and content that go together. Unmounting a personal file makes the covered record the mounted one again, and `BringBack` writes the file only when that gives exactly what the record says.
+
 ## What decides "current"
 
 Three things can disagree: the lock, the mount, and the source checkout.
 
-- **Lock against mount** is compared from mount state alone (`lock.FromState` and `lock.Diff`), using the commits recorded at mount time. Pulling a source changes neither, so it is not a mismatch.
+- **Lock against mount** is compared from mount state alone (`lock.FromState` and `lock.Diff`), using the commits recorded at mount time. Pulling a source changes neither, so it is not a mismatch. Personal files are not part of the comparison.
 - **Mount against source** is drift (`drift.InspectMountState`). A file whose copy is intact while its source has moved on is `SourceOnly`.
 - **Which one is wanted** is settled by a lock that git tracks and the mount matches. Then source-only drift is an update on offer. Without one it is a warning (`mount.stale`), because nothing says which version the project wants.
 

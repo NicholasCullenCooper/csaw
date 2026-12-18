@@ -48,6 +48,41 @@ func TestSettleNamesLastingCheckoutsAndRecordsTheLocksProvenance(t *testing.T) {
 	}
 }
 
+// A locked file that a personal one is mounted over is on record too, and
+// was read from the same temporary checkout. Its record outlives that
+// checkout: unmounting the personal file reads the source it names.
+func TestSettleNamesTheLastingCheckoutForACoveredFileToo(t *testing.T) {
+	temp := filepath.Join(t.TempDir(), "sync", "checkout-1", "source")
+	lasting := filepath.Join(t.TempDir(), "sources", "team")
+	mine := filepath.Join(t.TempDir(), "me")
+
+	state := workspace.MountState{
+		Entries: []workspace.MountedStateEntry{
+			{RelativePath: ".claude/rules/go.md", SourceName: "me", SourcePath: filepath.Join(mine, "rules", "go.md"), SourceRel: "rules/go.md", Personal: true},
+		},
+		Covered: []workspace.MountedStateEntry{
+			{RelativePath: ".claude/rules/go.md", SourceName: "team", SourcePath: filepath.Join(temp, "rules", "go.md"), SourceRel: "rules/go.md"},
+		},
+		Sources: []workspace.MountedSource{{Name: "me", Kind: "local"}},
+	}
+	locked := lock.File{Sources: []lock.SourceLock{{Name: "team", Kind: "remote", URL: "git@example.com:org/team.git", RefResolved: "abc"}}}
+
+	settled := Settle(state, locked, map[string]string{temp: lasting})
+
+	if got, want := settled.Covered[0].SourcePath, filepath.Join(lasting, "rules", "go.md"); got != want {
+		t.Fatalf("the covered file's SourcePath = %q, want the lasting checkout %q", got, want)
+	}
+	if got, want := settled.Entries[0].SourcePath, filepath.Join(mine, "rules", "go.md"); got != want {
+		t.Fatalf("the personal file's SourcePath = %q, want it left at %q", got, want)
+	}
+	if team, ok := settled.Source("team"); !ok || team.RefResolved != "abc" {
+		t.Fatalf("team provenance = %+v, want the lock's: its only file here is the covered one", team)
+	}
+	if _, ok := settled.Source("me"); !ok {
+		t.Fatal("the personal source's own record was dropped")
+	}
+}
+
 func TestSourceErrorsSayWhatToDo(t *testing.T) {
 	cases := []struct {
 		name string

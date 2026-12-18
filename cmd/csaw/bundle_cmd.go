@@ -421,7 +421,7 @@ func syncFromBundle(cmd *cobra.Command, manager sources.Manager, projectRoot str
 	if err != nil {
 		return err
 	}
-	result, kept, err := replaceMount(cmd, manager, projectRoot, entries, state, options.force, mount.ApplyOptions{
+	result, kept, err := replaceMount(cmd, manager, projectRoot, entries, state, options.force, true, mount.ApplyOptions{
 		Mode:     mode,
 		Tools:    locked.Tools,
 		Profiles: locked.Profiles,
@@ -461,9 +461,12 @@ func syncFromBundle(cmd *cobra.Command, manager sources.Manager, projectRoot str
 	}
 
 	fmt.Fprintf(cmd.OutOrStdout(), "%s synced to %s from the bundle %s: %d %s, for %s. No source was read\n",
-		output.SymbolOK, lock.RelPath, options.from, len(state.Entries), pluralize("file", len(state.Entries)), strings.Join(locked.Tools, ", "))
+		output.SymbolOK, lock.RelPath, options.from, len(locked.Entries), pluralize("file", len(locked.Entries)), strings.Join(locked.Tools, ", "))
+	if line := personalKeptLine(state); line != "" {
+		output.Infof("%s", line)
+	}
 	noteGitTrackedMounts(cmd, projectRoot, state)
 	setMountResult(projectRoot, result, kept)
-	options.outcome.set(true, len(state.Entries))
+	options.outcome.set(true, len(locked.Entries))
 	return nil
 }
