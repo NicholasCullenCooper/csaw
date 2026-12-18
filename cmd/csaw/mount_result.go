@@ -22,7 +22,9 @@ type shadowDoc struct {
 	From string `json:"from"`
 	// Over are the sources whose file for the path was left out.
 	Over []string `json:"over"`
-	// Why is "priority" or "protected".
+	// Why is "priority", "protected", "personal" (From is a personal
+	// source, whose files go over the others') or "hooks" (a personal
+	// source's hooks give way to another source's).
 	Why string `json:"why"`
 }
 
@@ -63,11 +65,7 @@ type mountDoc struct {
 func shadowDocs(shadows []mount.Shadow) []shadowDoc {
 	docs := make([]shadowDoc, 0, len(shadows))
 	for _, shadow := range shadows {
-		why := "priority"
-		if shadow.Protected {
-			why = "protected"
-		}
-		docs = append(docs, shadowDoc{Path: shadow.RelativePath, From: shadow.Winner, Over: shadow.Losers, Why: why})
+		docs = append(docs, shadowDoc{Path: shadow.RelativePath, From: shadow.Winner, Over: shadow.Losers, Why: whyShadowed(shadow)})
 	}
 	return docs
 }
@@ -114,18 +112,31 @@ func setMountResult(projectRoot string, result mount.Result, kept []string) {
 	setResult(doc)
 }
 
+// whyShadowed is why a shadow's winner has the path. A shadow made before
+// the reason was kept says only whether the path is protected.
+func whyShadowed(shadow mount.Shadow) string {
+	switch {
+	case shadow.Why != "":
+		return shadow.Why
+	case shadow.Protected:
+		return mount.WonByProtected
+	default:
+		return mount.WonByPriority
+	}
+}
+
 // shadowNotes says, once for each pair of sources, which paths one of them
 // supplied where the other had a file as well.
 func shadowNotes(shadows []mount.Shadow) []string {
 	type pair struct {
-		winner    string
-		losers    string
-		protected bool
+		winner string
+		losers string
+		why    string
 	}
 	paths := map[pair][]string{}
 	var order []pair
 	for _, shadow := range shadows {
-		key := pair{winner: shadow.Winner, losers: strings.Join(shadow.Losers, ", "), protected: shadow.Protected}
+		key := pair{winner: shadow.Winner, losers: strings.Join(shadow.Losers, ", "), why: whyShadowed(shadow)}
 		if _, seen := paths[key]; !seen {
 			order = append(order, key)
 		}
@@ -134,13 +145,26 @@ func shadowNotes(shadows []mount.Shadow) []string {
 	notes := make([]string, 0, len(order))
 	for _, key := range order {
 		why := fmt.Sprintf("%s has the higher priority (csaw source list shows them)", key.winner)
-		if key.protected {
+		switch key.why {
+		case mount.WonByProtected:
 			why = fmt.Sprintf("%s protects %s", key.winner, pronounFor(paths[key]))
+		case mount.WonByPersonal:
+			why = fmt.Sprintf("%s is your personal source. The lock goes on describing the %s from %s, and unmounting yours brings %s back",
+				key.winner, oneOrOnes(paths[key]), key.losers, pronounFor(paths[key]))
+		case mount.WonByHooks:
+			why = fmt.Sprintf("a hooks file holds one source's hooks at a time, and a personal source's give way to %s's", key.winner)
 		}
 		notes = append(notes, fmt.Sprintf("%s: mounted from %s, not from %s, which %s too; %s",
 			summarizePaths(paths[key]), key.winner, key.losers, haveOne(paths[key]), why))
 	}
 	return notes
+}
+
+func oneOrOnes(paths []string) string {
+	if len(paths) == 1 {
+		return "one"
+	}
+	return "ones"
 }
 
 func haveOne(paths []string) string {
@@ -228,6 +252,24 @@ func planMount(projectRoot string, entries []mount.SourceEntry, options mountPla
 	for _, entry := range resolved {
 		relPath := runtime.NormalizeRegistryPath(entry.RelativePath)
 		wanted[relPath] = true
+		// A mount that adds to what is there meets the other layer's file
+		// at a path as the mount itself settles it: nobody is asked.
+		layered := false
+		if other, there := mounted[relPath]; there && !options.replace && other.Personal != entry.Personal && other.SourceName != entry.SourceName {
+			hooks := other.IsMerge() || entry.MergeHooks
+			switch {
+			case entry.Personal && other.Protected:
+				steps = append(steps, planStep{Action: "skip", Path: entry.RelativePath, Source: entry.SourceName, Detail: other.SourceName + " protects the file mounted there, and it stays"})
+				continue
+			case entry.Personal && hooks:
+				steps = append(steps, planStep{Action: "skip", Path: entry.RelativePath, Source: entry.SourceName, Detail: "a hooks file holds one source's hooks at a time, and the ones from " + other.SourceName + " stay"})
+				continue
+			case !entry.Personal && !entry.Protected && !hooks:
+				steps = append(steps, planStep{Action: "keep", Path: entry.RelativePath, Source: other.SourceName, Detail: "your personal file stays; the one from " + entry.SourceName + " is what the lock describes"})
+				continue
+			}
+			layered = !hooks
+		}
 		if entry.MergeHooks {
 			if entry.Content != "" {
 				steps = append(steps, planStep{Action: "merge", Path: entry.RelativePath, Source: entry.SourceName, Detail: "hooks, beside any the file already has"})
@@ -253,6 +295,15 @@ func planMount(projectRoot string, entries []mount.SourceEntry, options mountPla
 			steps = append(steps, planStep{Action: "keep", Path: entry.RelativePath, Source: entry.SourceName, Detail: "already mounted and up to date"})
 		case inTheWay[relPath] && !aside[relPath]:
 			ask(entry, "something csaw did not put there is at the path")
+		case layered:
+			detail := "over the one mounted from " + prior.SourceName + ", which the lock goes on describing"
+			if !entry.Personal {
+				detail = "in place of your personal file from " + prior.SourceName + ": " + entry.SourceName + " protects this path"
+			}
+			if !mountedEntryIntact(lm, targetPath, prior) {
+				detail += "; what is there now is kept in " + runtime.StashDirName
+			}
+			steps = append(steps, planStep{Action: "replace", Path: entry.RelativePath, Source: entry.SourceName, Detail: detail})
 		case !mountedEntryIntact(lm, targetPath, prior):
 			ask(entry, "what is mounted there has been replaced by something else")
 		case prior.SourceName != entry.SourceName && !options.replace:

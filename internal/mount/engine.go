@@ -79,6 +79,13 @@ type Result struct {
 	// with the source whose file was mounted and the ones it was mounted
 	// in place of.
 	Shadowed []Shadow
+	// Uncovered lists the paths an unmount took a personal file from
+	// where it covered another source's file. That file's record is the
+	// mounted one again; BringBack puts the file itself there.
+	Uncovered []string
+	// CoveredRefreshed counts the covered files whose record an update
+	// brought up to what their source holds now.
+	CoveredRefreshed int
 }
 
 // Shadow is one path two or more sources hold a file for.
@@ -89,19 +96,28 @@ type Shadow struct {
 	// Losers are the sources whose file for the path was left out, sorted.
 	Losers []string
 	// Protected is true when the winner won because its source protects
-	// the path, and false when it won on priority.
+	// the path.
 	Protected bool
+	// Why is one of the WonBy constants.
+	Why string
 }
 
 // Resolve settles which source's file goes to each path, and says which
 // files that left out. It changes nothing; a mount does the same before it
 // writes.
 func Resolve(entries []SourceEntry) ([]SourceEntry, []Shadow, error) {
-	resolved, err := resolveConflictsByPriority(withoutNotesOnly(entries))
+	resolved, _, shadows, err := resolve(entries)
+	return resolved, shadows, err
+}
+
+// resolve is Resolve, with the files that lost their path to a personal
+// one: the lock still describes those.
+func resolve(entries []SourceEntry) (resolved []SourceEntry, covered []SourceEntry, shadows []Shadow, err error) {
+	resolved, covered, err = resolveLayers(withoutNotesOnly(entries))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return resolved, shadowsIn(entries, resolved), nil
+	return resolved, covered, shadowsIn(entries, resolved), nil
 }
 
 // shadowsIn lists the paths where resolved holds one source's file and
@@ -112,6 +128,7 @@ func shadowsIn(entries []SourceEntry, resolved []SourceEntry) []Shadow {
 		winners[entry.RelativePath] = entry
 	}
 	losers := map[string]map[string]bool{}
+	lost := map[string][]SourceEntry{}
 	for _, entry := range withoutNotesOnly(entries) {
 		winner, ok := winners[entry.RelativePath]
 		if !ok || winner.SourceName == entry.SourceName {
@@ -121,6 +138,7 @@ func shadowsIn(entries []SourceEntry, resolved []SourceEntry) []Shadow {
 			losers[entry.RelativePath] = map[string]bool{}
 		}
 		losers[entry.RelativePath][entry.SourceName] = true
+		lost[entry.RelativePath] = append(lost[entry.RelativePath], entry)
 	}
 	shadows := make([]Shadow, 0, len(losers))
 	for path, names := range losers {
@@ -129,6 +147,7 @@ func shadowsIn(entries []SourceEntry, resolved []SourceEntry) []Shadow {
 			Winner:       winners[path].SourceName,
 			Losers:       sortedKeys(names),
 			Protected:    winners[path].Protected,
+			Why:          whyWon(winners[path], lost[path]),
 		})
 	}
 	sort.Slice(shadows, func(i, j int) bool { return shadows[i].RelativePath < shadows[j].RelativePath })
@@ -168,7 +187,7 @@ func Apply(projectRoot string, paths runtime.Paths, entries []SourceEntry, resol
 // stashing displaced originals, recording mount state, and hiding paths
 // from git.
 func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceEntry, resolver ConflictResolver, options ApplyOptions) (Result, error) {
-	entries, shadowed, err := Resolve(entries)
+	entries, covered, shadowed, err := resolve(entries)
 	if err != nil {
 		return Result{}, err
 	}
@@ -183,6 +202,16 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 	if err := ValidateTargets(projectRoot, entries); err != nil {
 		return Result{}, err
 	}
+	// A covered file is not placed, but its record is made from the
+	// source file like any other's.
+	for _, entry := range covered {
+		if entry.Generated {
+			continue
+		}
+		if err := CheckSourceFile(entry.QualifiedPath, entry.FullPath, entry.SourceRel); err != nil {
+			return Result{}, err
+		}
+	}
 
 	currentState, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
@@ -195,6 +224,16 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 	currentState.Tools = workspace.AddUnique(currentState.Tools, options.Tools...)
 	sort.Strings(currentState.Tools)
 	currentState.Profiles = workspace.AddUnique(currentState.Profiles, options.Profiles...)
+	currentState.PersonalProfiles = workspace.AddUnique(currentState.PersonalProfiles, options.PersonalProfiles...)
+
+	// Where a personal file and another source's meet at a path that is
+	// already mounted, which of them the project holds is settled here.
+	entries, over, met, coveredSources, err := settleLayers(entries, covered, &currentState, mode)
+	if err != nil {
+		return Result{}, err
+	}
+	shadowed = append(shadowed, met...)
+	sort.SliceStable(shadowed, func(i, j int) bool { return shadowed[i].RelativePath < shadowed[j].RelativePath })
 
 	// csaw's records go into the stash folder from the first file on, so
 	// the folder is hidden from git before anything is written to it.
@@ -204,8 +243,17 @@ func ApplyWithOptions(projectRoot string, paths runtime.Paths, entries []SourceE
 		}
 	}
 
-	result, applyErr := placeEntries(projectRoot, entries, mode, resolver, &currentState)
+	result, applyErr := placeEntries(projectRoot, entries, mode, resolver, &currentState, over)
 	result.Shadowed = shadowed
+	// A source whose file is only recorded, under a personal one, is one
+	// whose provenance this run made current as well.
+	if len(coveredSources) > 0 {
+		named := map[string]bool{}
+		for _, name := range append(result.Sources, coveredSources...) {
+			named[name] = true
+		}
+		result.Sources = sortedKeys(named)
+	}
 
 	// Record what was placed even when a later entry failed: a file csaw
 	// wrote but did not record would be invisible to unmount and would
@@ -350,7 +398,10 @@ func persistMountState(projectRoot string, paths runtime.Paths, state workspace.
 // is cut short, csaw still knows which files are its own: a file csaw wrote
 // but had no record of would look like the project's to the next mount, be
 // set aside as an original, and be left behind by unmount.
-func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, resolver ConflictResolver, state *workspace.MountState) (result Result, err error) {
+//
+// over names the paths where the file in place is one csaw mounted from
+// another layer and the entry takes its place by rule: nobody is asked.
+func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, resolver ConflictResolver, state *workspace.MountState, over map[string]bool) (result Result, err error) {
 	lm := linkmode.Detect()
 	store := workspace.FileStateStore{}
 	currentState := *state
@@ -550,7 +601,7 @@ func placeEntries(projectRoot string, entries []SourceEntry, mode MountMode, res
 				// source. When it already holds what csaw would write
 				// there is nothing to ask.
 				action := ConflictOverwrite
-				if !same && !SameAsEntry(targetPath, entry) {
+				if !same && !SameAsEntry(targetPath, entry) && !(placed && over[entry.RelativePath]) {
 					conflict := Conflict{
 						RelativePath: entry.RelativePath,
 						SourceName:   entry.SourceName,
@@ -1011,7 +1062,7 @@ func SameAsEntry(targetPath string, entry SourceEntry) bool {
 // Commands that replace a mount run it before removing the old one, so a
 // mount that cannot go ahead leaves the old one in place.
 func Check(projectRoot string, entries []SourceEntry) error {
-	resolved, err := resolveConflictsByPriority(withoutNotesOnly(entries))
+	resolved, _, err := resolveLayers(withoutNotesOnly(entries))
 	if err != nil {
 		return err
 	}
@@ -1025,6 +1076,19 @@ func Check(projectRoot string, entries []SourceEntry) error {
 // stops listing a path before that path's original comes back, so a second
 // run never takes a restored original for one of csaw's copies.
 func Unmount(projectRoot string, selection Selection) (result Result, err error) {
+	return unmount(projectRoot, selection, false)
+}
+
+// UnmountKeepingPersonal removes every mounted file but the personal ones,
+// which stay exactly as they are. It is the first half of a sync: the lock
+// says what the other sources' files should be, and has nothing to say
+// about a personal file. The records of the files they cover go too, and
+// the mount that follows makes them again from what it places.
+func UnmountKeepingPersonal(projectRoot string) (Result, error) {
+	return unmount(projectRoot, Selection{}, true)
+}
+
+func unmount(projectRoot string, selection Selection, keepPersonal bool) (result Result, err error) {
 	state, err := workspace.ReadMountState(projectRoot)
 	if err != nil {
 		return Result{}, err
@@ -1046,6 +1110,33 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 	}
 	// Its own copy: state.Entries is rewritten as paths are dropped below.
 	selected = append([]workspace.MountedStateEntry(nil), selected...)
+	if keepPersonal {
+		shared := selected[:0]
+		for _, entry := range selected {
+			if !entry.Personal {
+				shared = append(shared, entry)
+			}
+		}
+		selected = shared
+		// The tools and the profiles on record are those of the mount
+		// that is going, and the one that follows names its own. Only the
+		// personal profiles stay with the personal files.
+		state.Tools = nil
+		state.Profiles = append([]string(nil), state.PersonalProfiles...)
+	}
+	// A covered file the selection reaches goes with it: nothing in the
+	// project is that file, so its record is all there is to take out. One
+	// the selection does not reach has its path back once the personal file
+	// over it is gone.
+	reached, err := filterMountedStateEntries(state.Covered, selection)
+	if err != nil {
+		return Result{}, err
+	}
+	gone := make([]string, 0, len(reached))
+	for _, entry := range reached {
+		gone = append(gone, entry.RelativePath)
+	}
+	state = workspace.DropCovered(state, gone)
 
 	store := workspace.FileStateStore{}
 
@@ -1149,6 +1240,23 @@ func Unmount(projectRoot string, selection Selection) (result Result, err error)
 			}
 		} else if !os.IsNotExist(err) {
 			return result, err
+		}
+
+		if entry.Personal {
+			if uncovered, was := workspace.Uncover(state, entry.RelativePath); was {
+				// The file this one covered has the path again, so the
+				// path stays mounted: hidden from git, with the project's
+				// own file, if there was one, still aside. Only the record
+				// is put back here. The file is read from a source, and
+				// BringBack does that for the command that can say which
+				// sources this machine has.
+				state = uncovered
+				if err := workspace.WriteMountState(projectRoot, state); err != nil {
+					return result, err
+				}
+				result.Uncovered = append(result.Uncovered, entry.RelativePath)
+				continue
+			}
 		}
 
 		if originalAside(manifest, entry.RelativePath) {
@@ -1354,7 +1462,9 @@ func cleanupEmptyDirs(projectRoot string, removedPaths []string) {
 
 func EntriesFromMountedState(state workspace.MountState) []SourceEntry {
 	entries := make([]SourceEntry, 0, len(state.Entries))
-	for _, entry := range state.Entries {
+	// The files personal ones cover are part of the mount the record
+	// describes: mounted again, each is covered again.
+	for _, entry := range append(append([]workspace.MountedStateEntry(nil), state.Entries...), coveredRecords(state)...) {
 		entries = append(entries, SourceEntry{
 			SourceName:    entry.SourceName,
 			RelativePath:  entry.RelativePath,
@@ -1362,6 +1472,7 @@ func EntriesFromMountedState(state workspace.MountState) []SourceEntry {
 			FullPath:      entry.SourcePath,
 			SourceRel:     entry.SourceRel,
 			Protected:     entry.Protected,
+			Personal:      entry.Personal,
 			Generated:     entry.Generated,
 			Content:       entry.Content,
 			MergeHooks:    entry.IsMerge(),
@@ -1651,6 +1762,41 @@ func repair(projectRoot string, only func(workspace.MountedStateEntry) bool, all
 		}
 		refreshed[entry.SourceName] = true
 		result.Linked++
+	}
+	// A file a personal one covers is not in the project, so there is no
+	// copy to refresh. Its record is what the lock is written from, and it
+	// has to move with its source like the files beside it: left behind,
+	// the lock would name the source's new commit and this file's old
+	// content, which no one could mount.
+	if only == nil {
+		for index := range state.Covered {
+			under := &state.Covered[index]
+			if under.Generated || under.IsMerge() || under.Mode != string(ModeCopy) || under.SourcePath == "" {
+				continue
+			}
+			if _, statErr := os.Lstat(under.SourcePath); statErr != nil {
+				continue // gone from its source: left as recorded
+			}
+			if err := CheckSourceFile(under.SourceName+"/"+under.SourceRel, under.SourcePath, under.SourceRel); err != nil {
+				return result, statuses, err
+			}
+			if err := allowed(*under); err != nil {
+				return result, statuses, err
+			}
+			hash, err := workspace.FileSHA256(under.SourcePath)
+			if err != nil {
+				return result, statuses, err
+			}
+			if hash == under.ContentSHA256 {
+				continue
+			}
+			under.ContentSHA256 = hash
+			under.SourceSHA256 = hash
+			under.ContentBytes = workspace.FileSize(under.SourcePath)
+			stateChanged = true
+			refreshed[under.SourceName] = true
+			result.CoveredRefreshed++
+		}
 	}
 	if len(dropped) > 0 {
 		state = workspace.RemoveMountedEntries(state, dropped)
@@ -1975,6 +2121,7 @@ func toMountedStateEntry(entry SourceEntry, mode MountMode) (workspace.MountedSt
 		SourcePath:   entry.FullPath,
 		SourceRel:    entry.SourceRel,
 		Protected:    entry.Protected,
+		Personal:     entry.Personal,
 	}
 	if entry.MergeHooks {
 		stateEntry.Mode = workspace.ModeMergeHooks
@@ -2018,7 +2165,7 @@ func toMountedStateEntry(entry SourceEntry, mode MountMode) (workspace.MountedSt
 // without touching the project. Used to compare a planned mount against the
 // lock before anything changes.
 func PlannedState(entries []SourceEntry, mode MountMode) (workspace.MountState, error) {
-	resolved, err := resolveConflictsByPriority(withoutNotesOnly(entries))
+	resolved, covered, err := resolveLayers(withoutNotesOnly(entries))
 	if err != nil {
 		return workspace.MountState{}, err
 	}
@@ -2035,6 +2182,13 @@ func PlannedState(entries []SourceEntry, mode MountMode) (workspace.MountState, 
 			return workspace.MountState{}, err
 		}
 		state = workspace.UpsertMountedEntry(state, stateEntry)
+	}
+	for _, entry := range covered {
+		stateEntry, err := toMountedStateEntry(entry, mode)
+		if err != nil {
+			return workspace.MountState{}, err
+		}
+		state = workspace.SetCovered(state, stateEntry)
 	}
 	sort.Slice(state.Entries, func(i, j int) bool {
 		return state.Entries[i].RelativePath < state.Entries[j].RelativePath

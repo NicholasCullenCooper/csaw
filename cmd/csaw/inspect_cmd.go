@@ -62,7 +62,7 @@ func newInspectCommand() *cobra.Command {
 				}
 
 				if wantsJSON(cmd) {
-					doc := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Checkout: source.CheckoutPath(paths)}
+					doc := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Personal: source.Personal, Checkout: source.CheckoutPath(paths)}
 					files := []string{}
 					// As they stand: nothing is fetched to answer a question.
 					entries, err := collectEntries(manager, paths, mount.Selection{IncludePatterns: []string{source.Name + "/**"}}, true)
@@ -109,7 +109,7 @@ func newInspectCommand() *cobra.Command {
 			if wantsJSON(cmd) {
 				report := inspectReport{Project: summary.ProjectRoot, Sources: []sourceDoc{}, Pins: append([]pinning.Pin{}, summary.Pins...), Mounted: []mountedDoc{}}
 				for _, source := range summary.Sources {
-					report.Sources = append(report.Sources, sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Checkout: source.CheckoutPath(paths)})
+					report.Sources = append(report.Sources, sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Personal: source.Personal, Checkout: source.CheckoutPath(paths)})
 				}
 				for _, status := range summary.Mounted {
 					mode := "link"

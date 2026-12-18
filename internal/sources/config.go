@@ -32,6 +32,9 @@ type Source struct {
 	// pins (`csaw pin source@ref`) take precedence over Source.Ref.
 	// Only meaningful when Kind == KindRemote.
 	Ref string `yaml:"ref,omitempty"`
+	// Personal marks a source as this person's own: its files are mounted
+	// over the other sources' and are never written into a project's lock.
+	Personal bool `yaml:"personal,omitempty"`
 }
 
 type Config struct {

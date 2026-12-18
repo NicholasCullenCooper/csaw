@@ -44,6 +44,9 @@ func newUnmountCommand() *cobra.Command {
 				return err
 			}
 			defer func() { setMountResult(projectRoot, result, result.KeptModified) }()
+			// Where a personal file was mounted over another source's, that
+			// file has its path back.
+			back, left := bringBackUncovered(projectRoot, result.Uncovered)
 			if result.Removed == 0 && result.Restored == 0 {
 				output.Infof("no mounted files matched the requested selection")
 				reportNotRestored(projectRoot, result)
@@ -60,6 +63,12 @@ func newUnmountCommand() *cobra.Command {
 			for _, kept := range result.KeptModified {
 				output.Warnf("kept your edits at %s", kept)
 			}
+			if len(back) > 0 {
+				output.Successf("%s: back to the %s your personal %s mounted over", summarizePaths(back), pluralize("file", len(back)), oneWasOnesWere(len(back)))
+			}
+			if len(left) > 0 {
+				output.Warnf("%s: the %s your personal %s mounted over could not be put back as recorded, because the source has moved on or cannot be read. csaw sync puts back what the lock describes; csaw update takes what the source holds now", summarizePaths(left), pluralize("file", len(left)), oneWasOnesWere(len(left)))
+			}
 			reportNotRestored(projectRoot, result)
 			reportUnrecordedStash(projectRoot)
 			reportKeptEdits(projectRoot, result)
@@ -75,10 +84,43 @@ func newUnmountCommand() *cobra.Command {
 	return cmd
 }
 
+// bringBackUncovered puts in place the files an unmount took a personal
+// file off, and says which are back and which are not. A failure is said
+// and not returned: the unmount itself is done.
+func bringBackUncovered(projectRoot string, uncovered []string) (back []string, left []string) {
+	if len(uncovered) == 0 {
+		return nil, nil
+	}
+	manager, err := newSourcesManager()
+	if err != nil {
+		return nil, uncovered
+	}
+	roots, err := recordedSourceRoots(manager)
+	if err != nil {
+		return nil, uncovered
+	}
+	back, left, err = mount.BringBack(projectRoot, uncovered, roots)
+	if err != nil {
+		output.Warnf("%v", err)
+	}
+	return back, left
+}
+
+func oneWasOnesWere(count int) string {
+	if count == 1 {
+		return "one was"
+	}
+	return "ones were"
+}
+
 // showUnmountPlan ends the dry run of an unmount: the files it would take
 // out, and for each whether the project's own file comes back.
 func showUnmountPlan(cmd *cobra.Command, projectRoot string, selection mount.Selection) error {
 	entries, err := mount.MountedMatching(projectRoot, selection)
+	if err != nil {
+		return err
+	}
+	uncovers, err := mount.Uncovers(projectRoot, selection)
 	if err != nil {
 		return err
 	}
@@ -100,6 +142,8 @@ func showUnmountPlan(cmd *cobra.Command, projectRoot string, selection mount.Sel
 		switch {
 		case entry.IsMerge():
 			step.Action, step.Detail = "unmerge", "csaw's hooks are taken out; the file's own stay"
+		case uncovers[entry.RelativePath] != "":
+			step.Detail = "the file from " + uncovers[entry.RelativePath] + " it was mounted over comes back"
 		case aside[runtime.NormalizeRegistryPath(entry.RelativePath)]:
 			step.Detail = "the project's own file comes back"
 		}

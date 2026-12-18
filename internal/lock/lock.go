@@ -530,12 +530,31 @@ func FromStateToCompare(state workspace.MountState, infos map[string]SourceInfo)
 	return fromState(state, infos, true)
 }
 
+// OfEverythingMounted describes the files in the project as a lock would,
+// the personal ones included and the files they cover left out. No lock is
+// ever written from it: it is for a command that asks what an agent in this
+// project reads on this machine, such as the context budget. Like
+// FromStateToCompare, it describes a link whose source file is gone with no
+// content.
+func OfEverythingMounted(state workspace.MountState, infos map[string]SourceInfo) (File, error) {
+	state.Covered = nil
+	return describe(state, infos, true)
+}
+
+// fromState describes the part of the mount a lock is for: see
+// workspace.MountState.LockView. A personal file never reaches a lock, and
+// the file it covers stays in it.
 func fromState(state workspace.MountState, infos map[string]SourceInfo, toCompare bool) (File, error) {
+	return describe(state.LockView(), infos, toCompare)
+}
+
+func describe(state workspace.MountState, infos map[string]SourceInfo, toCompare bool) (File, error) {
 	file := File{Version: Version}
 	file.Tools = append(file.Tools, state.Tools...)
 	sort.Strings(file.Tools)
 	file.Profiles = append(file.Profiles, state.Profiles...)
 
+	state.Covered = nil
 	for _, name := range state.UsedSources() {
 		recorded, ok := state.Source(name)
 		if !ok {

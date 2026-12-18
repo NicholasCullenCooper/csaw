@@ -168,7 +168,7 @@ source (a git repo you control)            project (any git repo)
                                             .csaw/lock.yml   ← sources, commits, tools, file hashes
 ```
 
-- **Sources** are git repositories or local directories, registered once per machine. Layer several, such as company, team, and personal, with priorities and protected files.
+- **Sources** are git repositories or local directories, registered once per machine. Layer several, such as company, team, and personal, with priorities and protected files. A source marked personal goes over a team's files on your machine and stays out of the lock the team shares.
 - **Profiles** in a source's `csaw.yml` name which files to mount. Mount one with `csaw use <source>/<profile>`.
 - **Projection** puts each file where each tool looks for it. Claude Code reads `CLAUDE.md` in preference to `AGENTS.md`, so csaw generates a `CLAUDE.md` that imports it, as Claude Code's own docs recommend, and both tools get the same text.
 - **Copies tracked by hash.** Mounted files are plain copies listed in `.git/info/exclude`, so git ignores them. The hashes tell csaw when a source has a newer version (`csaw update` takes it) and when you edited a copy (csaw never overwrites your edit).

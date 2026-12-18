@@ -363,7 +363,7 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	}
 
 	if options.frozen {
-		if err := checkFrozen(manager, paths, projectRoot, entries, mode); err != nil {
+		if err := checkFrozen(manager, paths, projectRoot, entries, mode, options.keep); err != nil {
 			return findingsError("mount.frozen", err)
 		}
 	}
@@ -412,10 +412,14 @@ func runMountCommand(cmd *cobra.Command, args []string, options mountRunOptions)
 	applyOptions := mount.ApplyOptions{Mode: mode, Tools: mount.ToolNames(tools)}
 	if profile != "" {
 		applyOptions.Profiles = []string{profile}
+		if personalProfile(manager, paths, profile) {
+			applyOptions.PersonalProfiles = []string{profile}
+		}
 	}
 	if options.restore {
 		applyOptions.Tools = restored.Tools
 		applyOptions.Profiles = restored.Profiles
+		applyOptions.PersonalProfiles = restored.PersonalProfiles
 	}
 	result, err := mount.ApplyWithOptions(projectRoot, paths, entries, promptConflictResolver{
 		cmd:      cmd,

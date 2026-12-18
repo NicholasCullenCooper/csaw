@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -96,6 +97,9 @@ whether any mounted file needs a look.
 				mountedSummary += output.Faint(fmt.Sprintf(" · %d stashed", report.Summary.Stashed))
 			}
 			label("mounted:", mountedSummary)
+			if line := personalStatusLine(report); line != "" {
+				label("personal:", line)
+			}
 			if report.Summary.Mounted > 0 {
 				if len(report.Profiles) > 0 {
 					label("profile:", strings.Join(report.Profiles, ", "))
@@ -257,6 +261,35 @@ func statusNextStep(report inspect.Report, registeredSources int, readableSource
 
 // lockStatusLine says in a few words how the mount relates to the lock and
 // what to run when they disagree.
+// personalStatusLine says how many of the mounted files are the person's
+// own, and which of them stand where the lock has another source's file.
+func personalStatusLine(report inspect.Report) string {
+	if report.Summary.Personal == 0 {
+		return ""
+	}
+	from := map[string]bool{}
+	var covering []string
+	for _, file := range report.Files {
+		if !file.Personal {
+			continue
+		}
+		from[file.Source] = true
+		if file.Covers != "" {
+			covering = append(covering, file.Path)
+		}
+	}
+	names := make([]string, 0, len(from))
+	for name := range from {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	line := fmt.Sprintf("%d of them, from %s %s", report.Summary.Personal, strings.Join(names, ", "), output.Faint("(not in the lock; csaw sync leaves them)"))
+	if len(covering) > 0 {
+		line += fmt.Sprintf(" · %d mounted over a file the lock describes %s", len(covering), output.Faint("("+summarizePaths(covering)+")"))
+	}
+	return line
+}
+
 func lockStatusLine(report inspect.Report) string {
 	shared := "private (not committed)"
 	if report.Lock.Committed {

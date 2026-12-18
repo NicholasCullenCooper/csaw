@@ -21,6 +21,8 @@ type CatalogSource struct {
 	Kind     string
 	Root     string
 	Priority int
+	// Personal is true for a source the configuration marks personal.
+	Personal bool
 }
 
 func (m Manager) Catalog() ([]CatalogSource, error) {
@@ -36,6 +38,7 @@ func (m Manager) Catalog() ([]CatalogSource, error) {
 			Kind:     source.Kind,
 			Root:     source.CheckoutPath(m.Paths),
 			Priority: source.Priority,
+			Personal: source.Personal,
 		})
 	}
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -220,7 +221,7 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 		return err
 	}
 
-	result, kept, err := replaceMount(cmd, manager, projectRoot, entries, state, options.force, mount.ApplyOptions{
+	result, kept, err := replaceMount(cmd, manager, projectRoot, entries, state, options.force, true, mount.ApplyOptions{
 		Mode:     mode,
 		Tools:    locked.Tools,
 		Profiles: locked.Profiles,
@@ -266,13 +267,42 @@ func runSync(cmd *cobra.Command, options syncOptions) error {
 	}
 
 	fmt.Fprintf(out, "%s synced to %s: %d %s from %s, for %s\n",
-		output.SymbolOK, lock.RelPath, len(state.Entries), pluralize("file", len(state.Entries)),
-		strings.Join(state.UsedSources(), ", "), strings.Join(locked.Tools, ", "))
+		output.SymbolOK, lock.RelPath, len(locked.Entries), pluralize("file", len(locked.Entries)),
+		strings.Join(state.LockView().UsedSources(), ", "), strings.Join(locked.Tools, ", "))
+	if line := personalKeptLine(state); line != "" {
+		output.Infof("%s", line)
+	}
 	noteGitTrackedMounts(cmd, projectRoot, state)
 	setMountResult(projectRoot, result, kept)
-	options.outcome.set(true, len(state.Entries))
+	options.outcome.set(true, len(locked.Entries))
 	options.outcome.keep(kept)
 	return nil
+}
+
+// personalKeptLine says, after a sync, that the personal files in the
+// project are where they were: a sync mounts what the lock describes, and
+// the lock says nothing about them.
+func personalKeptLine(state workspace.MountState) string {
+	count := 0
+	from := map[string]bool{}
+	for _, entry := range state.Entries {
+		if entry.Personal {
+			count++
+			from[entry.SourceName] = true
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(from))
+	for name := range from {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if count == 1 {
+		return fmt.Sprintf("1 personal file from %s left as it was: the lock says nothing about it", strings.Join(names, ", "))
+	}
+	return fmt.Sprintf("%d personal files from %s left as they were: the lock says nothing about them", count, strings.Join(names, ", "))
 }
 
 // syncFromMainCheckout mounts, in a linked git worktree that has no lock,
@@ -325,10 +355,13 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 	if err != nil {
 		return err
 	}
-	result, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, mount.ApplyOptions{
-		Mode:     modeOfState(mainState),
-		Tools:    mainState.Tools,
-		Profiles: mainState.Profiles,
+	// The main checkout's personal files are this person's too, so the
+	// whole mount is copied, and whatever is here makes way for it.
+	result, kept, err := replaceMount(cmd, manager, projectRoot, mount.EntriesFromMountedState(mainState), state, options.force, false, mount.ApplyOptions{
+		Mode:             modeOfState(mainState),
+		Tools:            mainState.Tools,
+		Profiles:         mainState.Profiles,
+		PersonalProfiles: mainState.PersonalProfiles,
 	})
 	if err != nil {
 		return err
@@ -355,9 +388,21 @@ func syncFromMainCheckout(cmd *cobra.Command, manager sources.Manager, projectRo
 // replaceMount swaps whatever is mounted for entries. Conflicts are
 // checked before the current mount is removed, so an unattended run that
 // cannot finish leaves the project as it found it.
-func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot string, entries []mount.SourceEntry, current workspace.MountState, force bool, apply mount.ApplyOptions) (mount.Result, []string, error) {
+//
+// With keepPersonal the personal files stay as they are and entries take
+// the place of the rest: a sync mounts what the lock describes, and the
+// lock has nothing to say about a personal file. Where one of entries is
+// for a path a personal file holds, the mount itself keeps the personal
+// file and records the other under it.
+func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot string, entries []mount.SourceEntry, current workspace.MountState, force bool, keepPersonal bool, apply mount.ApplyOptions) (mount.Result, []string, error) {
 	if !force && !isInteractive() {
-		conflicts, err := unattendedConflicts(projectRoot, entries, current)
+		// A personal file the person has edited is theirs to keep, and
+		// nothing here is going to be mounted over it.
+		asked := entries
+		if keepPersonal {
+			asked = offPersonalPaths(entries, current)
+		}
+		conflicts, err := unattendedConflicts(projectRoot, asked, current)
 		if err != nil {
 			return mount.Result{}, nil, err
 		}
@@ -380,7 +425,12 @@ func replaceMount(cmd *cobra.Command, manager sources.Manager, projectRoot strin
 		if err := mount.Check(projectRoot, entries); err != nil {
 			return mount.Result{}, nil, err
 		}
-		removed, err := mount.Unmount(projectRoot, mount.Selection{})
+		var removed mount.Result
+		if keepPersonal {
+			removed, err = mount.UnmountKeepingPersonal(projectRoot)
+		} else {
+			removed, err = mount.Unmount(projectRoot, mount.Selection{})
+		}
 		reportNotRestored(projectRoot, removed)
 		if err != nil {
 			return mount.Result{}, nil, err
@@ -415,12 +465,44 @@ func mountMatchesLock(manager sources.Manager, projectRoot string, locked lock.F
 	if err != nil || len(lock.Diff(locked, current)) > 0 {
 		return false
 	}
+	// The state of a personal file is not the lock's to settle: a sync
+	// would leave it as it is.
+	personal := map[string]bool{}
+	for _, entry := range state.Entries {
+		if entry.Personal {
+			personal[runtime.NormalizeRegistryPath(entry.RelativePath)] = true
+		}
+	}
 	for _, status := range drift.InspectMountState(projectRoot, state, linkmode.Detect()) {
+		if personal[runtime.NormalizeRegistryPath(status.RelativePath)] {
+			continue
+		}
 		if !status.Healthy && !status.SourceOnly() {
 			return false
 		}
 	}
 	return true
+}
+
+// offPersonalPaths returns the entries that are not for a path a personal
+// file is mounted at.
+func offPersonalPaths(entries []mount.SourceEntry, state workspace.MountState) []mount.SourceEntry {
+	personal := map[string]bool{}
+	for _, entry := range state.Entries {
+		if entry.Personal && !entry.Pending {
+			personal[runtime.NormalizeRegistryPath(entry.RelativePath)] = true
+		}
+	}
+	if len(personal) == 0 {
+		return entries
+	}
+	kept := make([]mount.SourceEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !personal[runtime.NormalizeRegistryPath(entry.RelativePath)] {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // refuseForbiddenLock stops a sync that would mount what the project's own

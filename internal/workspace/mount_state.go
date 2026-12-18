@@ -56,6 +56,10 @@ type MountedStateEntry struct {
 	// csaw's only while the path is empty or holds exactly what the record
 	// says: anything else at the path was put there by someone else.
 	Pending bool `json:"pending,omitempty"`
+	// Personal marks a file from a source this machine's configuration
+	// calls personal. It is mounted like any other and is left out of the
+	// lock: the lock says what the project holds for everyone.
+	Personal bool `json:"personal,omitempty"`
 }
 
 // ModeMergeHooks marks an entry whose Content is an owned hooks fragment
@@ -99,6 +103,161 @@ type MountState struct {
 	Profiles []string `json:"profiles,omitempty"`
 	// Sources holds provenance for each source that has mounted entries.
 	Sources []MountedSource `json:"sources,omitempty"`
+	// Covered holds, for a path where a personal file is mounted, the
+	// record of the file another source has for that path: what the lock
+	// describes there, and what comes back when the personal file goes.
+	// Nothing in the project is that file while it is covered.
+	Covered []MountedStateEntry `json:"covered,omitempty"`
+	// PersonalProfiles are the profiles in Profiles that belong to a
+	// personal source. The lock does not name them.
+	PersonalProfiles []string `json:"personal_profiles,omitempty"`
+}
+
+// CoveredAt returns the record of the file a personal one covers at
+// relativePath.
+func (s MountState) CoveredAt(relativePath string) (MountedStateEntry, bool) {
+	want := runtime.NormalizeRegistryPath(relativePath)
+	for _, entry := range s.Covered {
+		if runtime.NormalizeRegistryPath(entry.RelativePath) == want {
+			return entry, true
+		}
+	}
+	return MountedStateEntry{}, false
+}
+
+// personalPaths lists the paths that hold a personal file.
+func (s MountState) personalPaths() map[string]bool {
+	paths := make(map[string]bool)
+	for _, entry := range s.Entries {
+		if entry.Personal {
+			paths[runtime.NormalizeRegistryPath(entry.RelativePath)] = true
+		}
+	}
+	return paths
+}
+
+// HasPersonal reports whether any mounted file is from a personal source.
+func (s MountState) HasPersonal() bool {
+	for _, entry := range s.Entries {
+		if entry.Personal {
+			return true
+		}
+	}
+	return false
+}
+
+// LockView returns the part of the mount a lock describes: every file but
+// the personal ones, with the file each of those covers in its place. A
+// lock is read on other machines, and a personal source is on this one
+// only. A covered record with no personal file over it is left out: a
+// stopped run can leave one, and it stands for nothing.
+func (s MountState) LockView() MountState {
+	view := MountState{
+		Tools: append([]string(nil), s.Tools...),
+	}
+	personal := make(map[string]bool, len(s.PersonalProfiles))
+	for _, name := range s.PersonalProfiles {
+		personal[name] = true
+	}
+	for _, name := range s.Profiles {
+		if !personal[name] {
+			view.Profiles = append(view.Profiles, name)
+		}
+	}
+	covering := s.personalPaths()
+	for _, entry := range s.Entries {
+		if !entry.Personal {
+			view.Entries = append(view.Entries, entry)
+		}
+	}
+	for _, entry := range s.Covered {
+		if covering[runtime.NormalizeRegistryPath(entry.RelativePath)] {
+			view.Entries = append(view.Entries, entry)
+		}
+	}
+	sort.Slice(view.Entries, func(i, j int) bool { return view.Entries[i].RelativePath < view.Entries[j].RelativePath })
+	view.Sources = append([]MountedSource(nil), s.Sources...)
+	return PruneSources(view)
+}
+
+// SetCovered records entry as the file a personal one covers at its path,
+// in place of any earlier record for that path.
+func SetCovered(state MountState, entry MountedStateEntry) MountState {
+	entry.Pending = false
+	want := runtime.NormalizeRegistryPath(entry.RelativePath)
+	for index, existing := range state.Covered {
+		if runtime.NormalizeRegistryPath(existing.RelativePath) == want {
+			state.Covered[index] = entry
+			return state
+		}
+	}
+	state.Covered = append(state.Covered, entry)
+	sort.Slice(state.Covered, func(i, j int) bool { return state.Covered[i].RelativePath < state.Covered[j].RelativePath })
+	return state
+}
+
+// DropCovered removes the covered records for paths.
+func DropCovered(state MountState, paths []string) MountState {
+	if len(paths) == 0 || len(state.Covered) == 0 {
+		return state
+	}
+	lookup := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		lookup[runtime.NormalizeRegistryPath(path)] = true
+	}
+	kept := make([]MountedStateEntry, 0, len(state.Covered))
+	for _, entry := range state.Covered {
+		if !lookup[runtime.NormalizeRegistryPath(entry.RelativePath)] {
+			kept = append(kept, entry)
+		}
+	}
+	state.Covered = kept
+	return state
+}
+
+// Uncover puts the covered record for relativePath back as the mounted
+// entry there, in place of the personal one. The file itself is not
+// written: the record says what belongs at the path, and it reads as
+// missing until csaw sync or csaw update puts it there. It reports whether
+// there was a record to put back.
+func Uncover(state MountState, relativePath string) (MountState, bool) {
+	under, ok := state.CoveredAt(relativePath)
+	if !ok {
+		return state, false
+	}
+	under.Pending = false
+	state = DropCovered(state, []string{relativePath})
+	return UpsertMountedEntry(state, under), true
+}
+
+// withoutStrayCovered returns state without the covered records that no
+// personal file is over, and without the personal profiles no longer among
+// the profiles.
+func withoutStrayCovered(state MountState) MountState {
+	if len(state.Covered) > 0 {
+		covering := state.personalPaths()
+		kept := make([]MountedStateEntry, 0, len(state.Covered))
+		for _, entry := range state.Covered {
+			if covering[runtime.NormalizeRegistryPath(entry.RelativePath)] {
+				kept = append(kept, entry)
+			}
+		}
+		state.Covered = kept
+	}
+	if len(state.PersonalProfiles) > 0 {
+		named := make(map[string]bool, len(state.Profiles))
+		for _, name := range state.Profiles {
+			named[name] = true
+		}
+		kept := make([]string, 0, len(state.PersonalProfiles))
+		for _, name := range state.PersonalProfiles {
+			if named[name] {
+				kept = append(kept, name)
+			}
+		}
+		state.PersonalProfiles = kept
+	}
+	return state
 }
 
 // Source returns the recorded provenance for a source.
@@ -112,9 +271,16 @@ func (s MountState) Source(name string) (MountedSource, bool) {
 }
 
 // UsedSources lists the names of sources that have mounted entries, sorted.
+// A source whose only file here is covered by a personal one is among them:
+// the lock still names it, and its provenance is kept for that.
 func (s MountState) UsedSources() []string {
 	seen := make(map[string]bool)
 	for _, entry := range s.Entries {
+		if entry.SourceName != "" {
+			seen[entry.SourceName] = true
+		}
+	}
+	for _, entry := range s.Covered {
 		if entry.SourceName != "" {
 			seen[entry.SourceName] = true
 		}
@@ -207,7 +373,11 @@ func WriteMountState(projectRoot string, state MountState) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return writeStateFile(path, state)
+	// The caller's slices are left as they are: a mount records a covered
+	// file before the personal one is in place over it.
+	state.Covered = append([]MountedStateEntry(nil), state.Covered...)
+	state.PersonalProfiles = append([]string(nil), state.PersonalProfiles...)
+	return writeStateFile(path, withoutStrayCovered(state))
 }
 
 func ReadRestoreState(paths runtime.Paths, projectRoot string) (MountState, error) {
@@ -256,7 +426,9 @@ func readStateFile(path string) (MountState, error) {
 	// The state file sits in the project, so it can arrive with a checkout
 	// or an archive. csaw removes and rewrites the paths it lists; one
 	// that leaves the project is not something csaw wrote.
-	for _, entry := range state.Entries {
+	// A covered record becomes a mounted one when the personal file over it
+	// is unmounted, so it is held to the same.
+	for _, entry := range append(append([]MountedStateEntry(nil), state.Entries...), state.Covered...) {
 		if !InsideRel(entry.RelativePath) {
 			return MountState{}, fmt.Errorf("%s lists %q, a path outside the project. csaw did not write that; delete the file and mount again with csaw use <profile>", path, entry.RelativePath)
 		}

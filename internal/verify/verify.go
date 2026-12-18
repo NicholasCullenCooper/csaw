@@ -36,6 +36,11 @@ type Problem struct {
 	Source  string `json:"source,omitempty"`
 	Problem string `json:"problem"`
 	Detail  string `json:"detail,omitempty"`
+	// Personal names the personal source whose file this machine has
+	// mounted at the path, over the one the lock describes. A sync leaves
+	// such a file where it is, so the way back to the locked file is to
+	// unmount it.
+	Personal string `json:"personal,omitempty"`
 }
 
 // Report is the result of checking a project against its lock.
@@ -59,14 +64,21 @@ func (r Report) OK(strict bool) bool {
 
 // Project checks every entry of the lock against the file at its path in
 // the project. state is the machine's own record of the mount and may be
-// empty; it is used only for hooks merged into a tool's file, which the
-// lock describes by a hash of what was merged and not of the file.
+// empty; it is used for hooks merged into a tool's file, which the lock
+// describes by a hash of what was merged and not of the file, and to say
+// of a file that is not the locked one that a personal file is mounted
+// there. That changes what is said and never what passes: the project
+// holds what the lock says or it does not.
 func Project(projectRoot string, locked lock.File, state workspace.MountState) Report {
 	report := Report{Files: len(locked.Entries), Problems: []Problem{}, Unchecked: []Problem{}}
 	merged := map[string]workspace.MountedStateEntry{}
+	personal := map[string]string{}
 	for _, entry := range state.Entries {
 		if entry.IsMerge() {
 			merged[entry.RelativePath] = entry
+		}
+		if entry.Personal {
+			personal[runtime.NormalizeRegistryPath(entry.RelativePath)] = entry.SourceName
 		}
 	}
 
@@ -78,7 +90,14 @@ func Project(projectRoot string, locked lock.File, state workspace.MountState) R
 		case Unchecked:
 			report.Unchecked = append(report.Unchecked, Problem{Path: entry.Path, Source: entry.Source, Problem: problem, Detail: detail})
 		default:
-			report.Problems = append(report.Problems, Problem{Path: entry.Path, Source: entry.Source, Problem: problem, Detail: detail})
+			found := Problem{Path: entry.Path, Source: entry.Source, Problem: problem, Detail: detail}
+			if source, mounted := personal[runtime.NormalizeRegistryPath(entry.Path)]; mounted {
+				found.Personal = source
+				if found.Detail == "" {
+					found.Detail = "a personal file from " + source + " is mounted over the locked one"
+				}
+			}
+			report.Problems = append(report.Problems, found)
 		}
 	}
 	sort.Slice(report.Problems, func(i, j int) bool { return report.Problems[i].Path < report.Problems[j].Path })

@@ -85,6 +85,9 @@ type sourceDoc struct {
 	// the default branch.
 	Ref      string `json:"ref,omitempty"`
 	Priority int    `json:"priority"`
+	// Personal is true for a source marked personal: its files are
+	// mounted over the other sources' and stay out of a project's lock.
+	Personal bool `json:"personal,omitempty"`
 	// Checkout is the folder csaw reads the source's files from.
 	Checkout string `json:"checkout"`
 	// Unreadable says why csaw has nothing to read for the source, and
@@ -131,6 +134,7 @@ Examples:
 
 			priority, _ := cmd.Flags().GetInt("priority")
 			source.Priority = priority
+			source.Personal, _ = cmd.Flags().GetBool("personal")
 
 			// A folder left by another source of this name, cloned from
 			// another repository and holding work, is found before the
@@ -139,7 +143,7 @@ Examples:
 				return leftoverCheckoutRefusal(foreign)
 			}
 
-			described := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Priority: source.Priority, Checkout: source.CheckoutPath(manager.Paths)}
+			described := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Priority: source.Priority, Personal: source.Personal, Checkout: source.CheckoutPath(manager.Paths)}
 			if isDryRun(cmd) {
 				if _, err := manager.Get(source.Name); err == nil {
 					return fmt.Errorf("source %q is already registered; csaw source remove %s takes it out first", source.Name, source.Name)
@@ -158,6 +162,9 @@ Examples:
 			setResult(map[string]any{"source": described})
 
 			output.Successf("registered source %q", source.Name)
+			if source.Personal {
+				output.Infof("%s is personal: its files are mounted over the other sources' files, except the ones they protect and their hooks, and are never written into a project's lock", source.Name)
+			}
 
 			// Auto-pull remote sources
 			if source.Kind == sources.KindRemote {
@@ -231,6 +238,7 @@ Examples:
 		},
 	}
 	addCmd.Flags().Int("priority", 0, "source priority (higher wins on conflict)")
+	addCmd.Flags().Bool("personal", false, "your own source: mounted over the other sources' files and left out of a project's lock")
 	rootCmd.AddCommand(addCmd)
 
 	rootCmd.AddCommand(&cobra.Command{
@@ -284,7 +292,7 @@ Examples:
 			if wantsJSON(cmd) {
 				report := sourceListReport{Sources: []sourceDoc{}}
 				for _, source := range items {
-					doc := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Checkout: source.CheckoutPath(manager.Paths)}
+					doc := sourceDoc{Name: source.Name, Kind: string(source.Kind), URL: sources.ShareableURL(source.URL), Path: source.Path, Ref: source.Ref, Priority: source.Priority, Personal: source.Personal, Checkout: source.CheckoutPath(manager.Paths)}
 					if unreadable, isUnreadable := manager.WhyUnreadable(source); isUnreadable {
 						doc.Unreadable, doc.Fix = unreadable.Why, unreadable.Fix
 					}
@@ -301,6 +309,9 @@ Examples:
 				meta := string(source.Kind)
 				if source.Priority != 0 {
 					meta += fmt.Sprintf(", priority %d", source.Priority)
+				}
+				if source.Personal {
+					meta += ", personal"
 				}
 				// A source with nothing here to read is marked: listed
 				// like the rest, it looked ready to mount from.
@@ -395,6 +406,7 @@ Examples:
 				Kind:     sources.KindLocal,
 				Path:     absDir,
 				Priority: source.Priority,
+				Personal: source.Personal,
 			}
 			if err := manager.Add(localSource); err != nil {
 				return err
