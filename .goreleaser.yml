@@ -77,6 +77,21 @@ homebrew_casks:
       - csaw
     homepage: https://github.com/NicholasCullenCooper/csaw
     description: "AI context as a dependency: sourced from git, mounted per project, locked, and audited."
+    # The binaries are not notarized by Apple, so macOS will not run a
+    # Homebrew install until the person removes the mark Homebrew puts on
+    # the download. The cask says so and gives the command. It does not
+    # remove the mark itself: that would be csaw skipping a macOS check on
+    # someone else's machine. The README gives the same command, and
+    # `go test ./internal/docs` holds the two together.
+    caveats: |
+      On macOS, csaw will not run until you remove the mark Homebrew puts on
+      downloaded files, because its binaries are not notarized by Apple:
+
+        xattr -d com.apple.quarantine "$(brew --prefix)/bin/csaw"
+
+      Run it once after installing and again after each upgrade. To check a
+      release for yourself first, see
+      https://github.com/NicholasCullenCooper/csaw/blob/main/SECURITY.md#checking-a-download
     repository:
       owner: NicholasCullenCooper
       name: homebrew-tap
