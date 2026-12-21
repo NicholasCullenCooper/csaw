@@ -384,3 +384,141 @@ func TestPlanReproducesALockThatListsTheCodexServerList(t *testing.T) {
 		t.Fatalf("Plan() = %v, want AGENTS.md alone", got)
 	}
 }
+
+// twoSourceLock builds the lock a mount of every file of two sources would
+// write for Claude Code, with edit applied to the entries before they are
+// settled between the sources.
+func twoSourceLock(t *testing.T, catalog []sources.CatalogSource, edit func([]mount.SourceEntry) []mount.SourceEntry) lock.File {
+	t.Helper()
+	specs, err := mount.ToolsByName([]string{"claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []mount.SourceEntry
+	infos := make(map[string]lock.SourceInfo, len(catalog))
+	for _, source := range catalog {
+		entries, err := mount.EnumerateSourceEntries(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, entries...)
+		infos[source.Name] = lock.SourceInfo{Kind: "remote", URL: "git@example.com:org/" + source.Name + ".git", RefResolved: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	}
+	expanded := mount.ExpandToolTargets(all, specs)
+	if edit != nil {
+		expanded = edit(expanded)
+	}
+	planned, err := mount.PlannedState(expanded, mount.ModeCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned.Tools = []string{"claude"}
+	file, err := lock.FromState(planned, infos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func lockedSourceOf(t *testing.T, file lock.File, path string) string {
+	t.Helper()
+	for _, entry := range file.Entries {
+		if entry.Path == path {
+			return entry.Source
+		}
+	}
+	t.Fatalf("the lock has no entry for %s", path)
+	return ""
+}
+
+func plannedSourceOf(t *testing.T, entries []mount.SourceEntry, path string) string {
+	t.Helper()
+	source := ""
+	for _, entry := range entries {
+		if entry.RelativePath != path {
+			continue
+		}
+		if source != "" {
+			t.Fatalf("the plan has two entries for %s", path)
+		}
+		source = entry.SourceName
+	}
+	if source == "" {
+		t.Fatalf("the plan has no entry for %s", path)
+	}
+	return source
+}
+
+// Two sources have an AGENTS.md and the one with the higher priority is
+// mounted. The lock named the other source for the generated CLAUDE.md
+// that loads it, because that source came later in the list.
+func TestALockNamesTheSourceOfTheLoadedFileForTheGeneratedOne(t *testing.T) {
+	catalog := []sources.CatalogSource{
+		{Name: "alpha", Root: writeSource(t, map[string]string{"AGENTS.md": "alpha's instructions"}), Priority: 100},
+		{Name: "zulu", Root: writeSource(t, map[string]string{"AGENTS.md": "zulu's instructions", "rules/z.md": "a rule"}), Priority: 10},
+	}
+	locked := twoSourceLock(t, catalog, nil)
+
+	if got := lockedSourceOf(t, locked, "AGENTS.md"); got != "alpha" {
+		t.Fatalf("the lock takes AGENTS.md from %s, want alpha, which has the higher priority", got)
+	}
+	if got := lockedSourceOf(t, locked, "CLAUDE.md"); got != "alpha" {
+		t.Errorf("the lock records the generated CLAUDE.md from %s, want alpha, whose AGENTS.md it loads", got)
+	}
+
+	entries, _, err := Plan(locked, catalog, nil)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	for _, path := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if got := plannedSourceOf(t, entries, path); got != "alpha" {
+			t.Errorf("the plan takes %s from %s, want alpha", path, got)
+		}
+	}
+}
+
+// A lock written before that was fixed names the other source for the
+// generated file. It is a lock like any other, committed in projects that
+// have it, and is reproduced as it was written.
+func TestPlanReproducesALockThatNamesAnotherSourceForTheGeneratedFile(t *testing.T) {
+	catalog := []sources.CatalogSource{
+		{Name: "alpha", Root: writeSource(t, map[string]string{"AGENTS.md": "alpha's instructions"}), Priority: 100},
+		{Name: "zulu", Root: writeSource(t, map[string]string{"AGENTS.md": "zulu's instructions", "rules/z.md": "a rule"}), Priority: 10},
+	}
+	// As csaw wrote it then: every generated CLAUDE.md but zulu's is gone
+	// before the sources are settled, so zulu's is the one recorded.
+	earlier := twoSourceLock(t, catalog, func(entries []mount.SourceEntry) []mount.SourceEntry {
+		var kept []mount.SourceEntry
+		zulus := 0
+		for _, entry := range entries {
+			if entry.Generated && entry.RelativePath == "CLAUDE.md" {
+				if entry.SourceName != "zulu" {
+					continue
+				}
+				zulus++
+			}
+			kept = append(kept, entry)
+		}
+		if zulus != 1 {
+			t.Fatalf("%d generated CLAUDE.md files from zulu to build the earlier lock with, want one", zulus)
+		}
+		return kept
+	})
+	if lockedSourceOf(t, earlier, "AGENTS.md") != "alpha" || lockedSourceOf(t, earlier, "CLAUDE.md") != "zulu" {
+		t.Fatalf("the earlier lock should take AGENTS.md from alpha and record CLAUDE.md from zulu: %+v", earlier.Entries)
+	}
+
+	entries, _, err := Plan(earlier, catalog, nil)
+	if err != nil {
+		t.Fatalf("Plan() of a lock written before the fix = %v", err)
+	}
+	if got := plannedSourceOf(t, entries, "AGENTS.md"); got != "alpha" {
+		t.Errorf("the plan takes AGENTS.md from %s, want alpha as the lock says", got)
+	}
+	if got := plannedSourceOf(t, entries, "CLAUDE.md"); got != "zulu" {
+		t.Errorf("the plan records CLAUDE.md from %s, want zulu as the lock says", got)
+	}
+	if len(entries) != len(earlier.Entries) {
+		t.Errorf("the plan has %d entries for a lock of %d: %v", len(entries), len(earlier.Entries), paths(entries))
+	}
+}
