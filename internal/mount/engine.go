@@ -117,6 +117,12 @@ func shadowsIn(entries []SourceEntry, resolved []SourceEntry) []Shadow {
 		if !ok || winner.SourceName == entry.SourceName {
 			continue
 		}
+		// A generated file goes with the file it loads. Where another
+		// source offered one too, the clash is over that file, and is
+		// listed there.
+		if entry.Loads() != "" && winner.Loads() != "" {
+			continue
+		}
 		if losers[entry.RelativePath] == nil {
 			losers[entry.RelativePath] = map[string]bool{}
 		}
@@ -1775,7 +1781,76 @@ func holdsSourceAlready(status drift.Status) bool {
 	return status.Issue == drift.IssueStaleAndModified || status.Issue == drift.IssueProtectedContentDrift
 }
 
+// generatedWithTheirFile leaves one generated file at a path where several
+// sources offer one: the one from the source whose file it loads is
+// mounted. A generated file holds nothing of its source. It stands beside
+// the file it loads, so which source it is recorded under is settled by
+// that file and never between the generated files themselves, and there is
+// one clash to report: over the file the sources do have.
+//
+// A generated file with no other at its path is left as it is, whichever
+// source it names. A lock written when that could be another source's lists
+// it so, and is reproduced as written.
+func generatedWithTheirFile(entries []SourceEntry) []SourceEntry {
+	offered := make(map[string]int)
+	contested := false
+	for _, entry := range entries {
+		if entry.Loads() == "" {
+			continue
+		}
+		offered[entry.RelativePath]++
+		if offered[entry.RelativePath] > 1 {
+			contested = true
+		}
+	}
+	if !contested {
+		return entries
+	}
+
+	files := make([]SourceEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Loads() == "" {
+			files = append(files, entry)
+		}
+	}
+	// Where the files themselves cannot be settled, the caller says so
+	// when it settles them, and any one generated file will do until then.
+	mountedFrom := make(map[string]string)
+	settled, err := resolveConflictsByPriority(files)
+	for _, entry := range settled {
+		mountedFrom[entry.RelativePath] = entry.SourceName
+	}
+	follows := func(entry SourceEntry) bool {
+		return err != nil || mountedFrom[entry.Loads()] == entry.SourceName
+	}
+	// A path where none of the generated files is from the source of the
+	// file it loads is left to priority, like any other path.
+	matched := make(map[string]bool)
+	for _, entry := range entries {
+		if entry.Loads() != "" && follows(entry) {
+			matched[entry.RelativePath] = true
+		}
+	}
+
+	kept := make([]SourceEntry, 0, len(entries))
+	taken := make(map[string]bool)
+	for _, entry := range entries {
+		if entry.Loads() == "" || offered[entry.RelativePath] < 2 || !matched[entry.RelativePath] {
+			kept = append(kept, entry)
+			continue
+		}
+		if taken[entry.RelativePath] || !follows(entry) {
+			continue
+		}
+		taken[entry.RelativePath] = true
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
 func resolveConflictsByPriority(entries []SourceEntry) ([]SourceEntry, error) {
+	entries = generatedWithTheirFile(entries)
+
 	groups := make(map[string][]SourceEntry)
 	for _, entry := range entries {
 		groups[entry.RelativePath] = append(groups[entry.RelativePath], entry)

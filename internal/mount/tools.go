@@ -728,7 +728,9 @@ func ExpandToolTargetsWith(entries []SourceEntry, tools []ToolSpec, options Proj
 	unread := make(map[Kind]int)
 
 	var expanded []SourceEntry
-	present := make(map[string]SourceEntry)
+	// present holds the instruction files the sources have, by project
+	// path: every source's, in the order they came.
+	present := make(map[string][]SourceEntry)
 	for _, entry := range entries {
 		if name, rest, ok := skillParts(entry.RelativePath); ok {
 			if note, invalid := invalidSkills[name]; invalid {
@@ -776,34 +778,42 @@ func ExpandToolTargetsWith(entries []SourceEntry, tools []ToolSpec, options Proj
 			}
 		default:
 			if isInstructionEntry(entry) {
-				present[entry.RelativePath] = entry
+				present[entry.RelativePath] = append(present[entry.RelativePath], entry)
 			}
 			expanded = append(expanded, entry)
 		}
 	}
 
-	if canonical, ok := present["AGENTS.md"]; ok {
+	// Every source that has an AGENTS.md offers the generated file that
+	// loads it. Which source's AGENTS.md is mounted is settled later,
+	// between the sources, and the generated file goes with it (see
+	// generatedWithTheirFile). Made here from one source alone, whichever
+	// came last, it was recorded under a source whose AGENTS.md was not
+	// the one mounted.
+	if canonicals := lastOfEachSource(present[BridgedFile]); len(canonicals) > 0 {
 		bridged := make(map[string]bool)
 		for _, tool := range sortedTools(tools) {
 			file := tool.InstructionFile
-			if tool.BridgeImport == "" || file == "" || file == "AGENTS.md" {
+			if tool.BridgeImport == "" || file == "" || file == BridgedFile {
 				continue
 			}
-			if _, exists := present[file]; exists || bridged[file] {
+			if len(present[file]) > 0 || bridged[file] {
 				continue
 			}
 			bridged[file] = true
-			expanded = append(expanded, SourceEntry{
-				SourceName:    canonical.SourceName,
-				RelativePath:  file,
-				QualifiedPath: canonical.QualifiedPath + "→" + file,
-				FullPath:      canonical.FullPath,
-				SourceRel:     canonical.SourceRel,
-				Priority:      canonical.Priority,
-				Protected:     canonical.Protected,
-				Generated:     true,
-				Content:       BridgeContent(tool),
-			})
+			for _, canonical := range canonicals {
+				expanded = append(expanded, SourceEntry{
+					SourceName:    canonical.SourceName,
+					RelativePath:  file,
+					QualifiedPath: canonical.QualifiedPath + "→" + file,
+					FullPath:      canonical.FullPath,
+					SourceRel:     canonical.SourceRel,
+					Priority:      canonical.Priority,
+					Protected:     canonical.Protected,
+					Generated:     true,
+					Content:       BridgeContent(tool),
+				})
+			}
 		}
 	}
 
@@ -825,6 +835,22 @@ func ExpandToolTargetsWith(entries []SourceEntry, tools []ToolSpec, options Proj
 	}
 
 	return expanded
+}
+
+// lastOfEachSource returns one entry for each source in entries, the last
+// that source has, with the sources in the order they first came.
+func lastOfEachSource(entries []SourceEntry) []SourceEntry {
+	at := make(map[string]int, len(entries))
+	var last []SourceEntry
+	for _, entry := range entries {
+		if i, seen := at[entry.SourceName]; seen {
+			last[i] = entry
+			continue
+		}
+		at[entry.SourceName] = len(last)
+		last = append(last, entry)
+	}
+	return last
 }
 
 // A source lists the MCP servers it has for Codex in mcp/codex.toml. Codex

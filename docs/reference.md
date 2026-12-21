@@ -352,7 +352,7 @@ entries:
 | `sources[].ref_requested` | The branch or tag followed: a project pin, or the `#ref` the source was added with. Omitted when the default branch is used. |
 | `sources[].ref_resolved` | The commit the mounted files came from. |
 | `entries[].path` | Where the file is in the project. |
-| `entries[].source`, `source_path` | The source and the file in it that this entry came from. |
+| `entries[].source`, `source_path` | The source and the file in it that this entry came from. For a generated file, the file it loads: a generated `CLAUDE.md` is recorded from the source whose `AGENTS.md` is mounted. Where several sources had an `AGENTS.md`, a lock written by v0.13.2 or earlier can name another of them for it. `csaw sync` mounts such a lock as it is written and leaves it so; `csaw use <profile>` writes the source of the mounted `AGENTS.md`, which changes the lock's digest, and with `--frozen` reports the difference. |
 | `entries[].mode` | `copy`, `symlink`, `generated` (written by csaw, such as the `CLAUDE.md` bridge), or `merge-hooks` (hooks merged into a tool's hooks file). |
 | `entries[].content_sha256` | Hash of the bytes csaw wrote. |
 | `entries[].bytes` | The size of those bytes. Left out for an empty file, and in a lock written by v0.11.0 or earlier. csaw writes it with the hash, and holds it to the content: `csaw sync` mounts nothing from a lock that records another size for a file than its content has, `csaw verify` and `csaw check` report one, and `csaw update` writes the sizes again. |
@@ -626,6 +626,7 @@ A file that is `stale`, or `missing-source` with its copy intact, is exactly wha
 - **Conflicts between sources.** A protected file wins. Otherwise the higher priority wins. Equal priorities, or two sources protecting the same path, are errors. When one source's file is mounted over another's, `use`, `mount`, and `sync` say so: the path, the source that won, the sources left out, and why. With `--json` that is `result.shadowed`.
 - **Patterns.** A plain path matches that file or everything under that directory. `*` and `**` are globs. Mount and unmount patterns may be prefixed with a source name (`team/rules/**`). Profile patterns are relative to their own source.
 - **Experimental.** Any path with a folder named `experimental` is skipped unless included explicitly.
+- **Generated files.** A generated `CLAUDE.md` is not a file a source has. It goes with the `AGENTS.md` it loads and is recorded from the same source, so where several sources have an `AGENTS.md` the clash that is settled and reported is the one over `AGENTS.md`.
 - **Skill names.** Lowercase letters, digits, and single hyphens, at most 64 characters, matching the frontmatter `name` if set. Other skills are skipped at mount and export, and reported by audit.
 - **Profile names.** `<source>/<profile>`, or `<profile>` alone when only one source defines it.
 
